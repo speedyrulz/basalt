@@ -1,0 +1,74 @@
+name: windows peer-ada
+
+# Builds this branch for Windows x64 with -DPEER_ADA=ON: an RTX 40-series card (sm_89) can then hold and compute experts
+# beside an RTX 50-series main card (docs/configuration/gpus.md, "An older peer card"). Apart from that option the build is
+# the windows-x64 row of release.yml. The archive is attached to the pre-release named in TAG. No GPU and no secrets.
+on:
+  push:
+    branches: ["rulz/peer-ada-*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-peer-ada
+  cancel-in-progress: true
+
+env:
+  CUDA_VERSION: "13.0.2"
+  TAG: v0.11.0-ada
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/toolchain
+        with:
+          cuda-version: ${{ env.CUDA_VERSION }}
+          cache-key: windows-2022-peer-ada
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TESTING=OFF
+          -DBASALT_MODELS=all
+          -DBASALT_PYTHON_ENV=OFF
+          -DBASALT_CUDA_RUNPATH=OFF
+          -DCMAKE_CUDA_ARCHITECTURES=120
+          -DPEER_ADA=ON
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+
+      # stops before the job's own limit, so that the compiler cache is still saved and a re-run goes on from there
+      - name: Build
+        timeout-minutes: 325
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Package
+        run: |
+          python tools/package_release.py --tag "$TAG" --platform windows-x64 --out dist
+          (cd dist && sha256sum *.zip > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Attach to the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Basalt 0.11.0 with RTX 40-series helper cards (Windows)" \
+              --notes "Basalt 0.11.0 built with PEER_ADA=ON. Unofficial and unsigned. Needs an RTX 50-series main card."
+          gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
