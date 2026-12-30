@@ -9,10 +9,11 @@ from pathlib import Path
 from typing import Iterator
 
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
+from serve.engine.slots import priority_of
 from serve.prompt import PromptText
 from serve.util.text import Detokenizer, StopMatcher, stop_strings
-from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, QUEUE_BEAT_S, RATE_SAMPLES, done_line, pass_effective,
-                                prompt_tokens_seen, request_timings)
+from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, RATE_SAMPLES, done_line, pass_effective, prompt_tokens_seen,
+                                request_timings)
 
 
 class ServiceRaw:
@@ -54,52 +55,19 @@ class ServiceRaw:
             self.status["queued"] += 1
             if not par:
                 self.waiting[id(wait_key)] = {"api": "completions", "model": self.model,
-                                              "prompt_tokens": len(ids), "started": time.time()}
+                                              "prompt_tokens": len(ids), "started": time.time(),
+                                              "priority": priority_of(sampling)}
         try:
-            try:
-                open_gate = yield from self._vram_gate(cancel)
-            except BaseException:
-                with self.status_lock:
-                    self.status["queued"] -= 1
-                    self.waiting.pop(id(wait_key), None)
-                raise
-            if not open_gate:
-                with self.status_lock:
-                    self.status["queued"] -= 1
-                    self.waiting.pop(id(wait_key), None)
+            turn = contextlib.ExitStack()
+            if not (yield from self._wait_turn(cancel, wait_key, turn, priority_of(sampling))):    # cancelled while queued
                 yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
                                "prompt_tokens": len(ids)}
                 return
-            turn = contextlib.ExitStack()
-            if not par:
-                got = False
-                try:
-                    while not got and not cancel.is_set():
-                        got = self.fifo.acquire(timeout=QUEUE_BEAT_S)
-                        if got:
-                            turn.callback(self.fifo.release)
-                        elif cancel.is_set():
-                            break
-                        else:
-                            yield "ping", None
-                except BaseException:
-                    with self.status_lock:
-                        self.status["queued"] -= 1
-                        self.waiting.pop(id(wait_key), None)
-                    raise
-                if not got or cancel.is_set():
-                    turn.close()                        # cancellation may win while the FIFO is acquired
-                    with self.status_lock:
-                        self.status["queued"] -= 1
-                        self.waiting.pop(id(wait_key), None)
-                    yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
-                                   "prompt_tokens": len(ids)}
-                    return
             with turn:
                 if hasattr(self.engine, "request_lines"):
                     turn.enter_context(self.engine.request_lines())
                 try:
-                    self._start_request(st, rate, par, wait_key, path, ids, max_new, api="completions")
+                    self._start_request(st, rate, par, wait_key, path, ids, max_new, priority_of(sampling), api="completions")
                     try:
                         with (self.fifo if par else contextlib.nullcontext()):
                             self.ensure_loaded()
