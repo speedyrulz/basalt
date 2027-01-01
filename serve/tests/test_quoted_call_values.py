@@ -1,10 +1,12 @@
 """String arguments preserve quoted calls, heredocs and repeated parameter markers."""
 import json
 import unittest
+from unittest import mock
 
 from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START, OutputParser,
                             hold_back, parse_tool_call)
-from serve.tool_calls import _param_end_info
+from serve import tool_calls
+from serve.tool_calls import PARAM_SCAN, _param_end_info, call_end
 
 SCHEMA = {"name": "write", "parameters": {"properties": {"path": {"type": "string"}, "content": {"type": "string"}}}}
 UNTYPED = {"name": "write"}         # offered without a schema: its parameters are not declared
@@ -54,12 +56,32 @@ class QuotedCallValues(unittest.TestCase):
     def test_a_kept_scan_answers_as_a_fresh_one(self):
         literal = f"a {PARAM_END} b\n" * 5
         for value in (*VALUES.values(), literal, f"{FUNC_START}f>\n{PARAM_START}x>\n{literal}"):
-            text, scan = call_text(value).split(f"{PARAM_START}content>\n", 1)[1], [0, -1]
+            text, scan = call_text(value).split(f"{PARAM_START}content>\n", 1)[1], list(PARAM_SCAN)
             for i in range(len(text) + 1):
                 self.assertEqual(_param_end_info(text[:i], name="content", scan=scan),
                                  _param_end_info(text[:i], name="content"), (value, i))
             if value.startswith(("a ", FUNC_START)):
                 self.assertGreater(scan[0], 0, value)       # the literal tags are not read again
+
+    def test_a_kept_call_scan_answers_as_a_fresh_one(self):
+        for value in (*VALUES.values(), (call_text("x") + "\n") * 3):
+            text, scan = call_text(value)[len(CALL_START):], [0, *PARAM_SCAN]
+            for i in range(len(text) + 1):
+                self.assertEqual(call_end(text[:i], scan=scan), call_end(text[:i]), (value, i))
+
+    def test_quoted_calls_are_not_read_again_from_the_start(self):
+        for stream in (False, True):
+            looks = []
+            for calls in (20, 40):
+                value = (call_text("x") + "\n") * calls
+                text = call_text(value)
+                with mock.patch.object(tool_calls, "_full_close_end", side_effect=tool_calls._full_close_end) as look:
+                    parser = OutputParser(thinking=False, tools=[SCHEMA], stream_tools=stream)
+                    events = [e for i in range(0, len(text), 4) for e in parser.feed(text[i:i + 4])] + parser.finish()
+                self.assertEqual([e.call.arguments["content"] for e in events if e.kind == "tool_call"],
+                                 [value])
+                looks.append(look.call_count)
+            self.assertLess(looks[1], 2.5 * looks[0], stream)
 
     def test_prose_between_two_calls_still_ends_the_first(self):
         first, second = call_text("one"), call_text("two")

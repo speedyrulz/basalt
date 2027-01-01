@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from serve.tool_calls import (CALL_END, CALL_START, FUNC_START, PARAM_END, THINK_END, THINK_QUOTE_WINDOW, Event,
+from serve.tool_calls import (CALL_END, CALL_START, FUNC_START, PARAM_END, PARAM_SCAN, THINK_END, THINK_QUOTE_WINDOW, Event,
                               ToolCall, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS, _decode_param, _may_reopen, _param_end_info,
                               _tail, _text_kinds, _tool_properties, call_end, hold_back, parse_tool_call)
 
@@ -354,7 +354,8 @@ class OutputParser(CodeTracker):
         self.sdeclared = {}
         self.spname = ""
         self.svstart = 0
-        self.pscan = [0, -1]         # _param_end_info's, for the value being read
+        self.pscan = list(PARAM_SCAN)   # _param_end_info's, for the value being read
+        self.cscan = [0, *PARAM_SCAN]   # call_end's, for the body so far
         self._call_parts = []
         self._call_has_end = False
         self._call_check = False
@@ -430,7 +431,7 @@ class OutputParser(CodeTracker):
                     self.sfirst = False
                     self.sp += b + 1
                     self.spname = pname
-                    self.pscan = [0, -1]
+                    self.pscan = list(PARAM_SCAN)
                     after_hdr = stripped[b + 1:]
                     text, null = _text_kinds(self.sdeclared.get(pname))
                     if text and not null:
@@ -639,7 +640,7 @@ class OutputParser(CodeTracker):
         """Where the open call's body ends in self.buf (at its close tag); -1: not yet."""
         if self.by_id:
             return self.buf.find(self.call_close)
-        return call_end(self.buf, final=final)
+        return call_end(self.buf, final=final, scan=self.cscan)
 
     def _open_call(self, i: int) -> None:
         """Enter the call whose opening tag is at self.buf[i]."""
