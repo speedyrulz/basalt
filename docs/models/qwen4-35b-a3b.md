@@ -65,7 +65,7 @@ The pack names its chat protocol (`tokenizer.chat_protocol = qwen4`), and the se
 | --- | --- |
 | `reasoning_effort`: `xhigh`, `high` (default), `low`, `none` | thinking level; `none` turns it off |
 | `enable_thinking: false` | turns thinking off, whatever the effort says |
-| `chat_template_kwargs.terse: true`, or `--terse` for every request | asks for shorter answers; off by default |
+| `chat_template_kwargs.terse: true`, or `--terse` for every request | asks for shorter answers, at a quality cost (MMLU-Pro 86.3 -> 81.7 on its card); off by default |
 | no tools, or `tool_choice: "none"` | a call the model writes stays text |
 
 <details><summary>Effort spellings, the terse block, templates and how replies are read</summary>
