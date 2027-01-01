@@ -150,8 +150,8 @@ A card the plan does not use is left out; the flag is refused without `--gpu-pla
 | [Qwen3.8-27B](../models/qwen38-27b.md#cards) | 2 cards: the last layers of long prompts | up to 8 cards | refused |
 | [Inkling 2 Mini](../models/inkling2.md#two-cards) | 2 cards: the experts that spill from the main card | 2 cards | refused |
 | [ERNIE-5.5-Flash](../models/ernie55.md#cards) | up to 6 cards: experts, a block of layers each | 2 cards | refused |
-| [Mistral 5 Nano](../models/mistral5.md#two-cards) | up to 6 cards: experts, a share of every layer each; an sm_86 peer with `-DPEER_AMPERE=ON` | refused | 2 cards |
-| [GLM-5.3-Flash](../models/glm-5-3-flash.md#two-cards) | 2 cards: experts, a block of layers sized to the peer's room; an sm_89 peer with `-DPEER_ADA=ON` | refused | refused |
+| [Mistral 5 Nano](../models/mistral5.md#two-cards) | up to 6 cards: experts, a share of every layer each | refused | 2 cards |
+| [GLM-5.3-Flash](../models/glm-5-3-flash.md#two-cards) | 2 cards: experts, a block of layers sized to the peer's room | refused | refused |
 | [Muse Glimmer 1.5](../models/museglimmer.md#several-cards) | refused | up to 8 cards, the main card filled first | refused |
 | [Gemma 4](../models/gemma4.md) | refused | refused | refused |
 
@@ -211,7 +211,7 @@ main card that holds every expert a peer holds copies only.
 
 ## Peer mode
 
-- **Experts (Flash-Next, DeepSeek, Hy4-flash, Inkling, ERNIE-5.5, GLM-5.3-Flash).** Each peer holds experts the main card does not and computes their rows in
+- **Experts (Flash-Next, Qwen4-35B-A3B, DeepSeek, Hy4-flash, Inkling, ERNIE-5.5, GLM-5.3-Flash, Mistral 5 Nano).** Each peer holds experts the main card does not and computes their rows in
   every decode window, following the conversation like the main card's cache. The rows are the main card's kernels' rows, so where an
   expert sits does not change them. Flash-Next and Inkling deal the experts one by one, hottest first; DeepSeek, Hy4-flash, ERNIE-5.5 and
   GLM-5.3-Flash give each peer a contiguous block of layers, sized to its room - for one GLM peer that is the whole model, holding as
@@ -373,8 +373,8 @@ What such a peer does:
   experts on the FP4 tensor cores, so Flash-Next's per-layer balancer automatically keeps light-row experts on the peer while
   spilling heavy-row experts to the main card instead of dropping the peer at a fixed token cutoff.
 - Flash-Next's two-stage verify head gives the peer its share of the vocabulary (`q80p_vhead`), as on an sm_120 peer.
-- Flash-Next, GLM-5.3-Flash, DeepSeek and Hy4-flash take an sm_89 or sm_86 peer (DeepSeek and Hy4-flash stage their prompt-share
-  activation there too); the 27B and Inkling refuse the card (`gpu-mode peer: GPU 1 (RTX 4060 Ti) is sm_89; Qwen3.8-27B runs peer on sm_120 cards`).
+- Flash-Next, Qwen4-35B-A3B, GLM-5.3-Flash, DeepSeek, Hy4-flash and Mistral 5 Nano take an sm_89 or sm_86 peer (DeepSeek and Hy4-flash
+  stage their prompt-share activation there too); the 27B, Inkling and ERNIE-5.5-Flash refuse the card (`gpu-mode peer: GPU 1 (RTX 4060 Ti) is sm_89; Qwen3.8-27B runs peer on sm_120 cards`).
   Split and tensor need sm_120 cards
   (`gpu-mode split: GPU 1 (RTX 4060 Ti) is sm_89; split and tensor run on sm_120 cards`).
 
