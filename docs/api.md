@@ -41,6 +41,8 @@ check that both pages still render.
 - A session identifier also pins Muse Glimmer's `Current date:` line: the date of the session's first render is
   kept for the session, so the prompt prefix survives midnight. An explicit `chat_template_kwargs.current_date`
   wins and becomes the pin; a request with no session identity uses the current date each render.
+- Half an emoji (an unpaired surrogate such as `\ud83d`, which JSON can carry and UTF-8 cannot) is read and sent as the
+  replacement character U+FFFD, so a text cut in the middle of one stays usable on later turns.
 - Streaming is described per route: `stream: true` answers `text/event-stream`, each API in its own event shape.
 - `POST /v1/completions/stream` is a streaming-input session: its NDJSON body's first line is the request
   object, and every line after is one input chunk (`{"prompt": text}` or `{"prompt_tokens": [ids]}`, optionally

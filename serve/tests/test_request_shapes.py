@@ -19,6 +19,7 @@ from serve.frontend import ChatTemplate  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.handler import serve  # noqa: E402
+from serve.handler_body import _parsed_json  # noqa: E402
 from serve.service import Service  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
@@ -77,6 +78,31 @@ class ClientShapes(unittest.TestCase):
         written = '{"a":' + "[" * 100_000
         messages = input_messages({"input": [{"type": "function_call", "call_id": "c", "name": "f", "arguments": written}]})
         self.assertEqual(messages[0]["tool_calls"][0]["function"]["arguments"], {"arguments": written})
+
+    def test_half_an_emoji_is_read_as_the_replacement_character(self):
+        half, tool = "cut \ud83d", {"type": "object", "properties": {"s": {"type": "string"}}}
+        user = {"role": "user", "content": half}
+        chat = {"tools": [{"type": "function", "function": {"name": "f", "description": half, "parameters": tool}}]}
+        for escaped in (False, True):                       # the half itself, or its escape, in the arguments' own JSON
+            arguments = json.dumps({"s": half}, ensure_ascii=escaped)
+            for path, body in (
+                    ("/v1/chat/completions", {**chat, "messages": [user, {"role": "assistant", "tool_calls": [
+                        {"id": "c", "type": "function", "function": {"name": "f", "arguments": arguments}}]},
+                        {"role": "tool", "tool_call_id": "c", "content": half}]}),
+                    ("/v1/responses", {"input": [user, {"type": "function_call", "call_id": "c", "name": "f",
+                                                        "arguments": arguments},
+                                                 {"type": "function_call_output", "call_id": "c", "output": half}]}),
+                    ("/v1/messages", {"messages": [user, {"role": "assistant", "content": [
+                        {"type": "tool_use", "id": "c", "name": "f", "input": {"s": half}}]},
+                        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c", "content": half}]}]})):
+                with self.subTest(path=path, escaped=escaped):
+                    status, b = self.post(path, {"model": "basalt", "max_tokens": 20, "max_output_tokens": 20, **body})
+                    self.assertEqual(status, 200, b)
+                    self.assertGreaterEqual(self.prompt_text().count("cut \ufffd"), 3)
+        for raw in (b'"\xed\xa0\xbd"', '"\\ud83d"'.encode("utf-16")):
+            self.assertEqual(_parsed_json(raw), "\ufffd")
+        same = {"name": "f", "arguments": '{"a": "\\ud83d\\ude00 \\\\ud83d \\u00e9 \\"\\n"}', "text": "\\ud83d \U0001f600"}
+        self.assertEqual(_parsed_json(json.dumps(same).encode()), same)
 
     def test_half_an_emoji_in_a_reply_goes_out_as_the_replacement_character(self):
         call = '</think>\n\n<tool_call>\n<function=f>\n<parameter=o>\n{"re": "[\\ud800-\\udfff] \\ud83d\\ude00"}\n</parameter>\n' \

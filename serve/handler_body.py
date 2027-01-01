@@ -12,6 +12,7 @@ import time
 
 from serve.engine.process import WakeEvent
 from serve.protocol import StreamCancelled, StreamClosed
+from serve.util.text import without_surrogates
 
 
 def _client_gone(sock) -> bool:
@@ -60,7 +61,7 @@ TOO_DEEP = "the request's JSON is nested too deeply"
 def _parsed_json(body: bytes):
     """The JSON a client sent, or the ValueError that says what is wrong with it."""
     try:
-        return json.loads(body)
+        return without_surrogates(json.loads(body))
     except RecursionError:
         raise ValueError(TOO_DEEP) from None
 

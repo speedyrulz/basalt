@@ -8,14 +8,30 @@ import re
 
 IM_END = "<|im_end|>"
 
-# A lone surrogate (half an emoji, cut from its other half) is legal in JSON and has no UTF-8 form. It goes out as
-# U+FFFD, as from any UTF-8 encoder.
+# A lone surrogate (half an emoji, cut from its other half) is legal in JSON and has no UTF-8 form. It is U+FFFD in what
+# the server reads and in what it sends, as in any UTF-8 encoder.
 codecs.register_error("basalt.fffd", lambda e: ("\ufffd".encode() * (e.end - e.start), e.end))
+_JSON_ESCAPE = re.compile(r"\\(?:u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|(u[dD][89a-fA-F][0-9a-fA-F]{2})|.)", re.DOTALL)
 
 
 def json_utf8(obj) -> bytes:
     """`obj` as JSON in UTF-8."""
     return json.dumps(obj, ensure_ascii=False).encode("utf-8", "basalt.fffd")
+
+
+def without_surrogates(value):
+    """Parsed JSON with each lone surrogate as U+FFFD, also one escaped in the JSON text of a call's arguments."""
+    if isinstance(value, str):
+        return value if value.isascii() else value.encode("utf-8", "basalt.fffd").decode("utf-8")
+    if isinstance(value, list):
+        return [without_surrogates(v) for v in value]
+    if isinstance(value, dict):
+        out = {without_surrogates(k): without_surrogates(v) for k, v in value.items()}
+        text = out.get("arguments")
+        if "name" in out and isinstance(text, str) and "\\u" in text:
+            out["arguments"] = _JSON_ESCAPE.sub(lambda m: "\\ufffd" if m[1] else m[0], text)
+        return out
+    return value
 
 
 THINK_CLOSE_MAX = (1 << 31) - 1   # the engine stores the closing token IDs as int32_t
