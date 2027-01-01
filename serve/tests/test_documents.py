@@ -9,6 +9,7 @@ import json
 import os
 import struct
 import tempfile
+import tracemalloc
 import unittest
 import zipfile
 from pathlib import Path
@@ -215,6 +216,28 @@ class PdfText(unittest.TestCase):
             again = documents.expand_documents([anthropic_doc(PAPER, title="other.pdf")])
         self.assertEqual(reader.call_count, 1)
         self.assertEqual(first[0]["text"].replace('"paper.pdf"', '"other.pdf"'), again[0]["text"])
+
+    def test_a_small_pdf_with_a_huge_character_map_stays_small_in_memory(self):
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import DecodedStreamObject, NameObject
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(PAPER)))
+        cmap = DecodedStreamObject()
+        cmap.set_data(b"beginbfrange\n<0000> <FFFF> [" + b"41 " * 1_000_000 + b"]\nendbfrange")
+        font = writer.pages[0]["/Resources"]["/Font"]["/F1"]
+        font[NameObject("/ToUnicode")] = writer._add_object(cmap.flate_encode())
+        out = io.BytesIO()
+        writer.write(out)
+        self.assertLess(out.tell(), 20_000)
+        documents._cache.clear()
+        tracemalloc.start()
+        try:
+            messages, _, _ = anthropic_to_messages({"messages": [{"role": "user", "content": [
+                anthropic_doc(out.getvalue())]}]})
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertIn("Routing picks 8 of 256 experts.", messages[0]["content"])
+        self.assertLess(peak, 30 << 20)
 
 
 class Pages(unittest.TestCase):
