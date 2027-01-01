@@ -34,6 +34,7 @@ const BTLock = (function () {
     host.querySelector("form").onsubmit = e => {
       e.preventDefault();
       const k = input.value.trim();
+      if (/[^\x00-\xff]/.test(k)) return show(true);     // no header can carry it, so no server can take it
       if (k) { keep(k); if (onKey) onKey(k); }
     };
     lockTerrain(host.querySelector("canvas"));
