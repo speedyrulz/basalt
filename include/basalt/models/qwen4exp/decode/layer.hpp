@@ -638,11 +638,9 @@ struct PleRun {
 /// are host operations, and `block_layer_pre` is captured - so doing them there would run them once, at capture
 /// time, and replay the same rows for every token forever.  This is the doorbell's cloned-literal bug in a
 /// different coat: silent, finite, and stable.
-bool ple_stage_token(const PleRun& p, void* stream, std::string& err);
-
-/// `ple_stage_token` in two halves, so the SSD reads overlap other host work.
-/// `ple_issue_token` hashes the token and starts its 16 row reads; `ple_finish_token` waits for them,
-/// dequantizes and queues the upload. Both are driver-side, outside any capture, like `ple_stage_token`.
+///
+/// Two halves, so the SSD reads overlap other host work: `ple_issue_token` hashes the token and starts its 16 row
+/// reads; `ple_finish_token` waits for them, dequantizes and queues the upload.
 bool ple_issue_token(const PleRun& p, std::string& err);
 bool ple_finish_token(const PleRun& p, void* stream, std::string& err);
 
