@@ -435,6 +435,16 @@ class Parse(unittest.TestCase):
         self.assertEqual(got[-1], ("call", "f", {"x": [item]}))
         self.assertEqual(decode.call_count, 1)
 
+    def test_a_long_wrapped_string_in_a_list_is_searched_once(self):
+        items = ['say "hi" \\ <|x|> 😀\n' * 20, "", "b"]
+        reply = call("f", "x:[" + ",".join(QUOTE + x + QUOTE for x in items) + "]")
+        for stream in (True, False):
+            for chunk in (None, 1, 3, 7):
+                with mock.patch("serve.models.gemma4._scalar", wraps=gemma4._scalar) as scalar:
+                    got = merged(parse(reply, chunk, tools=[{"name": "f", "parameters": {}}], stream_tools=stream))
+                self.assertEqual(got[-1], ("call", "f", {"x": items}), (stream, chunk))
+                self.assertLessEqual(scalar.call_count, len(items) * len(QUOTE), (stream, chunk))   # each string once, and its marks as they arrive
+
     def test_truncated_and_aborted_long_string_tool_argument(self):
         # Truncated mid-string (and mid-QUOTE): the call stays open where the string was cut.
         payload = "chunk-" * 400

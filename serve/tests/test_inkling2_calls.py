@@ -8,7 +8,7 @@ import urllib.request
 from unittest import mock
 
 from serve.handler import serve
-from serve.models.inkling2 import END, HEADER, TEXT, THINK, TOOL_JSON, Inkling2Parser
+from serve.models.inkling2 import END, HEADER, MORE, TEXT, THINK, TOOL_JSON, Inkling2Parser, parse_xml
 from serve.tests.test_inkling2_dialect import merged, service
 
 ARGS = {"path": "src/app.py", "old_string": 'x = "a"\n    y = 1', "new_string": "x = 'b'\n    y = 2 < 3"}
@@ -286,6 +286,18 @@ class JsonText(unittest.TestCase):
         for body in (json.dumps({"name": "edit_file", "arguments": ARGS}, indent=2), "{ \r\n\t" + self.body()[1:]):
             for width in WIDTHS:
                 self.assertEqual([g for g in merged(run(body, width)) if g[0] != "args"], [CALL], (body, width))
+
+    def test_a_long_xml_value_is_searched_once(self):
+        value = "<b>x</b> </parameter> y\n" * 30
+        reply = invoke({"path": value, "new_string": value})
+        for stream in (True, False):
+            for width in WIDTHS:
+                self.assertEqual([g for g in merged(run(reply, width, stream_tools=stream)) if g[0] != "args"],
+                                 [("call", "edit_file", {"path": value, "new_string": value})], (stream, width))
+        opened = reply[:reply.index(value)]
+        scans = {}
+        self.assertEqual(parse_xml(opened + value, {"edit_file": TOOLS[0]}, False, scans)[0], MORE)
+        self.assertGreater(scans[len(opened)], len(opened) + len(value) - len("</parameter>"))
 
     def test_a_long_json_call_is_decoded_once(self):
         args = {"path": "a", "new_string": 'd = {"k": [1]} \\ ")"\n' * 100}

@@ -368,9 +368,9 @@ def _function_wait(rest: str) -> str:
     return MORE if "<functions.".startswith(rest) else NO
 
 
-def _params(s: str, pos: int, close: str, final: bool):
+def _params(s: str, pos: int, close: str, final: bool, scans: dict):
     """The <parameter name=...> values up to `close` (which is consumed): (params, pos), or (MORE,)/(NO,) as parse_xml
-    returns. params: [(key, text, string flag or None)]."""
+    returns. params: [(key, text, string flag or None)]. `scans`: parse_xml's; how far each value was searched."""
     params = []
     while True:
         pos = _skip(s, pos)
@@ -381,10 +381,12 @@ def _params(s: str, pos: int, close: str, final: bool):
         m, wait = _open_tag(s[pos:], _PARAM, "<parameter name=")
         if m is None:
             return (NO,) if final or wait == NO else (MORE,)
-        start = at = pos + m.end()
+        start = pos + m.end()
+        at = scans.get(start, start)
         while True:         # a close counts when a parameter or the close of the call follows it
             i = s.find("</parameter>", at)
             if i < 0:
+                scans[start] = max(at, len(s) - len("</parameter>") + 1)
                 return (NO,) if final else (MORE, ">")
             tail = s[_skip(s, i + len("</parameter>")):]
             if tail.startswith(("<parameter ", close)):
@@ -402,7 +404,7 @@ def parse_xml(s: str, tools: dict, final: bool, scans: dict):
     """The calls written at the start of `s` (which begins with an opener): ("call", [(name, params or args)], consumed),
     (MORE,) when the text may still grow into one, or (NO,). params: [(key, text, string flag or None)]; args: the
     object a JSON call carries. `final`: no more text follows, so calls that are whole are calls even where more could
-    have followed. `scans`: the JSON objects read so far by their position, kept while `s` only grows."""
+    have followed. `scans`: the JSON objects and the values read so far by their position, kept while `s` only grows."""
     pos, wrap, calls = 0, [], []
     for tag in ("<tool_call>", "<function_calls>"):     # the wrappers, in this order
         if s.startswith(tag, pos):
@@ -444,7 +446,7 @@ def parse_xml(s: str, tools: dict, final: bool, scans: dict):
                 return (NO,) if final else (wait,)
         if name not in tools:
             return (NO,)
-        r = _params(s, at, close, final)
+        r = _params(s, at, close, final, scans)
         if r[0] == MORE or r[0] == NO:  # the values are not whole yet, or are not values
             return r
         params, pos = r

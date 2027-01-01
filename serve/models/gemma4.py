@@ -111,7 +111,7 @@ class _Value:
         self.open: list = []            # the arrays and objects not closed yet, outermost first
         self.key = ""                   # of the innermost object: the key its next value belongs to
         self.want = "value"             # value | item (or the container's end) | after (a comma or that end)
-        self.seen = 0                   # how far the arriving JSON string has been checked
+        self.seen = 0                   # how far the arriving string has been checked
 
     def _put(self, value) -> None:
         if isinstance(self.open[-1], list):
@@ -163,6 +163,10 @@ class _Value:
                 continue
             if c == '"' and self._arriving(s):
                 return None
+            if s.startswith(QUOTE, self.at):
+                if s.find(QUOTE, max(self.seen, self.at + len(QUOTE))) < 0:
+                    self.seen = len(s) - len(QUOTE) + 1
+                    return None
             r = _scalar(s, self.at)
             if r is None or not self.open:
                 return r
