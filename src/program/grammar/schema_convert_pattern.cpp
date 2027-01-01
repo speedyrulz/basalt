@@ -505,7 +505,7 @@ bool takes_rule_name(const SchemaNode& node) {
         case SchemaNode::AnyOf:
         case SchemaNode::Tuple:
         case SchemaNode::Object: return true;
-        case SchemaNode::Array: return node.items->kind != SchemaNode::Any || node.min_items > 0 || node.max_items >= 0;
+        case SchemaNode::Array: return !node.children.empty() || node.items->kind != SchemaNode::Any || node.min_items > 0 || node.max_items >= 0;
         case SchemaNode::AllOf: return merges_object(node, 8);
         default: return false;
     }

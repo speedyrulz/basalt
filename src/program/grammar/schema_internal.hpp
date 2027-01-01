@@ -102,7 +102,7 @@ struct SchemaNode {
     // Ref: the $ref text and its target (owned by SchemaDocument::refs)
     std::string ref;
     const SchemaNode* target = nullptr;
-    // AnyOf / AllOf alternatives, Tuple items
+    // AnyOf / AllOf alternatives, Tuple items, the leading items of an Array (`items` describes those after them)
     std::vector<SchemaPtr> children;
     // Const (one value) / Enum
     std::vector<JsonValue> values;

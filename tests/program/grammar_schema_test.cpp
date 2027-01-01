@@ -663,6 +663,29 @@ static void test_percent_encoded_refs() {
     CHECK(tool && call_ok(tool, head + "7" + tail) && !pre(tool, head + "x"));
 }
 
+// "prefixItems" describes the first items and "items" the ones after them; the bounds count both.
+static void test_prefix_items_then_items() {
+    const auto arr = [](const std::string& rest) { return build(R"({"type":"array","prefixItems":[{"type":"string"},{"type":"boolean"}],)" + rest + "}"); };
+    auto open = arr(R"("items":{"type":"integer"})");
+    CHECK(open && ok(open, R"(["a",true])") && ok(open, R"(["a",true,1])") && ok(open, R"(["a",true,1,2,3])"));
+    CHECK(open && !pre(open, "[1") && !pre(open, R"(["a",1)") && !pre(open, R"(["a",true,"b)") && !pre(open, R"(["a",true,])"));
+    auto any = arr(R"("items":{})");
+    CHECK(any && ok(any, R"(["a",true,null,"x"])") && !pre(any, "[1"));
+    auto bounds = arr(R"("items":{"type":"integer"},"minItems":3,"maxItems":4)");
+    CHECK(bounds && !ok(bounds, R"(["a",true])") && ok(bounds, R"(["a",true,1])") && ok(bounds, R"(["a",true,1,2])") && !pre(bounds, R"(["a",true,1,2,)"));
+    auto full = arr(R"("items":{"type":"integer"},"maxItems":2)");
+    CHECK(full && ok(full, R"(["a",true])") && !pre(full, R"(["a",true,)"));
+    auto cut = arr(R"("items":{"type":"integer"},"maxItems":1)");
+    CHECK(cut && ok(cut, R"(["a"])") && !pre(cut, "[1") && !pre(cut, R"(["a",)"));
+    auto none = arr(R"("items":{"type":"integer"},"maxItems":0)");
+    CHECK(none && ok(none, "[]") && !pre(none, "[\""));
+    // a position no value satisfies ends the array before it
+    auto never = build(R"({"prefixItems":[{"type":"string"},false],"items":{"type":"integer"}})");
+    CHECK(never && ok(never, R"(["a"])") && !pre(never, R"(["a",)"));
+    auto ref = build(R"({"$ref":"#/$defs/row","$defs":{"row":{"type":"array","prefixItems":[{"type":"string"}],"items":{"$ref":"#/$defs/row"}}}})");
+    CHECK(ref && ok(ref, R"(["a",["b"],["c",["d"]]])") && !pre(ref, R"(["a","b)"));
+}
+
 }  // namespace grammar_schema_test
 
 using namespace grammar_schema_test;
@@ -701,6 +724,7 @@ int run_grammar_schema_test() {
     test_long_ref_chains();
     test_many_optional_properties();
     test_percent_encoded_refs();
+    test_prefix_items_then_items();
     if (g_fail) { std::printf("grammar_schema_test: %d failures\n", g_fail); return 1; }
     std::printf("grammar_schema_test: ok\n");
     return 0;

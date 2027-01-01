@@ -171,6 +171,7 @@ struct SchemaConverter::Impl {
 
     static std::string generate_constant_rule(const JsonValue& value) { return gbnf_format_literal(value.dump()); }
     std::string visit_primitive(const std::string& rule_name, const std::string& type);
+    std::string tuple_items(const SchemaNode& schema, const std::string& sub_name);
     std::string visit_all_of(const SchemaNode& schema, const std::string& name, const std::string& rule_name);
     std::string visit(const SchemaNode& schema, const std::string& name);
 };

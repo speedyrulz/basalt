@@ -1,4 +1,5 @@
 // src/program/grammar/json_schema.cpp - JSON schema -> SchemaNode tree. See schema_internal.hpp.
+#include <algorithm>
 #include <cerrno>
 #include <climits>
 #include <cmath>
@@ -223,7 +224,7 @@ class Builder {
         auto node = std::make_unique<SchemaNode>();
         node->kind = SchemaNode::Array;
         if (schema.contains("items") || schema.contains("prefixItems")) {
-            // "items" wins when both are present; as in the converter, a schema instead of an array is the item schema
+            // a "prefixItems" that is a schema instead of an array is the item schema, as in the converter, and "items" wins
             // "items": false after "prefixItems" only closes the tuple, which is already exact
             const JsonValue* pre = schema.get("prefixItems");
             const bool closed_tuple = pre && pre->type == Type::Array && schema.contains("items") && is_never(*schema.get("items"));
@@ -248,6 +249,17 @@ class Builder {
                 return node;
             }
             node->items = build_node(items, path + "/" + key);
+            if (key == "items" && pre && pre->type == Type::Array) {
+                node->max_items = get_count(schema, "maxItems", path, -1);
+                for (size_t i = 0; i < pre->items.size(); ++i) {
+                    // no array reaches past a position that no value satisfies
+                    if (is_never(pre->items[i])) node->max_items = node->max_items < 0 ? (int) i : std::min(node->max_items, (int) i);
+                    if (node->max_items >= 0 && i >= (size_t) node->max_items) break;
+                    node->children.push_back(build_node(pre->items[i], path + "/prefixItems/" + std::to_string(i)));
+                }
+                node->min_items = get_count(schema, "minItems", path, 0);
+                return node;
+            }
         } else {
             node->items = std::make_unique<SchemaNode>();
         }
