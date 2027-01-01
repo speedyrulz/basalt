@@ -105,18 +105,17 @@ def readme_rows():
     return rows
 
 
-def index_columns():
-    """guide file -> {row name -> cell} of the table in docs/models/index.md."""
-    rows = {}
+def index_rows():
+    """guide file -> {column name -> cell}, over the tables in docs/models/index.md (one row a model in each)."""
+    rows, names = {}, []
     for line in read("docs/models/index.md").splitlines():
-        if line.startswith("| ") and not line.startswith("| ---"):
-            cells = [c.strip() for c in line.strip().strip("|").split(" | ")]
-            rows[cells[0]] = cells[1:]
-    columns = {}
-    for i, cell in enumerate(rows["Guide"]):
-        guide = re.search(r"\]\(([^)]+)\)", cell).group(1)
-        columns[guide] = {name: cells[i] for name, cells in rows.items() if name}
-    return columns
+        cells = [c.strip() for c in line.strip().strip("|").split(" | ")]
+        guide = re.match(r"\[[^\]]+\]\(([^)]+)\)", cells[0])
+        if line.startswith("| Model |"):
+            names = cells[1:]
+        elif line.startswith("| ") and guide:
+            rows.setdefault(guide.group(1), {}).update(zip(names, cells[1:], strict=True))
+    return rows
 
 
 def test_one_entry_per_engine_model():
@@ -170,16 +169,16 @@ def test_context_and_pack_follow_the_docs():
             assert not linked, m["id"]
         else:
             assert m["pack"] in linked, m["id"]
-        numbers = re.findall(r"\bto (\d{1,3}(?:,\d{3})+)", index_columns()[m["guide"]]["Context"])
+        numbers = re.findall(r"\bto (\d{1,3}(?:,\d{3})+)", index_rows()[m["guide"]]["Context"])
         if numbers:
             assert m["maxContext"] == int(numbers[-1].replace(",", "")), m["id"]
 
 
 def test_packs():
     """`packs`: the file names of the single-file packs published at `pack` (smallest first, plus earlier releases still
-    recognized), one model each. Each list names a pack the guide's column of docs/models/index.md names."""
+    recognized), one model each. Each list names a pack the guide's row of docs/models/index.md names."""
     seen = set()
-    columns = index_columns()
+    rows = index_rows()
     for m in MODELS:
         if m["pack"] is None:
             assert "packs" not in m, m["id"]
@@ -190,17 +189,17 @@ def test_packs():
             assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.basalt", name), (m["id"], name)
             assert name not in seen, (m["id"], name)
             seen.add(name)
-        stems = set(re.findall(r"`([^`]+)`", columns[m["guide"]]["Packs"]))
+        stems = set(re.findall(r"`([^`]+)`", rows[m["guide"]]["Packs"]))
         assert stems & {n.removesuffix(".basalt") for n in names}, m["id"]
 
 
 def test_input_follows_the_docs():
     table = registry()
     for m in MODELS:
-        column = index_columns()[m["guide"]]
-        assert column["Architecture id"] == f"`{table[m['id']][0]}`", m["id"]
-        images, video = column["Images"], column["Video"]
-        size = m["id"].rsplit("-", 1)[-1]  # a column of several sizes names those that read text only
+        row = index_rows()[m["guide"]]
+        assert row["Architecture id"] == f"`{table[m['id']][0]}`", m["id"]
+        images, video = row["Images"], row["Video"]
+        size = m["id"].rsplit("-", 1)[-1]  # a row of several sizes names those that read text only
         text_only = images.startswith(("no", "not ported")) or f"the {size} pack reads text only" in images
         assert ("image" in m["input"]) == (not text_only), m["id"]
         assert ("video" in m["input"]) == (not text_only and not video.startswith("no")), m["id"]
