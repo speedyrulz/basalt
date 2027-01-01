@@ -308,6 +308,14 @@ void read_without_buffers(const std::string& dir, uint64_t id) {
     CHECK(ConversationStoreFixture::lose_read_buffers(st) > 0);
     check_kv_read(st, m);
     CHECK(st.stats().files == 1 && st.stats().dropped == 0);
+    // at the process's thread limit the threads there are, or the caller alone, read it
+    for (const int spare : {0, 2}) {
+        spare_threads = spare;
+        got = {};
+        const bool loaded = st.load(m, got, err);
+        spare_threads = -1;
+        CHECK(loaded && same_state(got.live, x.live) && same_kv(got.kv, x.kv));
+    }
     remove_dir(dir);
 }
 

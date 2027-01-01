@@ -305,6 +305,26 @@ std::vector<Section> table_of(const Srcs& srcs) {
     return t;
 }
 
+// Runs work(0) here and work(1) to work(n - 1) on threads of their own; returns once all are done. The workers pull from
+// a shared counter, so where a thread cannot be started the others do its share.
+template <class Work>
+void run_workers(size_t n, const Work& work) {
+    struct Pool {
+        std::vector<std::thread> threads;
+        ~Pool() {
+            for (std::thread& t : threads)
+                if (t.joinable()) t.join();
+        }
+    } pool;
+    try {
+        pool.threads.reserve(n - 1);
+        for (size_t t = 1; t < n; ++t) pool.threads.emplace_back(std::cref(work), t);
+    } catch (const std::system_error&) {
+    } catch (const std::bad_alloc&) {
+    }
+    work(0);
+}
+
 // the block hashes of `srcs` (numbered): read in place where the source is contiguous, else copied to `stage`; false
 // when a copy failed. Independent contiguous blocks above the parallel threshold are hashed across worker threads.
 bool hash_srcs(const Srcs& srcs, Aligned& stage, std::vector<uint64_t>& hashes) {
@@ -355,7 +375,7 @@ bool hash_srcs(const Srcs& srcs, Aligned& stage, std::vector<uint64_t>& hashes) 
     }
 
     std::atomic<size_t> next{0};
-    auto work = [&] {
+    auto work = [&](size_t) {
         for (;;) {
             const size_t i = next.fetch_add(1, std::memory_order_relaxed);
             if (i >= jobs.size()) break;
@@ -363,20 +383,7 @@ bool hash_srcs(const Srcs& srcs, Aligned& stage, std::vector<uint64_t>& hashes) 
             hashes[j.dst] = conversation_store_hash(j.p, j.n, j.seed);
         }
     };
-    struct Pool {
-        std::vector<std::thread> threads;
-        ~Pool() {
-            for (std::thread& t : threads)
-                if (t.joinable()) t.join();
-        }
-    } pool;
-    try {
-        pool.threads.reserve(n_threads - 1);
-        for (size_t t = 1; t < n_threads; ++t) pool.threads.emplace_back(work);
-    } catch (const std::system_error&) {
-    } catch (const std::bad_alloc&) {
-    }
-    work();
+    run_workers(n_threads, work);
     return true;
 }
 
@@ -552,8 +559,8 @@ Read read_parts(const std::vector<Source>& files, const std::vector<Part>& parts
         error = why;
         bad_file = file;
     };
-    auto work = [&](int t) {
-        Aligned& buf = *bufs[(size_t) t];
+    auto work = [&](size_t t) {
+        Aligned& buf = *bufs[t];
         if (!buf.p) { fail("no read buffer", SIZE_MAX); return; }
         for (;;) {
             const size_t i = next.fetch_add(1);
@@ -579,10 +586,7 @@ Read read_parts(const std::vector<Source>& files, const std::vector<Part>& parts
             got += len;
         }
     };
-    std::vector<std::thread> pool;
-    for (int t = 1; t < n_threads; ++t) pool.emplace_back(work, t);
-    work(0);
-    for (auto& t : pool) t.join();
+    run_workers((size_t) n_threads, work);
     bytes_read += got;
     return !failed ? Read::kDone : fault ? Read::kFault : Read::kStopped;
 }

@@ -10,10 +10,26 @@
 // and the budget counts what a read still holds open and what a write has queued; one that fails before its entry is
 // indexed leaves the copy it would replace. A match reads the entry it matched or none, and one touched is evicted
 // last. A read buffer that could not be allocated is allocated again by the next read, and the conversation stays. A
-// write asked from within a write on the same thread is refused instead of waiting for itself.
+// write asked from within a write on the same thread is refused instead of waiting for itself. A read that can start no
+// thread runs on its caller.
 #include "conversation_store_fixture.hpp"
 
 #include <filesystem>
+
+#if defined(__GLIBC__)
+#include <cerrno>
+#include <dlfcn.h>
+#include <pthread.h>
+
+// The C library's pthread_create as std::thread calls it: refused, as at the process limit, once `spare_threads` more
+// were started (-1: never).
+extern "C" int pthread_create(pthread_t* t, const pthread_attr_t* attr, void* (*start)(void*), void* arg) noexcept {
+    static const auto real = reinterpret_cast<decltype(&pthread_create)>(dlsym(RTLD_NEXT, "pthread_create"));
+    if (conversation_store_test::spare_threads == 0) return EAGAIN;
+    if (conversation_store_test::spare_threads > 0) --conversation_store_test::spare_threads;
+    return real(t, attr, start, arg);
+}
+#endif
 
 using namespace conversation_store_test;
 
