@@ -140,7 +140,7 @@ pool is held from start. One `core::KvReservoir` per card sits under `SharedKvPo
 floor, and gives pages back to the floor until it is whole and to the driver above it. The model sizes the floor from its sessions'
 `kv_floor_bytes` (full: every slot at the whole context; N tokens: whole conversations of the context and the rest in one), holds it
 (`core::hold_kv_floor`) before the expert tier takes what the card has left, and refuses a floor that does not fit with the largest
-N that does. That N leaves the card what the start still places once the floor is held (`ModelSession::kv_floor_after`: the expert
+N that does. That N leaves the card what the start still places once the floor is held (`core::KvFloorShape::after`: the expert
 tier's least placement, `ExpertTier::least_free`, and the staging made before it) and the slots' own buffers; on a split it is the N
 both cards hold, and a floor is never cut to fewer slots than `--max-running`. The tier counts a held floor free up to one conversation of the
 whole context and the room it leaves beside its slots for prompt workspaces and caches (`ExpertTierSpec::kv_floor_bytes`,
@@ -288,7 +288,7 @@ How each model sits on the driver: its state, the kernels that read it, its cap 
   slot.
 - **Kernels:** the verifier's batch window (`Verifier::run_slot_segs`) runs segments of several slots over their own
   states, one graph per row count; a segment's rows are its slot's window.
-- **On the driver:** a slot is a `Session` (`serve/session.cpp`), `batch_captured` false (the host serves each
+- **On the driver:** a slot is a `Session` (`src/models/qwen4exp/serve/session.cpp`), `batch_captured` false (the host serves each
   layer's CPU experts). `batch_forward` runs the window on the verifier, which draws every row with its slot's sampling, and
   `batch_draw` hands back the picks. A window's kept rows are committed at `decode_kept`, beside the drafts when drafts
   follow. `draft_batch` runs the draft chain of each slot that goes on, stopped by its own length rule (`own_window`, so the
