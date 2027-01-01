@@ -56,6 +56,7 @@ class GlmParser:
         self.lead = True                   # nothing of the answer written yet: its leading newlines are format
         self.calls_seen = False
         self.fresh = True                  # the thinking block holds no text yet: its own opening tag may still arrive
+        self.gap = ""                      # the newlines ahead of a call's opener, text when it opens no call
 
     @property
     def raw(self) -> str:
@@ -170,6 +171,7 @@ class GlmParser:
             if head:
                 self.lead = False
             out.append(Event("content", head))
+            self.gap = buf[len(head):call]
             self.buf, self.state, self.calls_seen = buf[call + len(CALL):], "call", True
             return True
         keep = frontend.hold_back(buf, HOLD)
@@ -178,6 +180,19 @@ class GlmParser:
         return False
 
     # ------------------------------------------------------------------ a call: name, parameters, end
+    def _offered(self, name: str) -> bool:
+        return any(n.startswith(name) for n in self.props if n)
+
+    def _mention(self) -> bool:
+        """Whether the text behind a call's opener names no tool, so the tag is one the answer writes about: a name is
+        one word (or an offered tool's own words) with the first parameter or the call's end right behind it."""
+        at = self.buf.find("<")
+        name = (self.buf if at < 0 else self.buf[:at]).strip()
+        tag = "" if at < 0 else self.buf[at:at + len(CALL_END)]
+        if tag and not (name and any(tag.startswith(m) or m.startswith(tag) for m in (KEY, CALL_END))):
+            return True
+        return len(name.split(None, 1)) > 1 and not self._offered(name)
+
     def _call(self, out: list) -> bool:
         """Advance inside a call: the name, then each parameter between its own pair of markers, then the call's own
         end. A parameter or an end that the model has not finished writing is waited for, never guessed at, so a
@@ -201,6 +216,10 @@ class GlmParser:
                 self._raw_parts.append(buf[:end])
             self.buf = buf[end + len(VALUE_END):]
             self._commit(out)
+            return True
+        if self.call is None and self._mention():
+            out.append(Event("content", self.gap + CALL))
+            self.state, self.lead = "content", False
             return True
         key_at, call_end_at = buf.find(KEY), buf.find(CALL_END)
         if call_end_at < 0 and key_at >= 0 and key_at >= len(buf) - frontend.hold_back(buf, _CALL_END_HOLD):
@@ -270,6 +289,8 @@ class GlmParser:
         while self.state == "call" and self._call(out):
             pass
         if self.state == "call":
+            if self.call is None and not self._offered(self.buf.strip()):
+                out.append(Event("content", self.gap + CALL + self.buf))      # the answer ended on a tag it names
             self.call, self.args, self.key, self.schema, self._raw_parts, self.first = None, {}, "", None, [], True
             self.buf = ""
             self.state = "content"

@@ -213,6 +213,21 @@ class Parser(unittest.TestCase):
                            [(e.call.name, e.call.arguments) for e in events if e.kind == "tool_call"])
                     self.assertEqual(got, want, (stream, chunks))
 
+    def test_an_opener_the_answer_names_is_text(self):
+        for text in (f"The {CALL} tag opens a call. Done.", f"Tags:\n\n{CALL}\n opens a call, {CALL_END} closes.",
+                     f"The {CALL}{CALL_END} pair and {CALL}{KEY}.", f"It is called {CALL}.", f"{CALL} and <b>",
+                     f"{CALL}x<b>y"):
+            self.agree(text, ("", text, []))
+
+    def test_a_call_after_a_named_opener_is_the_call(self):
+        self.agree(f"Use {CALL} to call.\nNow:\n" + call("get_weather", city="Paris"),
+                   ("", f"Use {CALL} to call.\nNow:", [("get_weather", {"city": "Paris"})]))
+        self.agree(f"{CALL}{CALL}\nping\n{CALL_END}", ("", CALL, [("ping", {})]))
+
+    def test_an_offered_name_of_several_words_is_a_name(self):
+        self.agree(call("get the weather", city="Paris"), ("", "", [("get the weather", {"city": "Paris"})]),
+                   tools=[dict(TOOLS[0], name="get the weather")])
+
     def test_only_the_opening_of_the_thinking_is_dropped(self):
         for text, reasoning in ((f"I see the {THINK} tag", f"I see the {THINK} tag"), (f"<{{{THINK}", f"<{{{THINK}"),
                                 (f"{THINK}{THINK} twice", f"{THINK} twice"), (f"{THINK}once", "once")):
