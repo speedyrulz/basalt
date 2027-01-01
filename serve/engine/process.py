@@ -126,6 +126,7 @@ ENGINE_SILENCE_S = 300.0
 # for good (the engine sits idle, so no watchdog fires). Generous: a cold model load is not a hang. A process that
 # says nothing for this long is ended, and the next request starts it again.
 ENGINE_READY_S = 900.0
+STOP_POLL_S = 0.2        # how soon a load under way notices that the server is stopping
 QUIT_S = 20.0            # an engine's time to end after QUIT
 QUIT_DISK_S = 300.0      # ... with a disk tier: it writes the conversations it holds first
 
@@ -213,6 +214,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         return (flag_int(spawn[1], "--max-running") if spawn else None) or 1
 
     def _start(self, *, lazy=False):
+        self._check_stopping()
         engine_bin, args, cwd, log, env = self.spawn
         with self.slot_cv:
             self._run = EngineRun(ended=True)
@@ -311,11 +313,12 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         """None on success, an empty string on EOF (use the log), otherwise the reason to kill the child."""
         ready_deadline = time.monotonic() + ENGINE_READY_S
         while True:
+            self._check_stopping()
             left = ready_deadline - time.monotonic()
             if left <= 0:
                 return f"the engine did not report READY within {ENGINE_READY_S:.0f} s"
             try:
-                line = ready_q.get(timeout=left)
+                line = ready_q.get(timeout=min(left, STOP_POLL_S))
             except queue.Empty:
                 continue
             if line is None:
@@ -552,6 +555,17 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
             return None
         return sum(kb.values()) >> 10 if len(kb) == 2 else None
 
+    stopping = False         # the server is stopping: see stop_loading
+
+    def stop_loading(self):
+        """Shutdown: end a load under way and start no engine from now on. It takes no lock, since the load holds
+        `sleep_lock` until it ends: the loading thread sees the mark, ends its own child and lets close() in."""
+        self.stopping = True
+
+    def _check_stopping(self) -> None:
+        if self.stopping:
+            raise EngineDied("the server is stopping")
+
     RESTART_RETRY_S = 15.0   # between restart() tries, for VRAM to be released
 
     def restart(self, tries: int = 3):
@@ -574,6 +588,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
                         self.info.setdefault(key, value)
                     break
                 except EngineStartError as e:
+                    self._check_stopping()
                     if self.proc is None:               # the program could not be started: a retry cannot help
                         raise
                     try:
@@ -586,7 +601,10 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
                         raise
                     print(f"[server] warning: the engine did not start (try {i + 1} of {tries}): {e}; retrying in "
                           f"{self.RESTART_RETRY_S:g} s", flush=True)
-                    time.sleep(self.RESTART_RETRY_S)
+                    retry_at = time.monotonic() + self.RESTART_RETRY_S
+                    while (left := retry_at - time.monotonic()) > 0:
+                        self._check_stopping()
+                        time.sleep(min(left, STOP_POLL_S))
         finally:
             self.loading = False
             with self.slot_cv:                   # wake the requests that waited through the restart

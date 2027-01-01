@@ -35,8 +35,10 @@ class ServiceLoad:
             return None
 
     def stop(self):
-        """Shutdown has begun: a request still in flight no longer restarts the engine."""
+        """Shutdown has begun: a load under way ends, and a request still in flight no longer restarts the engine."""
         self.stopping.set()
+        if hasattr(self.engine, "stop_loading"):
+            self.engine.stop_loading()
 
     def load_progress(self) -> dict | None:
         """The running load: {"kind": "weights" | "wake", and for weights "percent", "gib"} from the engine's log, else None."""
