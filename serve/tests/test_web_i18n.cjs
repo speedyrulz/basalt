@@ -105,7 +105,7 @@ const serveDir = path.join(__dirname, "..");
 // A fake page runs the inline language list and then the loader. The dictionary of the language in use is
 // written in with document.write and runs at once; a pick appends its file, which runs when settle() releases it
 // (at once, unless hold is set). A file listed in `missing` fails to load.
-function loadLoader({ stored, language, hold = false, missing = [] } = {}) {
+function loadLoader({ stored, language, hold = false, missing = [], blocked = false } = {}) {
   const textEl = {
     childNodes: [{ nodeType: 3 }], firstChild: { nodeType: 3 }, textContent: "old",
     getAttribute: () => "hero.decode", setAttribute() {},
@@ -119,6 +119,7 @@ function loadLoader({ stored, language, hold = false, missing = [] } = {}) {
   ctx.window = ctx;
   ctx.location = { reload() { ctx.reloads++; } };
   ctx.localStorage = { getItem: k => (k === "basalt-lang" && stored) || null, setItem(k, v) { ctx.saved[k] = v; } };
+  if (blocked) Object.defineProperty(ctx, "localStorage", { get() { throw new Error("SecurityError"); } });
   ctx.navigator = { language };
   const run = src => {
     const file = path.join(serveDir, src);
@@ -337,6 +338,15 @@ for (const f of ["index.html"]) {
   ctx.BTI18N.setLang("en");
   console.error = real;
   assert.ok(reached);
+}
+
+// Site storage blocked by the browser: the page still loads, in the browser's language, and a pick holds for the page.
+{
+  const ctx = loadLoader({ language: "es-MX", blocked: true });
+  assert.equal(ctx.BTI18N.lang, "es");
+  ctx.BTI18N.setLang("fr");
+  assert.equal(ctx.BTI18N.lang, "fr");
+  assert.equal(ctx.document.documentElement.lang, "fr");
 }
 
 // A right-to-left language switches <html dir> in place, and a left-to-right one switches it back.
