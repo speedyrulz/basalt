@@ -152,6 +152,8 @@ A card the plan does not use is left out; the flag is refused without `--gpu-pla
 | [ERNIE-5.5-Flash](../models/ernie55.md#cards) | up to 6 cards: experts, a block of layers each | 2 cards | refused |
 | [Mistral 5 Nano](../models/mistral5.md#two-cards) | up to 6 cards: experts, a share of every layer each; an sm_86 peer with `-DPEER_AMPERE=ON` | refused | 2 cards |
 | [GLM-5.3-Flash](../models/glm-5-3-flash.md#two-cards) | 2 cards: experts, a block of layers sized to the peer's room; an sm_89 peer with `-DPEER_ADA=ON` | refused | refused |
+| [Muse Glimmer 1.5](../models/museglimmer.md#several-cards) | refused | up to 8 cards, the main card filled first | refused |
+| [Gemma 4](../models/gemma4.md) | refused | refused | refused |
 
 A mode a model refuses is an error that names the modes it runs, for example `gpu-mode split: GLM-5.3-Flash does not run it; it runs
 peer`. More cards than a mode takes is refused with the most it takes. One mode per run.
