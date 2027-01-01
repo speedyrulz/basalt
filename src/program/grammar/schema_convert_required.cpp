@@ -35,8 +35,8 @@ bool keep_smallest(Lists& lists) {
     return true;
 }
 
-// Numbers a state after every state it leads to; false past `limit`.
-bool number_states(const State& state, size_t limit, size_t n_properties, std::map<State, size_t>& ids, RequiredStates& out) {
+// Numbers a state after every state it leads to; false past `limit` of them, or once more than `work` names were copied.
+bool number_states(const State& state, size_t limit, size_t n_properties, size_t& work, std::map<State, size_t>& ids, RequiredStates& out) {
     if (ids.size() >= limit) return false;
     ids.emplace(state, 0);
     constexpr size_t stays = (std::numeric_limits<size_t>::max)();
@@ -48,8 +48,11 @@ bool number_states(const State& state, size_t limit, size_t n_properties, std::m
     for (const size_t key : keys) {
         State after;
         for (const auto& lists : state) {
+            if (lists.count({key}) != 0) continue;   // met by this key alone
             Lists rest;
             for (const auto& list : lists) {
+                if (work < list.size()) return false;
+                work -= list.size();
                 std::vector<size_t> left;
                 for (const size_t p : list)
                     if (p != key) left.push_back(p);
@@ -61,7 +64,7 @@ bool number_states(const State& state, size_t limit, size_t n_properties, std::m
             next[key] = 0;
             continue;
         }
-        if (ids.find(after) == ids.end() && !number_states(after, limit, n_properties, ids, out)) return false;
+        if (ids.find(after) == ids.end() && !number_states(after, limit, n_properties, work, ids, out)) return false;
         next[key] = ids.at(after);
     }
     const size_t id = out.next.size();
@@ -102,7 +105,8 @@ RequiredStates required_states(const std::vector<std::string>& properties, const
     RequiredStates states = nothing;
     std::map<State, size_t> ids{{State{}, 0}};
     // the alternatives are left to the client past the limit, the properties still hold
-    return number_states(start, limit, properties.size(), ids, states) ? states : nothing;
+    size_t work = 1000000;
+    return number_states(start, limit, properties.size(), work, ids, states) ? states : nothing;
 }
 
 }  // namespace schema_convert_detail

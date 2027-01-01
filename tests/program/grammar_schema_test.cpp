@@ -751,6 +751,20 @@ static void test_required_choices() {
     CHECK(lists && !ok(lists, "{}") && !ok(lists, R"({"a":1})") && !ok(lists, R"({"a":1,"c":1})") && !ok(lists, R"({"b":1,"d":1})"));
     auto all = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"}},"anyOf":[{"required":["c","b","a"]}]})");
     CHECK(all && ok(all, R"({"a":1,"b":1,"c":1})") && !ok(all, "{}") && !ok(all, R"({"a":1,"b":1})") && !pre(all, R"({"a":1,"c")") && !pre(all, R"({"b")"));
+    // long lists beside many single ones cost no time of their own: the properties still hold
+    std::string long_props, singles, long_lists;
+    for (int i = 0; i < 6000; ++i) {
+        long_props += (i ? ",\"p" : "\"p") + std::to_string(i) + R"(":{"type":"integer"})";
+        if (i < 3000) singles += R"({"required":["p)" + std::to_string(i) + "\"]},";
+    }
+    for (int j = 0; j < 8; ++j) {
+        long_lists += j ? R"(,{"required":["p3000")" : R"({"required":["p3000")";
+        for (int i = 3001; i < 6000; ++i)
+            if (i % 9 != j) long_lists += ",\"p" + std::to_string(i) + "\"";
+        long_lists += "]}";
+    }
+    auto wide_lists = build(R"({"type":"object","properties":{)" + long_props + R"(},"anyOf":[)" + singles + long_lists + "]}");
+    CHECK(wide_lists && ok(wide_lists, R"({"p4000":1})") && !pre(wide_lists, "5"));
     // more combinations than are written out: the properties still hold
     std::string pair_props, pairs;
     for (int i = 0; i < 40; ++i) {
