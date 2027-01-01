@@ -25,6 +25,26 @@ def _truncate(value: str) -> tuple[str, bool]:
     return value[:CHARS], len(value) > CHARS
 
 
+def _cut_strings(value):
+    """`value` with no string longer than what passes CHARS: one image is a string of megabytes."""
+    if isinstance(value, str):
+        return value[:CHARS + 1]
+    if isinstance(value, dict):
+        return {k: _cut_strings(v) for k, v in value.items()}
+    return [_cut_strings(v) for v in value] if isinstance(value, list) else value
+
+
+def _opening(value) -> str:
+    """`value` as indented JSON, written only until it is longer than CHARS."""
+    parts, length = [], 0
+    for part in json.JSONEncoder(ensure_ascii=False, indent=2).iterencode(_cut_strings(value)):
+        parts.append(part)
+        length += len(part)
+        if length > CHARS:
+            break
+    return "".join(parts)
+
+
 _SUMMARY_SKIP = frozenset(("input", "output", "reasoning", "response", "tools", "tool_calls"))
 
 
@@ -133,7 +153,7 @@ class Monitor:
     # ------------------------------------------------------------------ lifecycle
     def begin(self, path: str, req: dict):
         try:
-            raw = json.dumps(req, ensure_ascii=False, indent=2)
+            raw = _opening(req)
         except (TypeError, ValueError):
             raw = repr(req)
         text, cut = _truncate(raw)

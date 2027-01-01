@@ -3,6 +3,7 @@ import json
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 from serve.monitor import CHARS, Monitor, clear, gather
 
@@ -32,6 +33,25 @@ class MonitorTest(unittest.TestCase):
         mon.json(200, {"ok": True})
         mon.finish()
         self.assertEqual(mon.snapshot()["requests"], [])
+
+    def test_a_long_body_is_written_no_further_than_it_is_kept(self):
+        written, real = [], json.JSONEncoder.iterencode
+
+        def counted(encoder, value, *args):
+            for part in real(encoder, value, *args):
+                written.append(len(part))
+                yield part
+
+        for text, messages in (("caf\u00e9\n", 10), ("caf\u00e9\n", CHARS), ("\n" * (CHARS // 2), 1), ("A" * (CHARS - 1), 1),
+                               ("A" * (20 * CHARS), 3)):
+            body = {"stream": True, "messages": [{"role": "user", "content": text, "n": k} for k in range(messages)]}
+            whole = json.dumps(body, ensure_ascii=False, indent=2)
+            written.clear()
+            with self.subTest(size=len(text), messages=messages):
+                with mock.patch.object(json.JSONEncoder, "iterencode", counted):
+                    rec = _monitor().begin("/v1/chat/completions", body)
+                self.assertEqual((rec["input"], rec["input_truncated"]), (whole[:CHARS], len(whole) > CHARS))
+                self.assertLessEqual(sum(written), 3 * CHARS)
 
     def test_openai_stream_records_reasoning_and_answer(self):
         mon = _monitor()
