@@ -39,7 +39,8 @@ bool keep_smallest(Lists& lists) {
 bool number_states(const State& state, size_t limit, size_t n_properties, std::map<State, size_t>& ids, RequiredStates& out) {
     if (ids.size() >= limit) return false;
     ids.emplace(state, 0);
-    std::vector<size_t> next(n_properties, n_properties);   // n_properties: this state stays
+    constexpr size_t stays = (std::numeric_limits<size_t>::max)();
+    std::vector<size_t> next(n_properties, stays);
     std::set<size_t> keys;
     for (const auto& lists : state) {
         for (const auto& list : lists) keys.insert(list.begin(), list.end());
@@ -65,7 +66,7 @@ bool number_states(const State& state, size_t limit, size_t n_properties, std::m
     }
     const size_t id = out.next.size();
     for (auto& to : next)
-        if (to == n_properties) to = id;
+        if (to == stays) to = id;
     ids[state] = id;
     out.next.push_back(std::move(next));
     return true;

@@ -80,7 +80,7 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
         JsonValue fixed;
         if (params && params->is(Type::Object)) {
             fixed = *params;
-            replace_dangling_refs(fixed, fixed);
+            replace_dangling_refs(fixed, fixed, opt.loose);
             params = &fixed;
         }
         const JsonValue* props = params && params->is(Type::Object) ? params->get("properties") : nullptr;
@@ -96,7 +96,7 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
             const JsonValue* schema = params && params->is(Type::Object) ? params : &any;
             std::string args;
             try {
-                SchemaDocument d = build_schema_document(*schema, nullptr, true);
+                SchemaDocument d = build_schema_document(*schema, nullptr, true, opt.loose);
                 if (form.sorted_args && d.root->kind == SchemaNode::Object) {
                     std::stable_sort(d.root->properties.begin(), d.root->properties.end(),
                                      [](const SchemaProperty& a, const SchemaProperty& b) { return a.name < b.name; });
@@ -201,7 +201,7 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
                 }
                 if (!raw) {
                     try {
-                        SchemaDocument d = build_schema_document(*json_schema, params);
+                        SchemaDocument d = build_schema_document(*json_schema, params, false, opt.loose);
                         mark_any_order(d);
                         value = c.add_schema(fn_id + "-" + m.first + (mixed_split ? "-json" : ""), *d.root);
                     } catch (const std::exception& e) {
@@ -269,7 +269,7 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
             }
             if (extra && !extra_raw) {
                 try {
-                    SchemaDocument d = build_schema_document(*extra_schema, params);
+                    SchemaDocument d = build_schema_document(*extra_schema, params, false, opt.loose);
                     mark_any_order(d);
                     extra_value = c.add_schema(fn_id + "-extra", *d.root);
                 } catch (const std::exception& e) {
@@ -404,7 +404,7 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
         JsonValue answer;
         if (!JsonReader::parse(opt.answer_schema, answer, err)) return "";
         try {
-            SchemaDocument d = build_schema_document(answer);
+            SchemaDocument d = build_schema_document(answer, nullptr, false, opt.loose);
             const std::string& header = reply_form().answer_header;
             root = "(" + root + ") | " + (header.empty() ? "" : literal(header) + " ") + c.add_schema("answer", *d.root);
         } catch (const std::exception& e) {

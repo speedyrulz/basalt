@@ -50,10 +50,11 @@ inline bool json_pointer_unescape(std::string_view token, std::string& out) {
 }
 
 /// The member of `object` that one reference token of a $ref names, null when there is none. A $ref is a URI fragment,
-/// so a token that names no member as written is percent-decoded first.
-inline const JsonValue* ref_member(const JsonValue& object, const std::string& token) {
+/// so a token that names no member as written is percent-decoded first, unless only `as_written` counts.
+inline const JsonValue* ref_member(const JsonValue& object, const std::string& token, bool as_written = false) {
     std::string name;
     if (json_pointer_unescape(token, name) && object.contains(name)) return object.get(name);
+    if (as_written) return nullptr;
     const auto hex = [](char c) {
         return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
     };
@@ -138,7 +139,9 @@ struct SchemaDocument {
 /// Builds the tree for `schema`; `root` is the document that local $refs point into (the schema itself when null).
 /// Throws std::runtime_error with llama.cpp's message when the schema is outside the supported subset.
 // tool_params: the schema is a tool's whole parameter list, where "properties": {} means it takes none (#3492)
-SchemaDocument build_schema_document(const JsonValue& schema, const JsonValue* root = nullptr, bool tool_params = false);
+// loose: llama.cpp's reading, which leaves out `prefixItems` beside `items`, and an object beside an anyOf of required lists
+SchemaDocument build_schema_document(const JsonValue& schema, const JsonValue* root = nullptr, bool tool_params = false,
+                                     bool loose = false);
 
 /// GBNF text for a literal string, quoted and escaped.
 std::string gbnf_format_literal(const std::string& literal);

@@ -6,8 +6,9 @@
 namespace basalt::program::grammar::tool_params {
 
 JsonValue json_string(const std::string& text);
-const JsonValue* deref(const JsonValue* root, const JsonValue* s);
-void replace_dangling_refs(JsonValue& node, const JsonValue& root);
+// as_written: a percent-encoded $ref is not decoded
+const JsonValue* deref(const JsonValue* root, const JsonValue* s, bool as_written = false);
+void replace_dangling_refs(JsonValue& node, const JsonValue& root, bool as_written = false);
 bool flatten_union(const JsonValue* params, JsonValue& out);
 
 bool is_text_type(const JsonValue& t);

@@ -2,6 +2,7 @@
 // json-schema-to-grammar (schema_convert.cpp, json_schema.cpp); this file dispatches requests to the answer and tool-call grammars.
 #include "basalt/program/grammar/schema.hpp"
 #include "basalt/program/grammar/reply_form.hpp"
+#include "basalt/log.hpp"
 
 #include <stdexcept>
 
@@ -9,11 +10,11 @@
 
 namespace basalt::program::grammar {
 
-std::string json_schema_to_gbnf(const std::string& schema_json, std::string& err, const std::string& header) {
+std::string json_schema_to_gbnf(const std::string& schema_json, std::string& err, const std::string& header, bool loose) {
     JsonValue schema;
     if (!JsonReader::parse(schema_json, schema, err)) return "";
     try {
-        const SchemaDocument doc = build_schema_document(schema);
+        const SchemaDocument doc = build_schema_document(schema, nullptr, false, loose);
         if (header.empty()) return schema_document_to_gbnf(doc);
         SchemaConverter c;
         c.add_rule("root", gbnf_format_literal(header) + " " + c.add_schema("answer", *doc.root));
@@ -44,6 +45,23 @@ bool parallel_calls(const JsonValue& req) {
     const JsonValue* p = req.get("parallel");
     return !(p && p->is(Type::Bool) && !p->b);
 }
+/// The grammar of what `write` writes, which takes whether to read the schemas loosely: they are only when they have no
+/// grammar otherwise. Null with `err` of the first try when neither has one.
+template <class Write>
+std::shared_ptr<const Grammar> parse_schemas(const Write& write, std::string& err) {
+    const auto parse = [&](bool loose, std::string& e) {
+        const std::string gbnf = write(loose, e);
+        return gbnf.empty() ? nullptr : Grammar::parse(gbnf, e);
+    };
+    if (auto grammar = parse(false, err)) return grammar;
+    std::string loose_err;
+    auto grammar = parse(true, loose_err);
+    if (grammar) {
+        err.clear();
+        basalt::log::warn("basalt grammar", "a JSON schema has no grammar with its prefixItems or required lists, leaving them out");
+    }
+    return grammar;
+}
 }  // namespace
 
 RequestGrammar grammar_from_request(const std::string& grammar_json, std::string& err) {
@@ -56,8 +74,14 @@ RequestGrammar grammar_from_request(const std::string& grammar_json, std::string
         err = "grammar: missing kind";
         return out;
     }
+    const auto parse_tools = [&](const JsonValue& tools, ToolGrammarOptions opt) {
+        const std::string text = tools.dump();
+        return parse_schemas([&](bool loose, std::string& e) {
+            opt.loose = loose;
+            return tool_call_gbnf(text, opt, e);
+        }, err);
+    };
     if (const JsonValue* think = req.get("think"); think && think->is(Type::Bool)) out.think = think->b;
-    std::string gbnf;
     if (kind->s == "text") {   // no grammar
         if (const JsonValue* calls = req.get("calls"); calls && calls->is(Type::Bool)) out.calls = calls->b;
         return out;
@@ -82,9 +106,9 @@ RequestGrammar grammar_from_request(const std::string& grammar_json, std::string
             opt.answer_schema = schema;
             opt.multiple_calls = parallel_calls(req);
             opt.take_head = !tool_form().call_start.empty();
-            gbnf = tool_call_gbnf(tools->dump(), opt, err);
+            out.grammar = parse_tools(*tools, opt);
         } else {
-            gbnf = json_schema_to_gbnf(schema, err, reply_form().answer_header);
+            out.grammar = parse_schemas([&](bool loose, std::string& e) { return json_schema_to_gbnf(schema, e, reply_form().answer_header, loose); }, err);
         }
         out.unique_json_keys = out.call_names.empty() || tool_form().json_args;
         if (const std::string& header = reply_form().answer_header; !header.empty()) {   // the grammar starts at the answer's header or a call
@@ -142,7 +166,7 @@ RequestGrammar grammar_from_request(const std::string& grammar_json, std::string
         opt.multiple_calls = parallel_calls(req);
         opt.include_head = out.must_call && !out.think && !tool_form().call_head.empty();
         opt.take_head = !tool_form().call_start.empty();
-        gbnf = tool_call_gbnf(list.dump(), opt, err);
+        out.grammar = parse_tools(list, opt);
         out.unique_json_keys = tool_form().json_args;
         if (!opt.include_head) {
             if (!tool_form().trigger_pattern.empty()) out.triggers.patterns = {tool_form().trigger_pattern};
@@ -151,10 +175,7 @@ RequestGrammar grammar_from_request(const std::string& grammar_json, std::string
         }
     } else {
         err = "grammar: unknown kind '" + kind->s + "'";
-        return out;
     }
-    if (gbnf.empty()) return out;
-    out.grammar = Grammar::parse(gbnf, err);
     return out;
 }
 

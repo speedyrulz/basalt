@@ -19,6 +19,7 @@ class Builder {
     const JsonValue& root_;
     SchemaDocument& doc_;
     bool tool_params_;
+    bool loose_;
     // the targets built here, moved into doc_ once the whole schema is built
     std::map<std::string, SchemaPtr> refs_;
     // ref nodes get their target once every $ref is built, a cycle would otherwise need it too early
@@ -284,7 +285,7 @@ class Builder {
                 return node;
             }
             node->items = build_node(items, path + "/" + key);
-            if (key == "items" && pre && pre->type == Type::Array) {
+            if (!loose_ && key == "items" && pre && pre->type == Type::Array) {
                 node->max_items = get_count(schema, "maxItems", path, -1);
                 for (size_t i = 0; i < pre->items.size(); ++i) {
                     // no array reaches past a position that no value satisfies
@@ -363,7 +364,7 @@ class Builder {
         if (const JsonValue* ref = schema.get("$ref")) return build_ref(*ref, path);
         if (schema.contains("oneOf") || schema.contains("anyOf")) {
             const std::string key = schema.contains("oneOf") ? "oneOf" : "anyOf";
-            if (!required_choices(schema)) return build_alternatives(SchemaNode::AnyOf, *schema.get(key), path + "/" + key);
+            if (loose_ || !required_choices(schema)) return build_alternatives(SchemaNode::AnyOf, *schema.get(key), path + "/" + key);
         }
 
         const JsonValue* type = schema.get("type");
@@ -435,7 +436,8 @@ class Builder {
     }
 
 public:
-    Builder(const JsonValue& root, SchemaDocument& doc, bool tool_params) : root_(root), doc_(doc), tool_params_(tool_params) {}
+    Builder(const JsonValue& root, SchemaDocument& doc, bool tool_params, bool loose)
+        : root_(root), doc_(doc), tool_params_(tool_params), loose_(loose) {}
 
     SchemaPtr build(const JsonValue& node) {
         auto out = build_node(node, "#");
@@ -452,9 +454,9 @@ public:
 
 }  // namespace
 
-SchemaDocument build_schema_document(const JsonValue& schema, const JsonValue* root, bool tool_params) {
+SchemaDocument build_schema_document(const JsonValue& schema, const JsonValue* root, bool tool_params, bool loose) {
     SchemaDocument doc;
-    doc.root = Builder(root ? *root : schema, doc, tool_params).build(schema);
+    doc.root = Builder(root ? *root : schema, doc, tool_params, loose).build(schema);
     return doc;
 }
 

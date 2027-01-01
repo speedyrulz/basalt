@@ -348,12 +348,20 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
                 return "";
             }
             if (max_it >= 0) n_leading = (std::min)(n_leading, (size_t) max_it);
-            // a position takes the first branch that says what it is, else what the items are
-            std::vector<const SchemaNode*> leading(n_leading, item_schema);
-            for (size_t i = 0; i < n_leading; i++) {
+            // A position takes the one branch that says what it is. Where several do, no single schema holds all of them,
+            // and every position is an item.
+            std::vector<const SchemaNode*> leading(n_leading);
+            for (size_t i = 0; i < leading.size(); i++) {
+                bool described = false, several = false;
                 for (const SchemaNode* b : other_branches) {
-                    if (i >= b->children.size() || b->children[i]->kind == SchemaNode::Any) continue;
-                    leading[i] = b->children[i].get();
+                    const SchemaNode* at = i < b->children.size() ? b->children[i].get() : b->items.get();
+                    const bool says = at->kind != SchemaNode::Any;
+                    several = several || (says && described);
+                    described = described || says;
+                    if (says || !leading[i]) leading[i] = at;
+                }
+                if (several) {
+                    leading.clear();
                     break;
                 }
             }

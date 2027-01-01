@@ -700,9 +700,12 @@ static void test_prefix_items_all_of() {
         CHECK(g && ok(g, R"(["a"])") && ok(g, R"(["a",1])") && ok(g, R"(["a",1,2])") && !pre(g, "[1") && !pre(g, R"(["a","b)") && !ok(g, "[]"));
     }
     // each position takes what some branch says about it; the bounds of all hold
-    auto both = build(R"({"allOf":[{"type":"array","prefixItems":[{},{"type":"boolean"}],"items":{}},{"type":"array","prefixItems":[{"type":"string"}],"items":{"type":"integer"},"maxItems":3},
+    auto both = build(R"({"allOf":[{"type":"array","prefixItems":[{},{"type":"boolean"}],"items":{}},{"type":"array","prefixItems":[{"type":"string"}],"items":{},"maxItems":3},
         {"type":"array","minItems":2}]})");
-    CHECK(both && ok(both, R"(["a",true])") && ok(both, R"(["a",true,1])") && !pre(both, "[1") && !pre(both, R"(["a",1)") && !pre(both, R"(["a",true,1,)") && !ok(both, R"(["a"])"));
+    CHECK(both && ok(both, R"(["a",true])") && ok(both, R"(["a",true,null])") && !pre(both, "[1") && !pre(both, R"(["a",1)") && !pre(both, R"(["a",true,1,)") && !ok(both, R"(["a"])"));
+    // a position two branches describe is left to the items: no array is written that one of them alone allows
+    auto two = build(R"({"allOf":[{"type":"array","items":{"type":"integer"}},{"type":"array","prefixItems":[{"type":"string"}],"items":{}}]})");
+    CHECK(two && ok(two, "[]") && !pre(two, "[\""));
     auto cut = build(R"({"allOf":[{"type":"array","prefixItems":[{"type":"string"},{"type":"boolean"}],"items":{"type":"integer"}},{"type":"array","maxItems":1}]})");
     CHECK(cut && ok(cut, "[]") && ok(cut, R"(["a"])") && !pre(cut, R"(["a",)"));
 }
@@ -746,6 +749,8 @@ static void test_required_choices() {
         "anyOf":[{"required":["a","b"]},{"required":["c","d"]},{"required":["a","b","c"]}]})");
     CHECK(lists && ok(lists, R"({"a":1,"b":1})") && ok(lists, R"({"c":1,"d":1})") && ok(lists, R"({"a":1,"c":1,"d":1})") && ok(lists, R"({"a":1,"b":1,"d":1})"));
     CHECK(lists && !ok(lists, "{}") && !ok(lists, R"({"a":1})") && !ok(lists, R"({"a":1,"c":1})") && !ok(lists, R"({"b":1,"d":1})"));
+    auto all = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"}},"anyOf":[{"required":["c","b","a"]}]})");
+    CHECK(all && ok(all, R"({"a":1,"b":1,"c":1})") && !ok(all, "{}") && !ok(all, R"({"a":1,"b":1})") && !pre(all, R"({"a":1,"c")") && !pre(all, R"({"b")"));
     // more combinations than are written out: the properties still hold
     std::string pair_props, pairs;
     for (int i = 0; i < 40; ++i) {
@@ -828,6 +833,28 @@ static void test_required_choices_undeclared() {
     CHECK(never && ok(never, R"({"a":1})"));
 }
 
+// A part of a schema that used to be left out and has no grammar costs the request only that part, not its grammar.
+static void test_loose_schema_reading() {
+    const std::string none = R"({"allOf":[{"type":"boolean"},{"type":"string"}]})";   // a conversion the converter refuses
+    const std::string endless = R"({"$ref":"#/$defs/e"})";                            // a grammar the parser refuses
+    std::string err;
+    for (const std::string& bad : {none, endless}) {
+        const std::string defs = R"(,"$defs":{"e":{"$ref":"#/$defs/e"}}})";
+        const std::string tuple = R"({"type":"array","prefixItems":[)" + bad + R"(],"items":{"type":"integer"})" + defs;
+        const std::string choice = R"({"type":"object","properties":{"a":)" + bad + R"(},"anyOf":[{"required":["a"]}])" + defs;
+        for (const std::string& s : {tuple, choice}) {
+            auto r = grammar_from_request(R"({"kind":"json_schema","schema":)" + s + "}", err);
+            CHECK(r.grammar && err.empty() && ok(r.grammar, s == tuple ? "[1,2]" : R"({"a":1})"));
+            r = grammar_from_request(R"({"kind":"tools","tool_choice":"auto","tools":[{"name":"w","parameters":{"type":"object","properties":{"p":)" + s + R"(},"required":["p"])" + defs + "}]}", err);
+            CHECK(r.grammar && err.empty());
+        }
+        // an encoded $ref used to dangle in a tool, which took any value there
+        auto r = grammar_from_request(R"({"kind":"tools","tool_choice":"auto","tools":[{"name":"w","parameters":{"type":"object","properties":{"p":{"$ref":"#/$defs/b%20d"}},"required":["p"],"$defs":{"e":{"$ref":"#/$defs/e"},"b d":)" + bad + "}}}]}", err);
+        CHECK(r.grammar && err.empty());
+        CHECK(!grammar_from_request(R"({"kind":"json_schema","schema":{"type":"array","items":)" + bad + defs + "}", err).grammar && !err.empty());
+    }
+}
+
 }  // namespace grammar_schema_test
 
 using namespace grammar_schema_test;
@@ -872,6 +899,7 @@ int run_grammar_schema_test() {
     test_required_choices_recursive();
     test_required_choices_all_of();
     test_required_choices_undeclared();
+    test_loose_schema_reading();
     if (g_fail) { std::printf("grammar_schema_test: %d failures\n", g_fail); return 1; }
     std::printf("grammar_schema_test: ok\n");
     return 0;
