@@ -9,6 +9,8 @@
 #include <string>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -18,6 +20,24 @@ void check(bool ok, const std::string& what) {
     std::printf("region %-60s -> %s\n", what.c_str(), ok ? "ok" : "FAILED   <-- WRONG");
     failures |= !ok;
 }
+
+#if !defined(_WIN32)
+uint64_t held_bytes(const std::string& file) {
+    struct stat st{};
+    return stat(file.c_str(), &st) == 0 ? (uint64_t) st.st_blocks * 512 : 0;
+}
+
+/// Whether `file` holds blocks for `bytes`, or its volume gives none to a file that reserves them.
+bool holds_room(const std::string& file, uint64_t bytes) {
+    if (held_bytes(file) >= bytes) return true;
+    const std::string probe = file + ".probe";
+    const int fd = open(probe.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    const bool reserves = fd >= 0 && fallocate(fd, 0, 0, (off_t) bytes) == 0 && held_bytes(probe) >= bytes;
+    if (fd >= 0) close(fd);
+    std::remove(probe.c_str());
+    return !reserves;
+}
+#endif
 }  // namespace
 
 int main() {
@@ -81,6 +101,7 @@ int main() {
         check(sp != nullptr, "a shared arena file is mapped");
         if (sp != nullptr) {
             check(!shared_region_fill_id(sb, 0x1234), "a new shared arena is not filled");
+            check(holds_room(file, sbytes), "its volume's room is taken before it is filled");
             sp[0] = 0x42;
             mark_shared_region_filled(sb, 0x1234, 0x5678);
             check(shared_region_fill_id(sb, 0x1234) == 0x5678, "a marked shared arena is filled");
@@ -103,6 +124,29 @@ int main() {
         if (sp != nullptr) free_region(sb, sn);
         uint64_t left = 1;
         check(file_size(file, left) && left == 0, "and no sized file is left behind");
+
+        // the file a stopped fill left behind: sized, its header written, no block of it taken
+        const auto leave_unfilled = [&](uint64_t arena_bytes) {
+            struct {
+                char magic[16] = "BASALT-ARENA-V1";
+                uint32_t version = 1, header_bytes = 4096;
+                uint64_t arena_bytes = 0, arena_hash = 0x1234, filled_hash = 0;
+            } header;
+            header.arena_bytes = arena_bytes;
+            std::remove(file.c_str());
+            std::FILE* f = std::fopen(file.c_str(), "wb");
+            const bool ok = f != nullptr && std::fwrite(&header, sizeof header, 1, f) == 1;
+            if (f != nullptr) std::fclose(f);
+            return ok && truncate(file.c_str(), (off_t) (4096 + arena_bytes)) == 0;
+        };
+        check(leave_unfilled(room + (1ull << 30)), "an unfilled arena file is left");
+        sp = (uint8_t*) alloc_region(room + (1ull << 30), backing, snote, file, 0x1234, sb, sn);
+        check(sp == nullptr && snote.find("GiB free") != std::string::npos, "one its volume no longer holds is refused");
+        if (sp != nullptr) free_region(sb, sn);
+        check(leave_unfilled(sbytes), "a smaller one is left");
+        sp = (uint8_t*) alloc_region(sbytes, backing, snote, file, 0x1234, sb, sn);
+        check(sp != nullptr && holds_room(file, sbytes), "one it holds is mapped with its room taken");
+        if (sp != nullptr) free_region(sb, sn);
         std::remove(file.c_str());
     }
 #endif
