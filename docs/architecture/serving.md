@@ -96,22 +96,17 @@ asks for a return before another chunk is queued. The adapter fills its committe
 work, running state and draft context have landed and shared prompt workspaces have been returned. A cancellation's
 `stop` callback does not provide that guarantee. The resumed part keeps its original chunk partition.
 
-The session driver parks a solo read in its own slot with the prompt cache enabled. A projected image block runs
-to completion before a yield, including a checkpoint that ends at its boundary. The parked prefix carries the image
-keys for committed rows, and the chunk partition is reused only when all image keys and token IDs match.
-Batch slots retain the checkpoint at the final media block's end alongside the root and recent turn ends, so a
-changed text suffix can reuse the projected rows. This anchor shares the ordinary checkpoint pool and may be evicted
-under pressure. Text-only requests use the shared-prefix policy above.
-`INFO prefill_yield_media=1` allows the Python scheduler to request a yield for a prompt with embeddings.
-A resumed image admission can yield again if the first turn went to the image encoder.
-Before the parked read continues, newly admitted slots with zero or one output token get a turn of up to sixteen tokens, so framing tokens
-can pass through the server's stream parser too. A parked partition belongs to the exact
-prompt; a changed suffix can reuse its valid prefix but does not inherit the partition. The extra turn runs at most
-sixty-four batch rounds and applies leading active-slot stops; a slot preempted for KV room does not hold it. Before a read that
-yields inside a chunk (single-GPU Inkling) the turn gives pending control commands their place. A read can also park at a
-chunk's end (BYIELD), on any adapter with a chunk grid, more than one slot and the prompt cache on. On a model without
-cooperative reads such a read gets the turn on the terms of a fresh read (slots running, a model that reads between rounds,
-at least `prefill_between_min_rows` or a window of rows left), and like a fresh read's turn it lets control commands wait.
+The session driver parks a solo read in its own slot with the prompt cache enabled. A read can also park at a chunk's end (BYIELD), on any adapter with a chunk grid, more than one slot and the prompt cache on.
+
+<details><summary>Images, turns and control commands</summary>
+
+- **Images:** A projected image block runs to completion before a yield, including a checkpoint that ends at its boundary. The parked prefix carries the image keys for committed rows, and the chunk partition is reused only when all image keys and token IDs match. Batch slots retain the checkpoint at the final media block's end alongside the root and recent turn ends, so a changed text suffix can reuse the projected rows. This anchor shares the ordinary checkpoint pool and may be evicted under pressure. `INFO prefill_yield_media=1` allows the Python scheduler to request a yield for a prompt with embeddings.
+- **Text only:** Text-only requests use the shared-prefix policy above.
+- **The turn before a read goes on:** Before the parked read continues, newly admitted slots with zero or one output token get a turn of up to sixteen tokens, so framing tokens can pass through the server's stream parser too. The extra turn runs at most sixty-four batch rounds and applies leading active-slot stops; a slot preempted for KV room does not hold it. A resumed image admission can yield again if the first turn went to the image encoder. On a model without cooperative reads a read parked at a chunk's end gets the turn on the terms of a fresh read (slots running, a model that reads between rounds, at least `prefill_between_min_rows` or a window of rows left), and like a fresh read's turn it lets control commands wait.
+- **Partition:** A parked partition belongs to the exact prompt; a changed suffix can reuse its valid prefix but does not inherit the partition.
+- **Control commands:** Before a read that yields inside a chunk (single-GPU Inkling) the turn gives pending control commands their place.
+
+</details>
 
 ## Restored conversation buffers
 

@@ -49,37 +49,30 @@ row counts. A model captures one graph per composition and keeps the most recent
 
 ### Scheduling slots x draft rows
 
-The shared engine schedules; a model only states its cap and its most slots (`ModelAdapter::max_slots`, the segments of one
-window): a start asking for more slots (`--max-running`) is refused, naming the model and the limit. A start's windows hold
-`model::batch_window_rows(slots, a slot's window, cap)` rows, the cap only at enough slots to fill it, so the buffers a window's
-rows take are paid for the slots the start runs. Each round, every busy slot drafts its next window. With no more
-slots than rows one pass serves every slot (`batch_confident_shares`, after ingine-batch): each slot verifies its leading drafts
-while the joint of their calibrated chances stays above half the busy share of the slots, at least 2 and at most 4; past the cap
-the least likely drafts beyond each slot's first 2 come off first. A lone slot takes the policy's window (`batch_shares`). A
-drafter that sets its own windows' length (`own_window`: a stop rule in its chain) states no chances to weigh: each window
-takes the rows it would take alone, shared max-min fairly when they do not fit (`batch_fair_shares`: the windows wanting
-least served in full, the others splitting what is left), and the policy only weighs a lookup proposal against its drafts.
-With more slots than rows each may take the cap and the windows are packed first fit into passes of at most `cap` rows
-(`batch_groups`). A lone window runs as `decode_window`, the solo path. The engine keeps one draft policy for solo windows and
-one for batch windows, whose rounds cost differently. A runtime may hold a slot out of a round (`slot_ready`, Flash-Next's
-elastic KV beside a prompt read); it keeps its place.
+The shared engine schedules; a model only states its cap and its most slots (`ModelAdapter::max_slots`, the segments of one window): a start asking for more slots (`--max-running`) is refused, naming the model and the limit. A start's windows hold `model::batch_window_rows(slots, a slot's window, cap)` rows, the cap only at enough slots to fill it, so the buffers a window's rows take are paid for the slots the start runs. Each round, every busy slot drafts its next window.
 
-A short text part before a prompt's last token (`Request::kWindowReadMax`, a model with `prompt_fold_window` above 1) is
-read as decode windows of forced rows. A batch admission leaves it to its slot (`BSlot::pend`), so many prompts share
-one pass over the weights. A solo request reads the same windows itself (`read_windows`). When another slot is running
-or another admission is waiting for a separate slot, a fresh short text prompt can share both parts of its read.
-Its first stop must be the turn checkpoint within `prompt_fold_turn_limit`. A window ends exactly at that checkpoint
-and the slot saves it before reading the reply header. Groups containing these prefix windows split at the model's
-preferred width for one slot (`round_rows(1)`) so the forced rows keep the same expert plan. With all experts
-resident the full batch still fits. A model can set the rows of one forced window (`prompt_fold_rows`; Mistral 5 uses
-its solo read's 16) and ask to fold only beside company (`prompt_fold_with_company`): the read then goes to the slot when
-the server says another request waits (`BGEN ... more=1`) or another slot still reads its prompt, and a request that
-arrives alone reads in one go as before. Only a read that goes to a batch slot folds, and only a prompt that the model's
-own read cuts into windows too (`prompt_fold_read_limit`; Mistral 5 returns the rows its read runs as windows, so a
-longer prompt keeps reading as chunks). A model whose forced rows' picks are never used (`prompt_fold_headless`) asks
-for no head on them, so a window made only of such rows skips the head.
-A tail past the turn checkpoint that fits the model's `first_window_rows` (`tail_in_first_window`) is not read apart: the
-first decode window holds it whole, its rows before the last forced and the last one giving the first token.
+<details><summary>How rows are shared out</summary>
+
+- **No more slots than rows:** With no more slots than rows one pass serves every slot (`batch_confident_shares`, after ingine-batch): each slot verifies its leading drafts while the joint of their calibrated chances stays above half the busy share of the slots, at least 2 and at most 4; past the cap the least likely drafts beyond each slot's first 2 come off first.
+- **A lone slot:** A lone slot takes the policy's window (`batch_shares`). A lone window runs as `decode_window`, the solo path.
+- **Own window length:** A drafter that sets its own windows' length (`own_window`: a stop rule in its chain) states no chances to weigh: each window takes the rows it would take alone, shared max-min fairly when they do not fit (`batch_fair_shares`: the windows wanting least served in full, the others splitting what is left), and the policy only weighs a lookup proposal against its drafts.
+- **More slots than rows:** With more slots than rows each may take the cap and the windows are packed first fit into passes of at most `cap` rows (`batch_groups`).
+- **Draft policies:** The engine keeps one draft policy for solo windows and one for batch windows, whose rounds cost differently.
+- **A held slot:** A runtime may hold a slot out of a round (`slot_ready`, Flash-Next's elastic KV beside a prompt read); it keeps its place.
+
+</details>
+
+A short text part before a prompt's last token (`Request::kWindowReadMax`, a model with `prompt_fold_window` above 1) is read as decode windows of forced rows. A batch admission leaves it to its slot (`BSlot::pend`), so many prompts share one pass over the weights. A solo request reads the same windows itself (`read_windows`).
+
+<details><summary>When prompts fold, and how wide</summary>
+
+- **Which reads fold:** Only a read that goes to a batch slot folds, and only a prompt that the model's own read cuts into windows too (`prompt_fold_read_limit`; Mistral 5 returns the rows its read runs as windows, so a longer prompt keeps reading as chunks).
+- **Sharing both parts:** When another slot is running or another admission is waiting for a separate slot, a fresh short text prompt can share both parts of its read. Its first stop must be the turn checkpoint within `prompt_fold_turn_limit`. A window ends exactly at that checkpoint and the slot saves it before reading the reply header.
+- **Width:** Groups containing these prefix windows split at the model's preferred width for one slot (`round_rows(1)`) so the forced rows keep the same expert plan. With all experts resident the full batch still fits. A model can set the rows of one forced window (`prompt_fold_rows`; Mistral 5 uses its solo read's 16) and ask to fold only beside company (`prompt_fold_with_company`): the read then goes to the slot when the server says another request waits (`BGEN ... more=1`) or another slot still reads its prompt, and a request that arrives alone reads in one go as before.
+- **No head:** A model whose forced rows' picks are never used (`prompt_fold_headless`) asks for no head on them, so a window made only of such rows skips the head.
+- **The tail:** A tail past the turn checkpoint that fits the model's `first_window_rows` (`tail_in_first_window`) is not read apart: the first decode window holds it whole, its rows before the last forced and the last one giving the first token.
+
+</details>
 
 ## Shared code and what a model provides
 
@@ -117,59 +110,36 @@ session at its first granule, whichever is more, spilling experts only below tha
 changed, when the pool is short), `kv_trim` and `kv_pool_line`; a model without a pool keeps the defaults and sizes every
 session at the whole context.
 
-The session runtime (`session_engine.cpp`) backs a request's prompt and first window before it reads (`admit_room`) and every
-active slot's next window before each round (`next_batch_window`). A short pool parks idle conversations first, the longest
-idle first, into the RAM tier (`ConversationCache::put_slot`) or only on disk, else they are dropped; then a batch admission
-answers `BWAIT <slot>` and the server asks again after the next `BDONE`, no admission runs while a slot waits, and a slot
-that cannot grow sits out (`slot_ready`). A request the pool cannot back with nothing running that could give room back
-ends with `ERR context_kv_room` and the pool's own reason (`protocol.hpp`), which the server answers as it answers a prompt
-over the context: a 400. When every running slot waits, the newest ends with finish `room` and keeps its
-conversation, which the next round parks. Cached KV also gives way to experts: before a session backs cells, while
-`kv_room_wanted` says experts that gave their room to caches (expert copies, an expert tier's slots) want it, or the grow
-would send some back, idle conversations park the same way and `kv_room_take` puts the experts back on the card; a request's
-start also gives the pool the cells past its prompt and first window. For the experts a conversation leaves only after
-`kParkAfterBusy` seconds of work beside it, or earlier ahead of a cold prompt when keeping it would degrade that prompt
-(`prompt_preempt_wanted`: narrower chunk, cache floor breach, >50% live-cache collapse, or decode-window fallback); one
-no tier keeps stays, and a copy's live source (`park_keep`, including solo slot 0) stays until the copy finishes. Nothing
-parks between backs: an idle conversation stays in VRAM until a back asks for its room, as vLLM's cached blocks go only
-when a new block needs them.
+The session runtime (`session_engine.cpp`) backs a request's prompt and first window before it reads (`admit_room`) and every active slot's next window before each round (`next_batch_window`). A short pool parks idle conversations first, the longest idle first, into the RAM tier (`ConversationCache::put_slot`) or only on disk, else they are dropped; then a batch admission answers `BWAIT <slot>` and the server asks again after the next `BDONE`, no admission runs while a slot waits, and a slot that cannot grow sits out (`slot_ready`). A request the pool cannot back with nothing running that could give room back ends with `ERR context_kv_room` and the pool's own reason (`protocol.hpp`), which the server answers as it answers a prompt over the context: a 400. When every running slot waits, the newest ends with finish `room` and keeps its conversation, which the next round parks.
 
-With `--kv-pool full|N` (the server's `kv-pool` entry key) a floor of the
-pool is held from start. One `core::KvReservoir` per card sits under `SharedKvPool`: `PooledKv::back` and `trim` pass it to
-`ElasticArray`, which takes a granule-sized physical page from the reservoir's free pages first and creates a new one only above the
-floor, and gives pages back to the floor until it is whole and to the driver above it. The model sizes the floor from its sessions'
-`kv_floor_bytes` (full: every slot at the whole context; N tokens: whole conversations of the context and the rest in one), holds it
-(`core::hold_kv_floor`) before the expert tier takes what the card has left, and refuses a floor that does not fit with the largest
-N that does. That N leaves the card what the start still places once the floor is held (`core::KvFloorShape::after`: the expert
-tier's least placement, `ExpertTier::least_free`, and the staging made before it) and the slots' own buffers; on a split it is the N
-both cards hold, and a floor is never cut to fewer slots than `--max-running`. The tier counts a held floor free up to one conversation of the
-whole context and the room it leaves beside its slots for prompt workspaces and caches (`ExpertTierSpec::kv_floor_bytes`,
-`kv_floor_one_conv`), where a conversation's pages map without a floor, so a floor that fits there leaves homes, copies and extension
-slots as without one; a larger one sizes the tier from the rest less and keeps the prompt workspaces' room, and the start log says
-which. Without a floor the reservoir holds nothing and every page is mapped and released as before. The cells and bits are
-those of the elastic pool, whatever the floor.
+<details><summary>Room for experts, and when idle conversations move</summary>
 
-qwen4exp's elastic KV has no pool budget: a grow takes the card's free memory above the reserve and the window graphs'
-headroom, then the expert cache's tail down to the slots a prompt chunk needs (`Engine::kv_fit_side`). Its `core::KvArena` is
-the layout of a layer's pool arrays over `ElasticArray` ranges, and with a floor the arenas of a card take their pages from that
-card's `KvReservoir` (`KvArena::set_card_reservoir`, opened before the first session backs a cell). The floor is held at the end
-of the start (`Engine::hold_pool_floor`, from `Session::prepare`), when its room is exactly what the card can still give
-(`pool_floor_room.hpp`: the pages its sessions hold, the free memory, and the cache's tail in the whole segments a shrink gives
-back), so the count a refusal names starts. The cache is sized as without a floor: a floor that fits the free memory leaves the
-placement as it is, a larger one takes the cache's tail (`graph_room_side`), as a conversation of that size would. While serving, a grow counts the floor's free
-pages before any device memory (`kv_fresh_bytes`), and so do the ceiling and the reproducible budget. An idle conversation
-does not leave VRAM for a read's buffers while every page out is inside the floor (`park_frees_vram`): its cells would go back
-to the floor, not to the card. When one slot copies a shared prompt prefix from another (`Engine::slot_copy_cells`), complete
-immutable VMM granules strictly below the prefix boundary are multi-mapped read-only (`CU_MEM_ACCESS_FLAGS_PROT_READ`) into
-the destination's virtual range (`ElasticArray::share_prefix_from` / `KvArena::share_prefix_from`) with zero copy and zero
-extra physical VRAM; empty batch slots defer KV backing until `restore()` checks for a live slot prefix so no temporary
-private VRAM is allocated for the shared span, `conversation_kv_copy` copies only the remaining partial-granule tail, and any
-subsequent rewind or reset into the shared range privatizes affected granules copy-on-write (flipping sole-owner granules back
-to read-write in place). Only shareable ranges and reservoir-backed arrays map per granule; ordinary arrays keep one
-mapping per grow. If teardown cannot establish that a mapping is idle and unmapped, its physical page stays pinned
-rather than becoming available for another slot. A start with eager KV (tensor parallelism, disk streaming, `--vram-elastic`, a dense
-pack, a context the base cells cover or a card without CUDA VMM) reports the floor already held. For `--kv-resident` with elastic KV,
-see [Qwen3.8-Flash-Next](../models/qwen38-flash-next.md#memory).
+- **Experts:** Cached KV also gives way to experts: before a session backs cells, while `kv_room_wanted` says experts that gave their room to caches (expert copies, an expert tier's slots) want it, or the grow would send some back, idle conversations park the same way and `kv_room_take` puts the experts back on the card; a request's start also gives the pool the cells past its prompt and first window. For the experts a conversation leaves only after `kParkAfterBusy` seconds of work beside it, or earlier ahead of a cold prompt when keeping it would degrade that prompt (`prompt_preempt_wanted`: narrower chunk, cache floor breach, >50% live-cache collapse, or decode-window fallback); one no tier keeps stays, and a copy's live source (`park_keep`, including solo slot 0) stays until the copy finishes.
+- **Otherwise:** Nothing parks between backs: an idle conversation stays in VRAM until a back asks for its room, as vLLM's cached blocks go only when a new block needs them.
+
+</details>
+
+With `--kv-pool full|N` (the server's `kv-pool` entry key) a floor of the pool is held from start. Without a floor the reservoir holds nothing and every page is mapped and released as before. The cells and bits are those of the elastic pool, whatever the floor.
+
+<details><summary>How the floor is sized and counted</summary>
+
+- **Mechanism:** One `core::KvReservoir` per card sits under `SharedKvPool`: `PooledKv::back` and `trim` pass it to `ElasticArray`, which takes a granule-sized physical page from the reservoir's free pages first and creates a new one only above the floor, and gives pages back to the floor until it is whole and to the driver above it.
+- **Size:** The model sizes the floor from its sessions' `kv_floor_bytes` (full: every slot at the whole context; N tokens: whole conversations of the context and the rest in one), holds it (`core::hold_kv_floor`) before the expert tier takes what the card has left, and refuses a floor that does not fit with the largest N that does. That N leaves the card what the start still places once the floor is held (`core::KvFloorShape::after`: the expert tier's least placement, `ExpertTier::least_free`, and the staging made before it) and the slots' own buffers; on a split it is the N both cards hold, and a floor is never cut to fewer slots than `--max-running`.
+- **What the tier counts:** The tier counts a held floor free up to one conversation of the whole context and the room it leaves beside its slots for prompt workspaces and caches (`ExpertTierSpec::kv_floor_bytes`, `kv_floor_one_conv`), where a conversation's pages map without a floor, so a floor that fits there leaves homes, copies and extension slots as without one; a larger one sizes the tier from the rest less and keeps the prompt workspaces' room, and the start log says which.
+
+</details>
+
+qwen4exp's elastic KV has no pool budget: a grow takes the card's free memory above the reserve and the window graphs' headroom, then the expert cache's tail down to the slots a prompt chunk needs (`Engine::kv_fit_side`). For `--kv-resident` with elastic KV, see [Qwen3.8-Flash-Next](../models/qwen38-flash-next.md#memory).
+
+<details><summary>The arena, the floor and shared prefixes</summary>
+
+- **Arena:** Its `core::KvArena` is the layout of a layer's pool arrays over `ElasticArray` ranges, and with a floor the arenas of a card take their pages from that card's `KvReservoir` (`KvArena::set_card_reservoir`, opened before the first session backs a cell).
+- **Floor at the start:** The floor is held at the end of the start (`Engine::hold_pool_floor`, from `Session::prepare`), when its room is exactly what the card can still give (`pool_floor_room.hpp`: the pages its sessions hold, the free memory, and the cache's tail in the whole segments a shrink gives back), so the count a refusal names starts. The cache is sized as without a floor: a floor that fits the free memory leaves the placement as it is, a larger one takes the cache's tail (`graph_room_side`), as a conversation of that size would.
+- **While serving:** While serving, a grow counts the floor's free pages before any device memory (`kv_fresh_bytes`), and so do the ceiling and the reproducible budget. An idle conversation does not leave VRAM for a read's buffers while every page out is inside the floor (`park_frees_vram`): its cells would go back to the floor, not to the card.
+- **Shared prefixes:** When one slot copies a shared prompt prefix from another (`Engine::slot_copy_cells`), complete immutable VMM granules strictly below the prefix boundary are multi-mapped read-only (`CU_MEM_ACCESS_FLAGS_PROT_READ`) into the destination's virtual range (`ElasticArray::share_prefix_from` / `KvArena::share_prefix_from`) with zero copy and zero extra physical VRAM; empty batch slots defer KV backing until `restore()` checks for a live slot prefix so no temporary private VRAM is allocated for the shared span, `conversation_kv_copy` copies only the remaining partial-granule tail, and any subsequent rewind or reset into the shared range privatizes affected granules copy-on-write (flipping sole-owner granules back to read-write in place). Only shareable ranges and reservoir-backed arrays map per granule; ordinary arrays keep one mapping per grow. If teardown cannot establish that a mapping is idle and unmapped, its physical page stays pinned rather than becoming available for another slot.
+- **Eager KV:** A start with eager KV (tensor parallelism, disk streaming, `--vram-elastic`, a dense pack, a context the base cells cover or a card without CUDA VMM) reports the floor already held.
+
+</details>
 
 ### Adding batching to a model
 

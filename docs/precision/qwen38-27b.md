@@ -41,28 +41,17 @@ as F8_E4M3 (E4M3 codes, FP32 per matrix), both bit for bit; the rest as above.
 - **GDN:** fp32 state and conv history. Decode windows replay accepted rows into the state; prompt chunks run the chunked delta
   rule with q/k in BF16 and the state in fp32 (shared with Flash-Next). The prompt's a/b projections (BF16 weights) take the
   normed rows as two bf16 terms on tensor cores (about fp32's precision), the gates applied in the same kernel.
-- **Attention:** K and V stored fp16, or with `--kv int8` as int8 codes and an fp16 scale per 64 values (amax / 127, codes rounded
-  to nearest against the stored scale); with `--kv-resident` the positions in RAM are read where they live, the same bytes in
-  the same order (bitwise the output with every position on the card). With `--kv nvfp4` each 16 values take an E4M3 scale
-  (amax / 6) and E2M1 codes rounded to nearest against it; K, and every query read against it, is first turned by the
-  normalized 256-point Hadamard transform (orthonormal, so the dot products are unchanged before rounding), V is stored as it
-  is. Decode reads them with fp32 dot products and softmax (int8: code x scale in fp32; nvfp4: code x scale exact in fp32,
-  then fp16), in chunks of 64 cells folded in a fixed order. A prompt chunk on an nvfp4 cache first rounds the layer's
-  positions to int8 by the int8 cache's rule into one model-wide copy, and reads that as below.
-  Prompt chunks, fp16 cache: QK^T with fp16 q and k on tensor cores, fp32 accumulation; P V with fp16 p and v, each tile of
-  32 cells summed in fp16 and added to the fp32 output. int8 cache: q rounded to int8 per 64 values (amax / 127), each
-  64-value group's integer sum times both scales in fp32; P V in 8 bits (Infernix's prompt-pv8): per 64-value V group
-  each probability times its cell's fp16 scale, rounded to u8 against the row's largest product in the 64-cell tile
-  (255 = that maximum), times the stored V codes on the int8 tensor cores with exact int32 sums, scaled back into the
-  fp32 output; long prompts split the cells and merge the splits in fp32. Softmax in fp32. Measured against serial
-  decode (the prompt path vs the same prompt one token at a time, int8 KV, natural text, NVIDIA's pack): KL 0.059 at 16,023 tokens and
-  0.016 at 64,023, the same next token (one row each, BF16 activations in both paths). The gate's int8-KV rows below read
-  this path.
-  With the experimental `--kv k8v5` both sides are turned by the normalized Hadamard transform and stored as Q8_0 K blocks
-  (fp16 scale per 32 values) and Q5_1 V blocks (fp16 scale and minimum per 32); every query is turned the same way and the
-  attention output is turned back once after the softmax, before the gate. Decode reads the blocks directly (fp32 dot
-  products and softmax), prompt chunks stage the decoded blocks as fp16 tiles for the tensor cores. Not with `--kv-resident`
-  and one card only.
+- **Attention:** K and V stored fp16, or with `--kv int8` as int8 codes and an fp16 scale per 64 values (amax / 127, codes rounded to nearest against the stored scale); with `--kv-resident` the positions in RAM are read where they live, the same bytes in the same order (bitwise the output with every position on the card). Decode reads them with fp32 dot products and softmax (int8: code x scale in fp32; nvfp4: code x scale exact in fp32, then fp16), in chunks of 64 cells folded in a fixed order. Softmax in fp32.
+
+  <details><summary>NVFP4, prompt chunks, K8V5 and how it was measured</summary>
+
+  - **`nvfp4`:** With `--kv nvfp4` each 16 values take an E4M3 scale (amax / 6) and E2M1 codes rounded to nearest against it; K, and every query read against it, is first turned by the normalized 256-point Hadamard transform (orthonormal, so the dot products are unchanged before rounding), V is stored as it is. A prompt chunk on an nvfp4 cache first rounds the layer's positions to int8 by the int8 cache's rule into one model-wide copy, and reads that as below.
+  - **Prompt chunks, fp16 cache:** Prompt chunks, fp16 cache: QK^T with fp16 q and k on tensor cores, fp32 accumulation; P V with fp16 p and v, each tile of 32 cells summed in fp16 and added to the fp32 output. int8 cache: q rounded to int8 per 64 values (amax / 127), each 64-value group's integer sum times both scales in fp32; P V in 8 bits (Infernix's prompt-pv8): per 64-value V group each probability times its cell's fp16 scale, rounded to u8 against the row's largest product in the 64-cell tile (255 = that maximum), times the stored V codes on the int8 tensor cores with exact int32 sums, scaled back into the fp32 output; long prompts split the cells and merge the splits in fp32.
+  - **Measured:** Measured against serial decode (the prompt path vs the same prompt one token at a time, int8 KV, natural text, NVIDIA's pack): KL 0.059 at 16,023 tokens and 0.016 at 64,023, the same next token (one row each, BF16 activations in both paths). The gate's int8-KV rows below read this path.
+  - **`k8v5`:** With the experimental `--kv k8v5` both sides are turned by the normalized Hadamard transform and stored as Q8_0 K blocks (fp16 scale per 32 values) and Q5_1 V blocks (fp16 scale and minimum per 32); every query is turned the same way and the attention output is turned back once after the softmax, before the gate. Decode reads the blocks directly (fp32 dot products and softmax), prompt chunks stage the decoded blocks as fp16 tiles for the tensor cores. Not with `--kv-resident` and one card only.
+
+  </details>
+
 - **Residual and norms:** prompt chunks keep the residual stream in BF16 (each add in fp32, rounded once) and pass BF16
   activations between kernels (qkv, z, the conv output, q/k/v, the normed rows for GDN's a/b); norms and softmax in fp32.
   Decode windows keep the residual in BF16 by the same rule (every add in fp32, rounded once, in the window gemm's epilogue),

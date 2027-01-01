@@ -216,19 +216,17 @@ main card that holds every expert a peer holds copies only.
   expert sits does not change them. Flash-Next and Inkling deal the experts one by one, hottest first; DeepSeek, Hy4-flash, ERNIE-5.5 and
   GLM-5.3-Flash give each peer a contiguous block of layers, sized to its room - for one GLM peer that is the whole model, holding as
   many experts of every layer as its VRAM pays for (`expert homes of 288 per layer: main card 0, second card 49, RAM 239`).
-- **Prompt rows.** A peer also computes its experts' share of each prompt chunk: Flash-Next balances each routed-only layer
-  (below `kStreamAllMinPeer`) between the peer and main card from hardware throughput rates and host links (driver-only under `--reproducible`).
-  A model whose session reads no prompt stages has no share to take, and its peer computes expert rows only - GLM-5.3-Flash is that
-  model, and it asks for no prompt-staging buffers at all. Inkling prices each layer's take with the shared `peer_take` price. At
-  load, an estimated row distribution decides which layers the peer prefill arena holds host copies of (filled at load); at prompt
-  time, the take of a chunk is computed from that chunk's real routed rows, and the second card computes that share of the layer's
-  rows; the main card runs the rest (from the spill arena where the layer is held, from its own copies otherwise). The arena is
-  taken for a layer only when the second card's host link is the slower of the two and the arena's future is clearly faster; a layer
-  that declines crosses to the second card as it does without it. The second card's prompt lane and its page-locked row buffers are
-  opened once, on the first layer of a read that needs a non-zero share, and stay open for every read after them, until the prompt
-  path is torn down; a read whose shares are all zero never opens them. If the lane cannot be opened for a layer the arena does not
-  cover, the whole prompt read fails (a `basalt::log::warn` line with the reason is the operator's clue) - a large prompt can fail
-  on a card that is out of room rather than run slower.
+- **Prompt rows.** A peer also computes its experts' share of each prompt chunk: Flash-Next balances each routed-only layer (below `kStreamAllMinPeer`) between the peer and main card from hardware throughput rates and host links (driver-only under `--reproducible`).
+
+  <details><summary>The arena and the prompt lane</summary>
+
+  - **Models without prompt stages:** A model whose session reads no prompt stages has no share to take, and its peer computes expert rows only - GLM-5.3-Flash is that model, and it asks for no prompt-staging buffers at all.
+  - **Inkling:** Inkling prices each layer's take with the shared `peer_take` price.
+  - **Arena:** At load, an estimated row distribution decides which layers the peer prefill arena holds host copies of (filled at load); at prompt time, the take of a chunk is computed from that chunk's real routed rows, and the second card computes that share of the layer's rows; the main card runs the rest (from the spill arena where the layer is held, from its own copies otherwise). The arena is taken for a layer only when the second card's host link is the slower of the two and the arena's future is clearly faster; a layer that declines crosses to the second card as it does without it.
+  - **Lane:** The second card's prompt lane and its page-locked row buffers are opened once, on the first layer of a read that needs a non-zero share, and stay open for every read after them, until the prompt path is torn down; a read whose shares are all zero never opens them. If the lane cannot be opened for a layer the arena does not cover, the whole prompt read fails (a `basalt::log::warn` line with the reason is the operator's clue) - a large prompt can fail on a card that is out of room rather than run slower.
+
+  </details>
+
 - **Prompt layers (Flash-Next, Qwen3.8-27B).** A long fresh part of a prompt is read as a pipeline over the cards while no other
   conversation decodes: the main card reads the first layers of a chunk and hands it on, a peer reads the next layers while the cards
   before it read the next chunks, and the main card reads the last chunk whole. Decode never uses the stage.
@@ -282,15 +280,18 @@ model's experts or caches.
 
 - **Flash-Next:** the experts no card holds are read from one pinned RAM copy that all stages share, and each card's adaptive swaps stay
   within its own layers.
-- **Flash-Next and Qwen4-35B-A3B:** with a layer split on two cards and two or more chats decoding, the engine runs two chains of windows. One
-  chat's window can run beside the other chain's. A single chat runs as before. The pipeline is on by rule, with no flag. It
-  starts only when every expert of both cards fits in VRAM with its reserve. If they do not fit, the start log says
-  `pipe batch: off: experts would leave VRAM`, and the split runs as before. A new chat's prompt read drains the pipeline first.
-  With `--vision cpu`, text batches can use the pipeline. It pauses while any slot holds pictures.
-  With the in-engine image encoder or in reproducible mode the second chain is not built.
-  The batch line reports it: `pipelined N (chain A a, chain B b)` counts the windows run
-  through the pipeline, and `drains D (K for upkeep)` counts the drains, K of them from upkeep, which runs every 256 jobs.
-  Measured on Qwen4-35B-A3B only, on two 16 GB cards: the batch identity check gave identical tokens at 2 and 4 slots. When the KV needs room for an expert slot, the second chain gives its VRAM back, and the pipeline stays off until a restart (the log line `pipe batch: off: chain B gave its VRAM to the KV` reports it).
+- **Flash-Next and Qwen4-35B-A3B:** with a layer split on two cards and two or more chats decoding, the engine runs two chains of windows. One chat's window can run beside the other chain's. A single chat runs as before. The pipeline is on by rule, with no flag. It starts only when every expert of both cards fits in VRAM with its reserve.
+
+  <details><summary>When the pipeline is off, and its log line</summary>
+
+  - **No room:** If the experts do not fit, the start log says `pipe batch: off: experts would leave VRAM`, and the split runs as before. When the KV needs room for an expert slot, the second chain gives its VRAM back, and the pipeline stays off until a restart (the log line `pipe batch: off: chain B gave its VRAM to the KV` reports it).
+  - **Prompt reads:** A new chat's prompt read drains the pipeline first.
+  - **Images:** With `--vision cpu`, text batches can use the pipeline. It pauses while any slot holds pictures. With the in-engine image encoder or in reproducible mode the second chain is not built.
+  - **Log line:** The batch line reports it: `pipelined N (chain A a, chain B b)` counts the windows run through the pipeline, and `drains D (K for upkeep)` counts the drains, K of them from upkeep, which runs every 256 jobs.
+  - **Measured:** Measured on Qwen4-35B-A3B only, on two 16 GB cards: the batch identity check gave identical tokens at 2 and 4 slots.
+
+  </details>
+
 - **Hy4-flash:** two cards divide the layers (dense weights, KV caches, and one expert tier per card) over one shared CPU expert pool,
   including with several slots. On two equal-sized, equal-speed smaller cards (such as two 16 GB Blackwell cards), splitting raises
   per-layer expert VRAM residency and can beat `peer` on decode; on strongly asymmetric pairs (such as a 32 GB main card with a 16 GB
