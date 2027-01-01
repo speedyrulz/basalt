@@ -87,8 +87,4 @@ std::vector<int64_t> sample_frames(int64_t total, double src_fps, double fps, in
 /// The frames a second a video is sampled at: `asked` (a request's fps), or the pack's video_fps when it names none (0).
 double sample_rate(double asked, const Geometry& g);
 
-/// The text of one video in the prompt around its groups' <|video|> runs: "Time: t.ts" before each group, the groups
-/// apart by <|vid_frame_separator|>. `times` the timestamp of each group's first frame. For the serve side's tests.
-std::string group_label(double t);
-
 }  // namespace basalt::models::museglimmer::vision

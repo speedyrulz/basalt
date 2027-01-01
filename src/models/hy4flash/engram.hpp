@@ -1,9 +1,8 @@
-// src/models/hy4flash/engram.hpp - the Engram row lookup of Hy4-flash: the n-gram hash and the F8_E4M3 rows as floats.
+// src/models/hy4flash/engram.hpp - the Engram row lookup of Hy4-flash: the n-gram hash.
 #pragma once
 
 #include "models/hy4flash/pack.hpp"
 
-#include <cmath>
 #include <cstdint>
 
 namespace basalt::models::hy4flash {
@@ -54,14 +53,6 @@ inline void engram_ids(const EngramInfo& p, int e, int32_t token, int32_t prev1,
         }
     }
     valid = dead ? 0.f : 1.f;
-}
-
-/// One E4M3 code as a float (bias 7, no infinities; 0x7f and 0xff are NaN).
-inline float e4m3_to_f32(uint8_t b) {
-    const int e = (b >> 3) & 15, m = b & 7;
-    if (e == 15 && m == 7) return NAN;
-    const float v = e ? std::ldexp(1.f + (float) m / 8.f, e - 7) : std::ldexp((float) m, -9);
-    return (b & 0x80) ? -v : v;
 }
 
 }  // namespace basalt::models::hy4flash

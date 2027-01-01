@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 
 namespace basalt::models::museglimmer::vision {
 
@@ -260,12 +259,6 @@ std::vector<int64_t> sample_frames(int64_t total, double src_fps, double fps, in
         idx.push_back((int64_t) v);
     }
     return idx;
-}
-
-std::string group_label(double t) {
-    char b[64];
-    std::snprintf(b, sizeof b, "Time: %.1fs", t);
-    return b;
 }
 
 }  // namespace basalt::models::museglimmer::vision

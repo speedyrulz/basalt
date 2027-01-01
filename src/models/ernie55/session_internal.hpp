@@ -528,12 +528,9 @@ private:
     void matmul_q8_prequant(const DevTensor* w, const void* xq, float* y, int n_in, int n_out, int T);
     void matmul_q8(const DevTensor* w, const float* x, float* y, int n_in, int n_out, int T);
 
-    // A decode window's (T <= 8) inputs quantized once for the matmuls that share them (mmvq8 then reads d_xq_), the
-    // same bits as matmul_q8 for each.
+    // A decode window's (T <= 8) inputs quantized once into d_xq_ for the matmuls that share them, the same bits as
+    // matmul_q8 for each.
     void quant8(const float* x, int n_in, int T) { kernels::native_quantize_q8_1(x, d_xq_, n_in, T, stream_); }
-    void mmvq8(const DevTensor* w, float* y, int n_in, int n_out, int T) {
-        kernels::native_q8_0_mmvq(w->ptr, d_xq_, y, n_in, n_out, T, stream_);
-    }
     void q8_products(std::initializer_list<std::pair<const DevTensor*, float*>> mats, const std::vector<int>& rows,
                      int n_in, int T, const void* xq = nullptr, size_t xq_step = 0);
     void q8_run(const Q8xMat* m, int n, int n_in, int T) { q8_mmvq(m, n, n_in, T, stream_); }

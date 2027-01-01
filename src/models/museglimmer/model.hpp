@@ -318,7 +318,6 @@ private:
     bool split_place(const model::SplitCut& cut, const std::vector<int>& devices, std::string& err) override;
     std::string split_part(size_t card) const override;
     model::Result split_fit(int64_t want, uint64_t vision_extra, uint64_t vision_modules, SplitFitMiss* miss = nullptr);
-    model::Result split_pools();
     std::vector<uint64_t> split_free_;      ///< each card's free bytes before the load
     int split_rows_ = kRows;
     int64_t split_want_ = 0;
