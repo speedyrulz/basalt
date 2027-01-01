@@ -41,7 +41,7 @@ function makeEl(id = "") {
   };
 }
 
-function bootMonitor({ fetchImpl, i18nOverride, bar } = {}) {
+function bootMonitor({ fetchImpl, i18nOverride, bar, phone = false } = {}) {
   const els = new Map();
   const getEl = sel => {
     if (!els.has(sel)) els.set(sel, makeEl(sel.startsWith("#") ? sel.slice(1) : ""));
@@ -71,7 +71,7 @@ function bootMonitor({ fetchImpl, i18nOverride, bar } = {}) {
     isSecureContext: true,
     CSS: { escape: x => x },
     navigator: { clipboard: { writeText: async txt => { copiedText = txt; } } },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: () => ({ matches: phone }),
     setTimeout: () => 1,
     clearTimeout() {},
     fetch: fetchImpl || (() => new Promise(() => {})),
@@ -512,6 +512,25 @@ const reqRecord = (id, extra = {}) => ({
     assert.deepEqual(await press(), [false, JSON.stringify(tools, null, 2)], "the tools, not the answer");
     m.clickTab("response");
     assert.deepEqual(await press(), [true, null], "a streamed reply has no body");
+    m.view.stop();
+  }
+
+  /* ---- 7. on a phone the request opens over the list: the focus goes into it, and back to its row ---- */
+  {
+    const m = bootMonitor({ phone: true, fetchImpl: async url => okJson(url === "api/monitor" ? { requests: [reqRecord("r1")], capacity: 50, in_flight: 0 } : reqRecord("r1")) });
+    m.view.start();
+    await flush();
+    const row = makeEl(), find = m.ctx.document.querySelector, read = m.getEl("#read");
+    m.ctx.document.querySelector = sel => sel === '.mon-row[data-id="r1"]' ? row : find(sel);
+    m.clickRow("r1");
+    assert.deepEqual([read.classList.contains("open"), read.focused, row.focused], [true, 1, 0]);
+    m.getEl("#back").dispatch("click", {});
+    assert.deepEqual([read.classList.contains("open"), row.focused], [false, 1]);
+    m.clickRow("r1");
+    m.fireKey("Escape", { closest: () => null });
+    assert.deepEqual([read.classList.contains("open"), row.focused], [false, 2]);
+    m.fireKey("Escape", { closest: () => null });
+    assert.equal(row.focused, 2, "nothing open: Escape leaves the focus alone");
     m.view.stop();
   }
 

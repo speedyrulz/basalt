@@ -270,7 +270,14 @@ function select(id, open) {
   const row = $(`.mon-row[data-id="${id}"]`);
   row?.scrollIntoView({ block: "nearest" });
   if (document.activeElement?.closest?.("#rows")) row?.focus({ preventScroll: true });     // the keys move the focus with the selection
-  if (open) { $("#read").classList.add("open"); $("#read").scrollTop = 0; }
+  if (open) { const read = $("#read"); read.classList.add("open"); read.scrollTop = 0; if (phone()) read.focus({ preventScroll: true }); }
+}
+// on a phone: from the request back to its row
+function back() {
+  const read = $("#read");
+  if (!read.classList.contains("open")) return;
+  read.classList.remove("open");
+  if (phone()) $(`.mon-row[data-id="${selected}"]`)?.focus();
 }
 function move(step) {
   const list = shown(); if (!list.length) return;
@@ -312,7 +319,7 @@ $("#clear").addEventListener("click", async () => {
   $("#read").classList.remove("open");
   drawList(); drawDetail(); refresh();                 // requests still running come straight back
 });
-$("#back").addEventListener("click", () => $("#read").classList.remove("open"));
+$("#back").addEventListener("click", back);
 // the list's keys are for the page itself: a key typed in a field (the search, the chat's message) or inside a dialog is left alone
 const onKey = e => {
   if (e.target?.closest?.("input, textarea, select, [contenteditable], .top, #chat, .chat-drawer, dialog, [role=\"dialog\"], .scrim")) {
@@ -325,7 +332,7 @@ const onKey = e => {
   else if (/^[1-4]$/.test(e.key)) { view = VIEWS()[+e.key - 1][0]; drawDetail(); }
   else if (e.key === "c" && detail && copyable(detail)) copy($("#copy"), copyable(detail));
   else if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
-  else if (e.key === "Escape") $("#read").classList.remove("open");
+  else if (e.key === "Escape") back();
 };
 
 /* ---- a language switch: the list, the open request and the footer redraw from the records held ---- */
