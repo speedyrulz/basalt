@@ -119,6 +119,7 @@ struct SchemaConverter::Impl {
     std::map<std::string, std::string> rules;
     std::unordered_map<const SchemaNode*, std::string> ref_rule_names;
     std::unordered_set<std::string> reserved_ref_names;
+    std::string open_ref;   // the reserved name whose own schema is being visited: only its rule may take it
     std::set<std::pair<const SchemaNode*, size_t>> open_all_of;   // with the number of named $refs on entry
     std::vector<std::string> errors;
     bool skipped_pattern = false;
@@ -145,6 +146,7 @@ struct SchemaConverter::Impl {
     std::string pattern_to_rule(const std::string& pattern, const std::string& name);
     std::string not_strings(const std::vector<std::string>& strings);
     std::string resolve_ref(const SchemaNode& schema);
+    std::string visit_ref_target(const SchemaNode& target, const std::string& name);
     // schema_convert_visit.cpp
     std::string build_object_rule(const std::vector<std::pair<std::string, const SchemaNode*>>& properties,
                                   const std::unordered_set<std::string>& required, const std::string& name,

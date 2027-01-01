@@ -601,6 +601,20 @@ static void test_required_text_or_object() {
           !call_ok(kg, kcall("{ \n\"type\":\"bogus\"}")) && !call_ok(kg, kcall("{</parameter>")));
 }
 
+// An inline property of one definition whose rule name is also the name of a $ref still being converted
+// ("node" + "child", "node_child"): each keeps its own rule.
+static void test_ref_rule_names() {
+    auto g = build(R"({"$defs":{
+        "node_child":{"type":"object","properties":{"id":{"type":"integer"},"parent":{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]}},"required":["id","parent"]},
+        "node":{"type":"object","properties":{"name":{"type":"string"},
+            "child":{"type":"object","properties":{"x":{"type":"integer"},"back":{"anyOf":[{"$ref":"#/$defs/node_child"},{"type":"null"}]}},"required":["x","back"]}},
+            "required":["name","child"]}},
+        "type":"object","properties":{"r":{"$ref":"#/$defs/node_child"}},"required":["r"]})");
+    const std::string head = R"({"r":{"id":1,"parent":{"name":"a","child":{"x":1,"back":)";
+    CHECK(g && ok(g, head + R"({"id":2,"parent":null}}}}})") && ok(g, head + "null}}}}"));
+    CHECK(g && !pre(g, head + R"({"x")") && !pre(g, R"({"r":{"x")"));
+}
+
 }  // namespace grammar_schema_test
 
 using namespace grammar_schema_test;
@@ -635,6 +649,7 @@ int run_grammar_schema_test() {
     test_mixed_union_and_param_close_exclusion();
     test_strict_keeps_required_enum();
     test_required_text_or_object();
+    test_ref_rule_names();
     if (g_fail) { std::printf("grammar_schema_test: %d failures\n", g_fail); return 1; }
     std::printf("grammar_schema_test: ok\n");
     return 0;

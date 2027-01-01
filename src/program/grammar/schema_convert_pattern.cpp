@@ -2,6 +2,7 @@
 #include "schema_convert_internal.hpp"
 
 #include <sstream>
+#include <utility>
 
 namespace basalt::program::grammar {
 
@@ -501,10 +502,17 @@ std::string SchemaConverter::Impl::resolve_ref(const SchemaNode& schema) {
     }
     ref_rule_names[schema.target] = chosen;
     reserved_ref_names.insert(chosen);
-    std::string actual = visit(*schema.target, chosen);
+    std::string actual = visit_ref_target(*schema.target, chosen);
     ref_rule_names[schema.target] = actual;
     if (actual != chosen) reserved_ref_names.erase(chosen);
     return actual;
+}
+
+std::string SchemaConverter::Impl::visit_ref_target(const SchemaNode& target, const std::string& name) {
+    const std::string outer = std::exchange(open_ref, name);
+    std::string rule = visit(target, name);
+    open_ref = outer;
+    return rule;
 }
 
 }  // namespace basalt::program::grammar
