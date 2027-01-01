@@ -860,6 +860,19 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     assert.ok(chatButton.focused);
   }
 
+  // Escape shuts one layer at a time: a dialog or a top bar menu over the chat leaves the chat open
+  {
+    const h = bootChat();
+    let over = true;
+    h.ctx.document.querySelector = q => q === "dialog[open], #top .pp" && over ? {} : null;
+    h.ctx.BTChat.toggle();
+    h.ctx.document.keydown({ key: "Escape" });
+    assert.ok(h.ctx.BTChat.isOpen());
+    over = false;
+    h.ctx.document.keydown({ key: "Escape" });
+    assert.ok(!h.ctx.BTChat.isOpen());
+  }
+
   // what Salty is told to show: the reply from the first wait to its end, then what outweighs a finished one
   {
     const enc = new TextEncoder(), parts = ['{"reasoning_content":"hm"}', '{"content":"hi"}'];

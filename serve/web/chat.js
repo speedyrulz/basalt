@@ -857,7 +857,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
         items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
         return;
       }
-      if (e.key !== "Escape" || !S.open) return;
+      if (e.key !== "Escape" || !S.open || document.querySelector("dialog[open], #top .pp")) return;     // a dialog or a top bar menu over it shuts first
       if (picking) { pickMenu(false); return; }          // Escape shuts the menu first, then the drawer
       setOpen(false);
     });
