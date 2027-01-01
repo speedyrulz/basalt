@@ -4,8 +4,13 @@
 """
 import copy
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -527,6 +532,22 @@ class Workflows(unittest.TestCase):
         self.assertRegex(t, r"Approve the pull request's waiting CI runs\n\s+if: steps.cmd.outputs.mode == 'review'")   # /ask approves nothing
         self.assertNotIn("gh pr checkout", t)
         self.assertEqual(t.count("actions/checkout"), 1)
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "needs bash")
+    def test_review_command_is_read_with_either_line_end(self):
+        run = re.search(r"id: cmd\n.*?run: \|\n(.*?)\n\n", self.text("review.yml"), re.S).group(1)
+        for body, mode, focus in (("/ask\r\nwhat is\r\nthis?", "ask", "\nwhat is\nthis?"), ("/review\r\n", "review", "\n"),
+                                  ("/review deep\nthe locks", "review", " deep\nthe locks"), ("/asking\r\nme", None, None)):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as d:
+                d = Path(d)
+                (d / "gh").write_text("#!/bin/sh\n")
+                (d / "gh").chmod(0o755)
+                env = {"PATH": f"{d}:{os.environ['PATH']}", "BODY": body, "COMMENT_ID": "1", "GITHUB_REPOSITORY": "o/n",
+                       "GITHUB_OUTPUT": str(d / "out"), "RUNNER_TEMP": str(d)}
+                subprocess.run(["bash", "-c", textwrap.dedent(run)], env=env, check=True)
+                self.assertEqual((d / "out").read_text(), f"go=true\nmode={mode}\n" if mode else "go=false\n")
+                if mode:
+                    self.assertEqual((d / "focus.txt").read_text(), focus)
 
 
 if __name__ == "__main__":

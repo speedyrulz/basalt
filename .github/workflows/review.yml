@@ -50,6 +50,7 @@ jobs:
           COMMENT_ID: ${{ github.event.comment.id }}
         run: |
           set -euo pipefail
+          BODY="${BODY//$'\r'/}"   # a comment written on the web has CRLF line ends
           first="$(printf '%s' "${BODY}" | head -n1 | awk '{print $1}')"
           case "${first}" in
             /review) mode=review ;;
