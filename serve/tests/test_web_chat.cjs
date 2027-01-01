@@ -860,6 +860,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     h.aside.contains = () => true; h.ctx.BTChat.toggle();
     assert.ok(chatButton.focused);
     assert.equal(h.aside.tabIndex, -1, "a click on a message keeps the focus in the drawer, where the page's shortcuts do not fire");
+    assert.match(h.aside.innerHTML, /class="clog"[^>]*tabindex="-1"/, "and in the log, which the scroll keys then move");
   }
 
   // a growing reply is drawn again only after three times as long as its last draw took; its end and a toggled row are drawn at once

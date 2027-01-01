@@ -859,7 +859,7 @@ a.tot { color: inherit; text-decoration: none; }
 #chat .pk .mi .ic { width: 14px; height: 14px; }  /* the check and the sleep mark, sized to the row's text */
 #chat .pk .mi[aria-checked="true"] { color: var(--fg); }
 #chat .pk .mi .ic.zz { color: var(--accent); }
-#chat .clog { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+#chat .clog { outline: none; flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 #chat.buddy-on .nil { display: none; }
 #chat .nil { margin: auto; max-width: 240px; text-align: center; font: 400 13px/1.5 var(--font-sans); color: var(--fg-3); }
 #chat .cm { display: flex; flex-direction: column; max-width: 88%; min-width: 0; }
