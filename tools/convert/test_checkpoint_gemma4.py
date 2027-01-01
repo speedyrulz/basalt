@@ -8,6 +8,7 @@ import json
 import multiprocessing
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -135,6 +136,23 @@ class VisionTower(unittest.TestCase):
     def test_clipped_linears_are_refused(self):
         with self.assertRaisesRegex(S.ConvertError, "use_clipped_linears"):
             build({"vision_cfg": {"use_clipped_linears": True}})
+
+    def test_a_tower_it_cannot_convert_is_refused_before_the_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "ckpt"
+            d.mkdir()
+            Fixture(d)
+            (d / "processor_config.json").unlink()
+            args = types.SimpleNamespace(out=str(Path(tmp) / "x.basalt"), force=False, checkpoint=str(d), drafter=None,
+                                         mlp_nvfp4=False, experts_mxfp8=None, name=None, workers=1)
+            job, die = mock.Mock(), mock.Mock(side_effect=SystemExit)
+            # the text model is not what is tested: the fixture has none
+            with mock.patch.multiple(G, Plan=mock.DEFAULT, Experts=mock.DEFAULT, model_kv=mock.Mock(return_value={})), \
+                    self.assertRaises(SystemExit):
+                G.build(args, lambda w: job, lambda p: "", die)
+            die.assert_called_once_with(f"{d}: the vision tower needs processor_config.json")
+            self.assertEqual(job.mock_calls, [])
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["ckpt"])
 
 
 def _ref_f8_job(op: str, u16: np.ndarray, K: int, row0: int, rows: int, sc):

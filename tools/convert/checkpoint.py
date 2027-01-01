@@ -150,6 +150,14 @@ def tokenizer_kv(ck: Checkpoint, pre_name: str = "qwen35", split: str = QWEN35_H
     return kv
 
 
+def processor_settings(ck: Checkpoint) -> dict:
+    """The image processor's settings, from processor_config.json."""
+    try:
+        return json.loads((ck.dir / "processor_config.json").read_text(encoding="utf-8")).get("image_processor", {})
+    except FileNotFoundError:
+        raise S.ConvertError(f"{ck.dir}: the vision tower needs processor_config.json") from None
+
+
 def inference_kv(ck: Checkpoint) -> dict:
     """The GGUF metadata keys whose values steer inference (the shape of the model, its routing and RoPE, the token ids
     of the config), from config.json: what model_kv stores and what a pack made from another source is compared to."""

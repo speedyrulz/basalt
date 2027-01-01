@@ -309,6 +309,26 @@ class ConvertTest(unittest.TestCase):
         self.assertIn("experts_mxfp8", self.meta["checkpoint"])
         self.assertIn("layers 2", self.meta["checkpoint"]["experts_mxfp8"])
 
+    def test_a_vision_tower_it_cannot_convert_is_refused_before_the_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "ckpt"
+            d.mkdir()
+            Fixture(d)
+            config, processor = d / "config.json", d / "processor_config.json"
+            settings = processor.read_text()
+            bias = json.loads(config.read_text())
+            bias["vision_config"]["projector_bias"] = True
+            for want, change in ((f"{d}: the vision tower needs processor_config.json", processor.unlink),
+                                 ("config.json: a vision projector with biases",
+                                  lambda: (processor.write_text(settings), config.write_text(json.dumps(bias))))):
+                with self.subTest(want):
+                    change()
+                    r = subprocess.run([sys.executable, str(HERE / "convert.py"), "--checkpoint", str(d), "--out",
+                                        str(Path(tmp) / "x.basalt"), "--workers", "2"], capture_output=True, text=True)
+                    self.assertEqual((r.returncode, r.stderr), (1, f"convert: {want}\n"), r.stdout)
+                    self.assertNotIn("writing sections", r.stdout)
+                    self.assertEqual([p.name for p in Path(tmp).iterdir()], ["ckpt"])
+
     def test_the_drafter_is_kept(self):
         t, raw = self.tensor("dspark.blk.0.attn_k_ctx.weight")
         self.assertEqual(t["type"], "BF16")

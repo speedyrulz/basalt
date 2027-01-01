@@ -704,7 +704,7 @@ def mmproj(ck: C.Checkpoint, out: pathlib.Path, name: str) -> None:
     vc = ck.config["vision_config"]
     if vc.get("model_type") != "inkling2_vision" or int(vc.get("temporal_patch_size", 2)) != 2:
         raise S.ConvertError("config.json: the vision tower is not Inkling 2's")
-    pp = json.loads((ck.dir / "processor_config.json").read_text(encoding="utf-8")).get("image_processor", {})
+    pp = C.processor_settings(ck)
     h, patch, grid = int(vc["hidden_size"]), int(vc["native_patch_size"]), int(vc["posemb_grid_size"])
     w = GGUFWriter()
     for k, v, t in (("general.architecture", "clip", "string"), ("general.type", "mmproj", "string"),
@@ -773,6 +773,8 @@ def build(a, Job, fingerprint, die) -> None:
     ok = False
     try:
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool:
+            mp = pathlib.Path(tmp) / "mmproj.gguf"
+            mmproj(ck, mp, name)         # first: a tower it refuses ends the run before the weights
             tokenizer.extract_metadata(kv, pathlib.Path(tmp))
             print("writing sections:", flush=True)
             for p in sorted(q for q in (pathlib.Path(tmp) / "tokenizer").iterdir() if q.is_file()):
@@ -789,8 +791,6 @@ def build(a, Job, fingerprint, die) -> None:
                 names.append(n)
             offs = w.add_parts("gguf", parts, TENSOR_ALIGN)
             job._report("gguf", w.entries[-1][2], time.time() - t)
-            mp = pathlib.Path(tmp) / "mmproj.gguf"
-            mmproj(ck, mp, name)
             job.file("vision/mmproj", mp)
             tens = {}
             every = dict(plan.tensors, **(dflash2.tensors if dflash2 else {}))
