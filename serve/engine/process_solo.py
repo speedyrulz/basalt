@@ -129,8 +129,7 @@ class EngineSolo:
         proc, wlock, lines = run.proc, run.wlock, run.lines
         try:
             with wlock:
-                proc.stdin.write(payload)
-                proc.stdin.flush()
+                self._write(proc, payload)
         except (OSError, ValueError, AttributeError):    # the pipe is gone: the engine died
             raise self._died() from None
         if stamps is not None:                            # the engine reads the prompt from here on
@@ -156,8 +155,7 @@ class EngineSolo:
                         return                            # an engine that cannot stop early: STOP and drain below
                     try:
                         with wlock:
-                            proc.stdin.write("STOP\n")
-                            proc.stdin.flush()
+                            self._write(proc, "STOP\n")
                     except (OSError, ValueError, AttributeError):
                         pass
                     soft_sent = True
@@ -278,8 +276,7 @@ class EngineSolo:
                 if self.can_stop:
                     try:
                         with wlock:
-                            proc.stdin.write("STOP\n")
-                            proc.stdin.flush()
+                            self._write(proc, "STOP\n")
                     except (OSError, ValueError, AttributeError):
                         pass
                 # never wait untimed: this holds the request FIFO. With STOP the whole drain gets the current

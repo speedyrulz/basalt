@@ -471,8 +471,7 @@ class EngineSlots:
                     if proc is not self.proc or getattr(self, "starting", False) or \
                             (expected_gen is not None and gen != expected_gen):
                         raise EngineDied("the engine restarted before this request's prompt was sent")
-                    proc.stdin.write(payload)
-                    proc.stdin.flush()
+                    self._write(proc, payload)
             except (OSError, ValueError, AttributeError):
                 raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})") from None
             silence = float(self.silence_s or 0)

@@ -397,8 +397,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
             self.gen += 1
         with self.wlock:                                # the console's figures from now on
             try:
-                proc.stdin.write("STATS\n")
-                proc.stdin.flush()
+                self._write(proc, "STATS\n")
             except (OSError, ValueError, AttributeError):
                 pass
 
@@ -799,7 +798,8 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         return dict(self.slot_drafts)
 
     def close(self):
-        """End the engine: QUIT, then terminate, then kill, 20 s each; EngineStuck if it still runs."""
+        """End the engine: QUIT, then terminate, then kill, 20 s each; EngineStuck if it still runs. QUIT is skipped when
+        another command still waits for the engine to read it."""
         with self.sleep_lock:
             self._close()
 
@@ -821,17 +821,22 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         try:
             if not exited:
                 try:
-                    with wlock:
+                    # the engine reads its input at any time, also during a request: one that does not will not read QUIT
+                    read_s = min(self.quit_s, QUIT_S)
+                    if not wlock.acquire(timeout=read_s):
+                        raise subprocess.TimeoutExpired("QUIT", read_s)
+                    try:
                         stdin = getattr(proc, "stdin", None)
                         if stdin is None:
                             raise ValueError("engine stdin is closed")
-                        stdin.write("QUIT\n")
-                        stdin.flush()
+                        self._write(proc, "QUIT\n", within=read_s)
                         if hasattr(stdin, "close"):
                             stdin.close()            # the engine must see EOF before shutdown
                             stdin_closed = True
+                    finally:
+                        wlock.release()
                     proc.wait(timeout=self.quit_s)
-                except (OSError, ValueError, subprocess.TimeoutExpired):
+                except (OSError, ValueError, subprocess.TimeoutExpired, EngineSilent):
                     try:
                         proc.terminate()
                     except OSError:

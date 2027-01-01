@@ -8,15 +8,17 @@ expiry.  These tests use a fake clock and fake queues: no sleeps and no real wat
 """
 import os
 import queue
+import subprocess
 import sys
 import threading
+import time
 import types
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from serve.engine.errors import EngineSilent, EngineError  # noqa: E402
+from serve.engine.errors import EngineDied, EngineSilent, EngineError  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.engine.process_control import (  # noqa: E402
     DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE,
@@ -607,6 +609,103 @@ class SlotReaderProgressTest(unittest.TestCase):
         deadline = ProgressDeadline(0.2, now=clock)
         self.assertFalse(deadline.expired(1000.15, e.batch_progress))
         self.assertTrue(deadline.expired(1000.25, 0.0))
+
+
+# Says READY, reads `sys.argv[1]` bytes of its input a second later and then nothing more.
+DEAF_ENGINE = '''import sys, time
+print("INFO " + sys.argv[2], flush=True)
+print("READY 1000000 stop", flush=True)
+time.sleep(1)
+sys.stdin.buffer.read(int(sys.argv[1]))
+time.sleep(120)
+'''
+
+
+class UnreadInputTest(unittest.TestCase):
+    """An engine that stops reading its input leaves the pipe full: the write of a long prompt must still end."""
+    LONG = [7] * 400_000                                # well past any pipe's buffer
+
+    def start(self, silence_s, *, reads=0, info="engine=0"):
+        real = subprocess.Popen
+
+        def popen(cmd, **kw):
+            child = real([sys.executable, "-c", DEAF_ENGINE, str(reads), info], **kw)
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            return child
+
+        engine = ProcessEngine("basalt", [], lazy=True)
+        engine.silence_s, engine.quit_s = silence_s, 0.5
+        self.addCleanup(engine.close)                                # after the child's kill
+        with mock.patch.object(subprocess, "Popen", popen):
+            engine.restart(tries=1)
+        self.error = None
+
+        def ask():
+            try:
+                for _ in engine.generate(self.LONG, 4, {}, threading.Event()):
+                    pass
+            except EngineDied as e:
+                self.error = e
+
+        self.request = threading.Thread(target=ask, daemon=True)
+        return engine
+
+    def wait_for_the_write(self, engine):
+        end = time.monotonic() + 20
+        while not engine.wlock.locked():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.01)
+
+    def finish(self, thread, what):
+        thread.join(20)
+        self.assertFalse(thread.is_alive(), what + " hangs")
+
+    def test_the_silence_allowance_covers_the_write(self):
+        for info in ("engine=0", "batch_slots=2 continuous=1"):      # GEN, then PROMPTI
+            with self.subTest(info=info):
+                engine = self.start(1.0, info=info)
+                child = engine.proc
+                self.request.start()
+                self.finish(self.request, "the request")
+                self.assertIsInstance(self.error, EngineSilent)
+                self.assertIn("read no input for 1 s", str(self.error))
+                self.assertIsNotNone(child.wait(timeout=20))
+                self.assertFalse(engine.alive() or engine.wlock.locked() or engine.prompt_lock.locked())
+
+    def test_a_slow_reader_is_not_ended_for_it(self):
+        engine = self.start(4.0, reads=1 << 20)
+        with engine.wlock:
+            engine._write(engine.proc, "x" * (1 << 20))              # read after a second
+        self.assertTrue(engine.alive())
+
+    def test_a_blocked_write_does_not_hold_up_close(self):
+        for silence_s in (0, 60.0):                                  # 0: the write itself waits forever
+            with self.subTest(silence_s=silence_s):
+                engine = self.start(silence_s)
+                child = engine.proc
+                self.request.start()
+                self.wait_for_the_write(engine)
+                closer = threading.Thread(target=engine.close, daemon=True)
+                closer.start()
+                self.finish(closer, "close()")
+                self.finish(self.request, "the request")
+                self.assertIsNotNone(child.poll())
+                self.assertIsNone(engine.proc)
+                self.assertIsInstance(self.error, EngineDied)
+
+    def test_close_does_not_block_on_a_full_pipe(self):
+        """A command that was written fills the pipe: QUIT itself is then the write that would block."""
+        engine = self.start(0)
+        child, full = engine.proc, mock.Mock(wraps=engine.proc.stdin)
+        full.write.side_effect = lambda text: engine_stdin.write(text + "x" * (1 << 20))
+        engine_stdin, child.stdin = child.stdin, full
+        closer = threading.Thread(target=engine.close, daemon=True)
+        closer.start()
+        self.finish(closer, "close()")
+        self.assertIsNotNone(child.poll())
+        self.assertIsNone(engine.proc)
+        engine_stdin.close()
 
 
 if __name__ == "__main__":

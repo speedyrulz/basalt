@@ -488,13 +488,43 @@ class EngineControl:
         """The lock serializing writes, flushes and closes on `self.proc.stdin` (also for bare test instances)."""
         return self.wlock
 
+    def _write(self, proc, text: str, within: float | None = None) -> None:
+        """Every command on an engine's stdin. The caller holds that pipe's write lock; OSError or ValueError when the
+        pipe is gone. An engine that reads nothing leaves the pipe full, and the write would then block for good with the
+        lock held: after `within` seconds (the silence allowance by default, 0: wait forever) a timer ends that engine,
+        which breaks the pipe, and the write raises EngineSilent. The timer takes no lock: the writer may hold any."""
+        within = float((self.silence_s if within is None else within) or 0)
+        stalled = threading.Event()
+
+        def end():
+            stalled.set()
+            run = self._run
+            if run.proc is proc:                         # a restart may have replaced it
+                self._mark_silent(run)
+            self._kill_silent(proc)
+
+        timer = threading.Timer(within, end) if within > 0 else None
+        if timer is not None:
+            timer.daemon = True
+            timer.start()
+        try:
+            proc.stdin.write(text)
+            proc.stdin.flush()
+        except (OSError, ValueError):
+            if not stalled.is_set():
+                raise
+        finally:
+            if timer is not None:
+                timer.cancel()
+        if stalled.is_set():
+            raise EngineSilent(f"the engine read no input for {within:.0f} s; the server ended the engine")
+
     def _send(self, text: str, *, target=None):
         try:
             run = self._run
             proc, lock = (run.proc, run.wlock) if target is None else target
             with lock:
-                proc.stdin.write(text + "\n")
-                proc.stdin.flush()
+                self._write(proc, text + "\n")
         except (OSError, ValueError, AttributeError):    # the pipe is gone
             raise self._died() from None
 
