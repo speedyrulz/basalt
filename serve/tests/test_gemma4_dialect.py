@@ -5,11 +5,13 @@ import json
 import random
 import threading
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
 from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate, openai_to_messages
+from serve.handler import serve
 from serve.models import dialect_for, gemma4
 from serve.models.gemma4 import (BOS, CALL, CALL_END, CHANNEL, CLOSE, END_TURN, EOS, HEAD, IMAGE, IMAGE_END, IMAGE_PAD,
                                  OWN_TOKENS, QUOTE, RESPONSE, Gemma4, Gemma4Parser)
@@ -81,6 +83,34 @@ def call(name, body):
 
 class Reference(unittest.TestCase):
     """The template under the server's Jinja settings renders as the model's chat template is written."""
+
+    def test_a_required_that_is_no_list_names_no_parameter(self):
+        def tools(extra, **leaf):
+            inner = {"type": "object", "properties": {"required": {"type": "string", **leaf}}, **extra}
+            return [{"name": "f", "description": "d", "parameters": {
+                "type": "object", "properties": {"o": inner, "a": {"type": "array", "items": {
+                    **inner, "default": {"required": True}}}}, **extra}}]
+        want = render([USER], tools({}))
+        self.assertIn("required:{type:", want)          # the parameter of that name
+        self.assertIn('default:{<|"|>required<|"|>:true}', want)
+        for bad in (True, False, 1, 1.5, "required", None):
+            self.assertEqual(render([USER], tools({"required": bad})), want, bad)
+            self.assertEqual(render([USER], tools({}, required=bad)), want, bad)
+        self.assertEqual(render([USER], tools({"required": ["required"]})).count('required:[<|"|>required<|"|>]'), 3)
+        for kind, tool in (("chat/completions", {"type": "function", "function": tools({"required": True})[0]}),
+                           ("messages", {"name": "f", "input_schema": tools({"required": True})[0]["parameters"]}),
+                           ("responses", {"type": "function", **tools({"required": True})[0]})):
+            server = serve(service("ok"), port=0)
+            try:
+                body = {"model": "gemma", "max_tokens": 50, "tools": [tool],
+                        **({"input": "hi"} if kind == "responses" else {"messages": [USER]})}
+                with urllib.request.urlopen(urllib.request.Request(
+                        f"http://127.0.0.1:{server.server_address[1]}/v1/{kind}", json.dumps(body).encode(),
+                        {"Content-Type": "application/json"}), timeout=30) as r:
+                    self.assertIn(b"ok", r.read(), kind)
+            finally:
+                server.shutdown()
+                server.server_close()
 
     def test_a_question(self):
         self.assertEqual(render([USER]), THINK + "<turn|>\n" + TURN_USER + "<|turn>model\n")

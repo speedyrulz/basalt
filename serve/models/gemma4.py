@@ -469,13 +469,21 @@ _LOOK_AHEAD = (("{%- if ns_tool_scan.stopped -%}", "{%- if ns_tool_scan.stopped 
                ("{%- if not next_nt.found -%}", "{%- if next_nt.found -%}{%- break -%}{%- else -%}"))
 
 
+def _listed_required(schema: dict, names: bool = False) -> dict:
+    """The schema without a `required` that is no list: it names no parameter, and the template goes through its items.
+    `names`: the keys of `schema` are parameters' names. Values the schema only quotes are left alone."""
+    return {k: _listed_required(v, k == "properties" and not names)
+            if isinstance(v, dict) and (names or k not in ("default", "const", "example")) else v
+            for k, v in schema.items() if names or k != "required" or isinstance(v, list)}
+
+
 class _Renderer:
     """The model's template, with four things done for it.
     Each tool result is tied to its call: the template names a result after the call whose id it carries, and the server
     drops the ids after ordering a turn's results by their calls, so the n-th result of a run gets the id of the turn's
     n-th call (a call with no id gets one made up).
     The server hands the template each tool as its bare function object; this template reads the OpenAI wrapper around
-    it, `{"type": "function", "function": {...}}`.
+    it, `{"type": "function", "function": {...}}`, and only a `required` that is a list (_listed_required).
     Every image the template writes as `<|image|>` becomes the block the model reads, `<|image>` ... `<image|>`, which
     the server expands to one pad per row.
     Its look-ahead loops end where they have their answer (_LOOK_AHEAD)."""
@@ -499,7 +507,8 @@ class _Renderer:
             else:
                 calls, n = [], 0
             out.append(m)
-        wrapped = [{"type": "function", "function": t} for t in tools] if tools else tools
+        wrapped = [{"type": "function", "function": dict(t, parameters=_listed_required(t["parameters"]))
+                    if isinstance(t.get("parameters"), dict) else t} for t in tools] if tools else tools
         text = self.inner.render(out, tools=wrapped, add_generation_prompt=add_generation_prompt, **kwargs)
         return text.replace(IMAGE_PAD, IMAGE + IMAGE_PAD + IMAGE_END)
 
