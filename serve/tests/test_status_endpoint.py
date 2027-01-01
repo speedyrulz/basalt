@@ -64,6 +64,17 @@ class Status(Slots):
         self.assertEqual(s["generated"], 0)
         self.assertGreater(s["tokens_per_s"], 0)               # the service still decodes
 
+    def test_v1_activity_counts_every_running_request(self):
+        self.start({"go": "word " * 20})
+        running = [{"busy": True, "phase": "answering", "generated": 0, "started": time.time()} for _ in range(2)]
+        with self.svc.status_lock:
+            self.svc.live_reqs.update({id(st): (st, collections.deque()) for st in running})
+            self.svc.status.update(running[-1], queued=1)
+        self.addCleanup(self.drop_live, *running)
+        s = self.get("/v1/status")
+        self.assertEqual((s["activity"]["in_flight"], s["activity"]["requests"]), (3, 2))
+        self.assertEqual(s["concurrency"]["running"], 2)
+
     def drop_live(self, *sts):
         with self.svc.status_lock:
             for st in sts:
