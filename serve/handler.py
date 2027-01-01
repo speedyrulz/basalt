@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
 import time
@@ -14,6 +13,7 @@ from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
 from serve import web_files
 from serve.api.documents import sources as document_sources
+from serve.config import _num
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
 from serve.security import (frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
@@ -723,7 +723,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                             if v is not None:
                                 if isinstance(v, bool) or not isinstance(v, (int, float)):
                                     raise ValueError(f"{field}: a number or null")
-                                if not math.isfinite(v):
+                                if not _num(v):
                                     raise ValueError(f"{field}: a finite number or null")
                                 if v < 0:
                                     raise ValueError(f"{field}: a non-negative number or null")

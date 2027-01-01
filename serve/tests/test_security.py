@@ -457,12 +457,13 @@ class OverHttp(unittest.TestCase):
         self.start()
         self.svc.cost_input_per_million = 1.25
         self.svc.cost_output_per_million = 2.5
-        code, body, _ = self.req("POST", "/api/pricing",
-                                 {"cost_input_per_million": 9.5, "cost_output_per_million": -1},
-                                 {"Content-Type": "application/json"})
-        self.assertEqual(code, 400, body)
-        self.assertEqual(self.svc.cost_input_per_million, 1.25)
-        self.assertEqual(self.svc.cost_output_per_million, 2.5)
+        for bad in (-1, 10 ** 400):                         # the second is a JSON integer no float holds
+            code, body, _ = self.req("POST", "/api/pricing",
+                                     {"cost_input_per_million": 9.5, "cost_output_per_million": bad},
+                                     {"Content-Type": "application/json"})
+            self.assertEqual(code, 400, body)
+            self.assertEqual(self.svc.cost_input_per_million, 1.25)
+            self.assertEqual(self.svc.cost_output_per_million, 2.5)
 
     def test_api_totals_reset_locks_around_file_rename(self):
         self.start()
