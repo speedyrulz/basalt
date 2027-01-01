@@ -197,6 +197,7 @@ apart. A user turn of text and then one picture is rendered with the picture fir
   - **One retry:** If all calls were rejected and one swallowed a second `[TOOL_CALLS]` and `[ARGS]` control-token header, the server leaves the rejected calls out of the retry prompt, keeps the preceding reasoning and prose, and asks the model to try again once. Neither fragment runs. A valid call anywhere in the reply prevents the retry. The retry needs room for the note and at least 64 more tokens, with no forced call or stop strings. If the retry stops or hits the token limit without an answer or a call, the original rejected text appears once. If the server already closed the thinking block, it keeps the text fallback.
 
   </details>
+
 - Structured output: a `json_schema` response format writes the request's schema into `[MODEL_SETTINGS]` beside the effort,
   and `json_object` the schema of any object or array, as the release's tokenizer does. The grammar holds the reply to the
   format as before.
@@ -273,6 +274,7 @@ lookups itself. That takes more RAM (the start line "RAM expert tier" gives it);
   - **With one or two drafts:** With one or two drafts (`--spec 2` or `3`, not in tensor mode) such a copy takes up to 15 tokens.
 
   </details>
+
 - `--kv fp8|int8`: the attention cache's rows (default fp8).
 - `--diag-tensor-link host|p2p`: with `--gpu-mode tensor`, the link the two cards' sums use (default: P2P when both cards
   have peer access, else host memory).
