@@ -7,8 +7,8 @@ namespace basalt::program::grammar {
 
 std::string SchemaConverter::Impl::build_object_rule(const std::vector<std::pair<std::string, const SchemaNode*>>& properties,
                               const std::unordered_set<std::string>& required, const std::string& name,
-                              const SchemaNode* additional_properties, bool in_order,
-                              bool any_order) {
+                              const SchemaNode* additional_properties, const std::vector<const SchemaNode*>& objects,
+                              bool in_order, bool any_order) {
     struct OptProp {
         std::string name;
         std::string kv_rule;
@@ -17,7 +17,7 @@ std::string SchemaConverter::Impl::build_object_rule(const std::vector<std::pair
     std::vector<std::string> required_kv_rules;
     std::vector<OptProp> optional_props;
     std::vector<std::string> prop_names;
-    std::vector<std::pair<std::string, bool>> listed;   // kv rule, required: in the listed order
+    std::vector<ObjectKey> listed;   // in the listed order
     for (const auto& kv : properties) {
         const auto& prop_name = kv.first;
         const auto& prop_schema = kv.second;
@@ -31,7 +31,7 @@ std::string SchemaConverter::Impl::build_object_rule(const std::vector<std::pair
         } else {
             optional_props.push_back({prop_name, kv_rule_name, false});
         }
-        listed.emplace_back(kv_rule_name, is_required);
+        listed.push_back({kv_rule_name, is_required, listed.size()});
         prop_names.push_back(prop_name);
     }
     if (additional_properties) {
@@ -47,32 +47,17 @@ std::string SchemaConverter::Impl::build_object_rule(const std::vector<std::pair
 
     if (required_kv_rules.empty() && optional_props.empty()) return "\"{\" space \"}\"";
 
-    if (in_order) {
-        // rest(i): the keys from i on after a written key; first(i): the first written key is i or a later one
-        const std::string pre = name + (name.empty() ? "" : "-");
-        const std::string extra = additional_properties ? optional_props.back().kv_rule : "";
-        const size_t n = listed.size();
-        size_t first_required = n;
-        for (size_t i = 0; i < n && first_required == n; i++)
-            if (listed[i].second) first_required = i;
-        std::vector<std::string> rest(n + 1), first(n + 1);
-        if (!extra.empty()) {
-            rest[n] = add_rule(pre + "rest" + std::to_string(n), "( \",\" space " + extra + " )*");
-            first[n] = extra + " " + rest[n];
-        }
-        for (size_t i = n; i-- > 0;) {
-            const std::string& kv = listed[i].first;
-            const std::string tail = rest[i + 1].empty() ? "" : " " + rest[i + 1];
-            rest[i] = add_rule(pre + "rest" + std::to_string(i),
-                               (listed[i].second ? "\",\" space " + kv : "( \",\" space " + kv + " )?") + tail);
-            if (i > first_required) continue;
-            const std::string open = kv + tail;
-            first[i] = listed[i].second || first[i + 1].empty()
-                           ? open
-                           : add_rule(pre + "first" + std::to_string(i), open + " | " + first[i + 1]);
-        }
-        const std::string body = first_required < n ? first[0] : "( " + first[0] + " )?";
-        return "\"{\" space " + body + " space \"}\"";
+    // with the required keys in any order there is a rule for each set of them and each state
+    const size_t n_required = required_kv_rules.size();
+    const size_t sets = any_order && !in_order && n_required <= max_permute ? (size_t) 1 << n_required : 1;
+    const RequiredStates states = required_states(prop_names, required, objects, !additional_properties,
+                                                  (std::min)(kMaxRequiredStates, kMaxRequiredRules / sets));
+    const std::string extra = additional_properties ? optional_props.back().kv_rule : "";
+    if (in_order) return object_in_order(listed, extra, states, name + (name.empty() ? "" : "-"));
+    if (states.start() != 0) {
+        if (any_order) return object_any_order(listed, extra, states, name + (name.empty() ? "" : "-"));
+        std::stable_partition(listed.begin(), listed.end(), [](const ObjectKey& key) { return key.required; });
+        return object_in_order(listed, extra, states, name + (name.empty() ? "" : "-"));
     }
 
     if (any_order) {
@@ -200,6 +185,7 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
     std::unordered_map<std::string, size_t> prop_idx;
     std::map<std::string, size_t> enum_values;
     size_t enum_branches = 0;
+    std::vector<const SchemaNode*> objects;   // the branches that are always part of it
     bool saw_object = false;
     bool saw_cycle = false;
     std::vector<const SchemaNode*> other_branches;
@@ -233,6 +219,7 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
             }
         } else if (comp.kind == SchemaNode::Object) {
             saw_object = true;
+            if (is_required) objects.push_back(&comp);
             for (const auto& prop : comp.properties) {
                 auto it = prop_idx.find(prop.name);
                 if (it == prop_idx.end()) {
@@ -277,7 +264,7 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
         }
     }
     if (saw_object) {
-        return add_rule(rule_name, build_object_rule(properties, required, name, nullptr,
+        return add_rule(rule_name, build_object_rule(properties, required, name, nullptr, objects,
                                                      schema.keys_in_order, schema.keys_any_order));
     }
     if (other_branches.empty()) {
@@ -414,7 +401,7 @@ std::string SchemaConverter::Impl::visit(const SchemaNode& schema, const std::st
                 properties.emplace_back(prop.name, prop.schema.get());
                 if (prop.required) required.insert(prop.name);
             }
-            return add_rule(rule_name, build_object_rule(properties, required, name, schema.additional_properties.get(),
+            return add_rule(rule_name, build_object_rule(properties, required, name, schema.additional_properties.get(), {&schema},
                                                          schema.keys_in_order, schema.keys_any_order));
         }
         case SchemaNode::Tuple: {

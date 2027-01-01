@@ -124,6 +124,7 @@ struct SchemaNode {
     int max_items = -1;
     // Object
     std::vector<SchemaProperty> properties;
+    std::vector<std::vector<std::string>> required_any;   ///< one of these lists is required too; empty: nothing more
     SchemaPtr additional_properties;   ///< null when not allowed
     bool keys_in_order = false;        ///< the keys come in the listed order, the required ones in place
     bool keys_any_order = false;       ///< keys may come in any order (tool-call objects without a fixed key order)

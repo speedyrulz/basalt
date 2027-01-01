@@ -710,17 +710,101 @@ static void test_required_choices() {
     std::string err;
     const std::string gbnf = json_schema_to_gbnf(deep, err);
     CHECK(!gbnf.empty() && gbnf.size() < 1000000);
-    // many more than can be written out: the properties still hold
+    // many alternatives, some of them twice or holding another one, stay a single rule set
     std::string props, alts;
     for (int i = 0; i < 200; ++i) {
         props += (i ? ",\"p" : "\"p") + std::to_string(i) + R"(":{"type":"integer"})";
-        alts += (i ? R"(,{"required":["p)" : R"({"required":["p)") + std::to_string(i) + "\"]}";
+        alts += (i ? R"(,{"required":["p)" : R"({"required":["p)") + std::to_string(i) + "\"]}," + R"({"required":["p0","p)" + std::to_string(i) + "\"]}";
     }
-    auto many = build(R"({"type":"object","properties":{)" + props + R"(},"anyOf":[)" + alts + "]}");
-    CHECK(many && ok(many, R"({"p7":1,"p150":2})") && !pre(many, "5") && !pre(many, R"({"p7":"x)"));
+    const std::string wide = R"({"type":"object","properties":{)" + props + R"(},"anyOf":[)" + alts + "]}";
+    auto many = build(wide);
+    CHECK(many && ok(many, R"({"p7":1,"p150":2})") && !ok(many, "{}") && !pre(many, "5") && !pre(many, R"({"p7":"x)"));
+    CHECK(json_schema_to_gbnf(wide, err).size() < 100000);
+    // lists of several keys: each key counts towards every list that names it
+    auto lists = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"},"d":{"type":"integer"}},
+        "anyOf":[{"required":["a","b"]},{"required":["c","d"]},{"required":["a","b","c"]}]})");
+    CHECK(lists && ok(lists, R"({"a":1,"b":1})") && ok(lists, R"({"c":1,"d":1})") && ok(lists, R"({"a":1,"c":1,"d":1})") && ok(lists, R"({"a":1,"b":1,"d":1})"));
+    CHECK(lists && !ok(lists, "{}") && !ok(lists, R"({"a":1})") && !ok(lists, R"({"a":1,"c":1})") && !ok(lists, R"({"b":1,"d":1})"));
+    // more combinations than are written out: the properties still hold
+    std::string pair_props, pairs;
+    for (int i = 0; i < 40; ++i) {
+        pair_props += (i ? ",\"p" : "\"p") + std::to_string(i) + R"(":{"type":"integer"})";
+        if (i % 2) pairs += (i > 1 ? R"(,{"required":["p)" : R"({"required":["p)") + std::to_string(i - 1) + R"(","p)" + std::to_string(i) + "\"]}";
+    }
+    auto open_pairs = build(R"({"type":"object","properties":{)" + pair_props + R"(},"anyOf":[)" + pairs + "]}");
+    CHECK(open_pairs && ok(open_pairs, R"({"p4":1,"p5":2})") && ok(open_pairs, "{}") && !pre(open_pairs, R"({"p4":"x)"));
     // alternatives that say more are still the whole schema
     auto whole = build(R"({"type":"object","anyOf":[{"properties":{"a":{"type":"integer"}},"required":["a"]},{"type":"null"}]})");
     CHECK(whole && ok(whole, R"({"a":1})") && ok(whole, "null"));
+}
+
+// The alternatives of required lists are not followed side by side: in an object that holds itself, the parses would
+// double at every level.
+static void test_required_choices_recursive() {
+    const std::string body = R"("type":"object","properties":{"child":{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]},"a":{"type":"integer"},"b":{"type":"integer"}},
+        "required":["child"],"anyOf":[{"required":["a"]},{"required":["b"]}])";
+    const std::string root = "{" + body + R"(,"$defs":{"node":{)" + body + "}}}";
+    std::string err;
+    ToolForm f = tool_form();
+    f.json_args = true;
+    const ToolForm before = tool_form();
+    set_tool_form(f);
+    auto tool = Grammar::parse(tool_call_gbnf(R"([{"name":"w","parameters":)" + root + "}]", ToolGrammarOptions{}, err), err);
+    set_tool_form(before);
+    const std::string head = f.call_open + f.fn_open + "w" + f.fn_mid;
+    std::string deep, end;
+    for (int i = 0; i < 12; ++i) {
+        deep += R"({"child":)";
+        end += R"(,"a":1})";
+    }
+    for (const auto& [g, lead] : {std::pair{build(root), std::string()}, std::pair{tool, head}}) {
+        CHECK(g && pre(g, lead + deep + "null" + end) && !pre(g, lead + deep + "null}"));
+        GrammarState st(g);
+        CHECK(st.accept(lead + deep) && st.stack_elements().size() < 20);
+    }
+    CHECK(tool && pre(tool, head + R"({"a":1,"child":null})") && pre(tool, head + R"({"b":1,"a":2,"child":null})") && !pre(tool, head + R"({"b":1})"));
+    // six required keys in any order, and one of two more anywhere among them
+    std::string props, required;
+    for (const char* name : {"q", "r", "s", "t", "u", "v"}) {
+        props += std::string("\"") + name + R"(":{"type":"integer"},)";
+        required += std::string(required.empty() ? "\"" : ",\"") + name + "\"";
+    }
+    set_tool_form(f);
+    auto six = Grammar::parse(tool_call_gbnf(R"([{"name":"w","parameters":{"type":"object","properties":{)" + props +
+        R"("a":{"type":"integer"},"b":{"type":"integer"}},"required":[)" + required + R"(],"anyOf":[{"required":["a"]},{"required":["b"]}]}}])", ToolGrammarOptions{}, err), err);
+    set_tool_form(before);
+    CHECK(six && pre(six, head + R"({"v":1,"b":1,"u":1,"t":1,"s":1,"r":1,"q":1})") && pre(six, head + R"({"q":1,"r":1,"s":1,"t":1,"u":1,"v":1,"a":1,"b":1})"));
+    CHECK(six && !pre(six, head + R"({"q":1,"r":1,"s":1,"t":1,"u":1,"v":1})") && !pre(six, head + R"({"a":1,"r":1,"s":1,"t":1,"u":1,"v":1})"));
+}
+
+// The choice belongs to the object: an allOf that merges the object keeps it, written in place or behind a $ref.
+static void test_required_choices_all_of() {
+    const std::string base = R"({"type":"object","properties":{"c":{"type":"integer"},"a":{"type":"integer"},"b":{"type":"integer"}},"required":["c"],"anyOf":[{"required":["a"]},{"required":["b"]}]})";
+    const std::string more = R"({"type":"object","properties":{"z":{"type":"integer"}}})";
+    for (const std::string& s : {"{\"allOf\":[" + base + "," + more + "]}", R"({"allOf":[{"$ref":"#/$defs/B"},)" + more + R"(],"$defs":{"B":)" + base + "}}"}) {
+        auto g = build(s);
+        CHECK(g && ok(g, R"({"c":1,"a":1,"z":1})") && ok(g, R"({"c":1,"b":1})") && ok(g, R"({"c":1,"a":1,"b":1,"z":1})"));
+        CHECK(g && !pre(g, R"({"z")") && !pre(g, R"({"a")") && !pre(g, "{}") && !ok(g, R"({"c":1})") && !ok(g, R"({"c":1,"z":1})"));
+    }
+    // a list may name what another branch declares or requires, and every branch has its own choice
+    auto both = build(R"({"allOf":[{"type":"object","properties":{"a":{"type":"integer"}},"anyOf":[{"required":["a"]},{"required":["z"]}]},
+        {"type":"object","properties":{"z":{"type":"integer"},"y":{"type":"integer"},"x":{"type":"integer"}},"oneOf":[{"required":["x"]},{"required":["y"]}]}]})");
+    CHECK(both && ok(both, R"({"a":1,"x":1})") && ok(both, R"({"z":1,"y":1})") && !ok(both, R"({"a":1,"z":1})") && !ok(both, R"({"y":1,"x":1})") && !ok(both, "{}"));
+}
+
+// A closed object cannot hold a property it does not declare, so a list that names one is never met.
+static void test_required_choices_undeclared() {
+    const auto choice = [](const std::string& additional) {
+        return build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},)" + additional + R"("anyOf":[{"required":["a"]},{"required":["c"]},{"required":["b","c"]}]})");
+    };
+    for (const char* closed : {"", R"("additionalProperties":false,)"}) {
+        auto g = choice(closed);
+        CHECK(g && ok(g, R"({"a":1})") && ok(g, R"({"a":1,"b":1})") && !ok(g, "{}") && !ok(g, R"({"b":1})") && !pre(g, R"({"c")"));
+    }
+    auto open = choice(R"("additionalProperties":true,)");
+    CHECK(open && ok(open, R"({"a":1})") && ok(open, R"({"c":1})") && ok(open, R"({"b":1,"c":1})"));
+    auto never = build(R"({"type":"object","properties":{"a":{"type":"integer"}},"anyOf":[{"required":["c"]}]})");
+    CHECK(never && ok(never, R"({"a":1})"));
 }
 
 }  // namespace grammar_schema_test
@@ -763,6 +847,9 @@ int run_grammar_schema_test() {
     test_percent_encoded_refs();
     test_prefix_items_then_items();
     test_required_choices();
+    test_required_choices_recursive();
+    test_required_choices_all_of();
+    test_required_choices_undeclared();
     if (g_fail) { std::printf("grammar_schema_test: %d failures\n", g_fail); return 1; }
     std::printf("grammar_schema_test: ok\n");
     return 0;

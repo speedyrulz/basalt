@@ -239,55 +239,20 @@ class Builder {
         return alts;
     }
 
-    // Moves `schema` out of the tree; the name that ref_node() refers to it by, which no $ref can spell.
-    std::string share(SchemaPtr schema, const std::string& path) {
-        const std::string key = std::to_string(refs_.size()) + path;
-        refs_[key] = std::move(schema);
-        return key;
-    }
-
-    // The object, once for every list of required properties it may be completed with.
+    // The object, with the lists of required properties it may be completed with.
     SchemaPtr build_object_choices(const JsonValue& schema, const std::string& path) {
         SchemaPtr object = build_object(schema, path);
         const JsonValue* alts = required_choices(schema);
-        // past this many rules the alternatives are left to the client, the properties still hold
-        if (!alts || alts->items.size() * object->properties.size() > 10000) return object;
-        std::vector<std::vector<bool>> choices;
+        if (!alts) return object;
         for (const auto& alt : alts->items) {
-            std::unordered_set<std::string> names;
+            auto& names = object->required_any.emplace_back();
             if (const JsonValue* list = alt.get("required")) {
                 for (const auto& name : list->items) {
-                    if (name.type == Type::String) names.insert(name.s);
+                    if (name.type == Type::String) names.push_back(name.s);
                 }
             }
-            std::vector<bool> required;
-            bool more = false;
-            for (const auto& prop : object->properties) {
-                required.push_back(prop.required || names.count(prop.name) > 0);
-                more = more || (!prop.required && required.back());
-            }
-            if (!more) return object;   // this alternative is the object as it is, and holds every other one
-            choices.push_back(std::move(required));
         }
-        // the choices differ only in what they require: the schemas are built once and shared
-        std::vector<std::string> shared;
-        for (auto& prop : object->properties) shared.push_back(share(std::move(prop.schema), path + "/properties/" + prop.name));
-        const bool any_additional = object->additional_properties && object->additional_properties->kind == SchemaNode::Any;
-        std::string additional;
-        if (object->additional_properties && !any_additional) {
-            additional = share(std::move(object->additional_properties), path + "/additionalProperties");
-        }
-        auto node = simple(SchemaNode::AnyOf);
-        for (const auto& required : choices) {
-            auto choice = simple(SchemaNode::Object);
-            for (size_t i = 0; i < shared.size(); ++i) {
-                choice->properties.push_back({object->properties[i].name, ref_node(shared[i]), required[i]});
-            }
-            if (any_additional) choice->additional_properties = simple(SchemaNode::Any);
-            else if (!additional.empty()) choice->additional_properties = ref_node(additional);
-            node->children.push_back(std::move(choice));
-        }
-        return node;
+        return object;
     }
 
     SchemaPtr build_array(const JsonValue& schema, const std::string& path) {
