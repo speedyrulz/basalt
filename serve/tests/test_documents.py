@@ -239,6 +239,26 @@ class PdfText(unittest.TestCase):
         self.assertIn("Routing picks 8 of 256 experts.", messages[0]["content"])
         self.assertLess(peak, 30 << 20)
 
+    def test_the_documents_kept_stay_within_their_bytes(self):
+        from PIL import Image
+        scans = []
+        for color in ("red", "green", "blue", "gray"):
+            out = io.BytesIO()
+            Image.new("RGB", (1240, 1754), color).save(out, format="JPEG")
+            scans.append(make_pdf([out.getvalue()]))
+        documents.expand_documents([anthropic_doc(scans[0])])
+        one = documents._held(documents._cache)
+        with mock.patch.object(documents, "_CACHE_BYTES", one * 5 // 2):
+            for scan in scans:
+                documents.expand_documents([anthropic_doc(scan)])
+            self.assertEqual(len(documents._cache), 2)
+            with mock.patch.object(documents, "_read_pdf", side_effect=AssertionError("parsed again")):
+                documents.expand_documents([anthropic_doc(scans[3])])
+                documents.expand_documents([anthropic_doc(scans[2])])
+        with mock.patch.object(documents, "_CACHE_BYTES", one // 2):    # larger than all of it: read, not kept
+            items = documents.expand_documents([anthropic_doc(scans[0])])
+            self.assertEqual(sum(i["type"] == "image_url" for i in items), 1)
+            self.assertEqual(len(documents._cache), 0)
 
 class Pages(unittest.TestCase):
     """A Basalt extension: "pages" on a document names the PDF pages to read."""

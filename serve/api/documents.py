@@ -13,6 +13,7 @@ import io
 import logging
 import posixpath
 import re
+import sys
 import threading
 import time
 import urllib.parse
@@ -30,8 +31,9 @@ SPARSE_TEXT = 200                   # a page with less text is read with its mai
 MIN_PICTURE_PIXELS = 512 * 512      # the main image of a page that has some text must be this large
 MAX_PAGE_FIELDS = 4096              # annotations looked at on one page for its form fields
 _CACHE_ENTRIES = 32
+_CACHE_BYTES = 128 << 20            # what the parsed documents kept may take together; over the largest document's base64
 
-_cache: OrderedDict[str, tuple] = OrderedDict()
+_cache: OrderedDict[str, tuple[tuple, int]] = OrderedDict()    # key -> (what the parse gave, its bytes)
 _cache_lock = threading.Lock()
 _request = threading.local()                # the image-source policy of the request this thread serves
 _parses = threading.Semaphore(2)            # PDFs are parsed outside the request turn: this bounds the CPU and memory
@@ -217,19 +219,8 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
     if media == "application/pdf" or (pdf and media in ("", "application/octet-stream")):
         if not pdf:
             raise ValueError(f"document {name!r} is not a PDF (it does not start with %PDF-)")
-        key = f"pdf:{hashlib.sha256(data).hexdigest()}:{want!r}"
-        with _cache_lock:
-            hit = _cache.get(key)
-            if hit is not None:
-                _cache.move_to_end(key)
-        if hit is None:
-            with _parses:
-                hit = _read_pdf(data, name, want)
-            with _cache_lock:
-                _cache[key] = hit
-                while len(_cache) > _CACHE_ENTRIES:
-                    _cache.popitem(last=False)
-        pages, read, items = hit
+        pages, read, items = _parsed(f"pdf:{hashlib.sha256(data).hexdigest()}:{want!r}",
+                                     lambda: _read_pdf(data, name, want))
         return _framed(name, pages, read, context, items)
     if want is not None:
         raise ValueError(f"document {name!r}: pages are named in PDF documents only")
@@ -247,6 +238,31 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
         return (_text_item(_wrap(name, None, context, _clean(text))),)
     raise ValueError(f"document {name!r}: media type {media!r} is not read (PDF, Word, PowerPoint, Excel and text "
                      "documents are)")
+
+
+def _parsed(key: str, parse) -> tuple:
+    """What `parse` gives for the document `key` names, kept for the turns that send it again. The kept ones stay within
+    _CACHE_ENTRIES and _CACHE_BYTES, the longest unused going first."""
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit is not None:
+            _cache.move_to_end(key)
+            return hit[0]
+    with _parses:
+        result = parse()
+    size = _held(result)
+    with _cache_lock:
+        _cache[key] = result, size
+        while len(_cache) > _CACHE_ENTRIES or sum(n for _, n in _cache.values()) > _CACHE_BYTES:
+            _cache.popitem(last=False)
+    return result
+
+
+def _held(value) -> int:
+    """The bytes the strings in a parse's result take."""
+    if isinstance(value, (tuple, dict)):
+        return sum(map(_held, value.values() if isinstance(value, dict) else value))
+    return sys.getsizeof(value)
 
 
 def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
