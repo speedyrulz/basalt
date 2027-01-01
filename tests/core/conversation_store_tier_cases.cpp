@@ -1,8 +1,14 @@
 // tests/core/conversation_store_tier_cases.cpp - conversation_store_test cases for the tiers: a write within a write, the RAM tier to
-// the store, K/V left in files, read buffers lost and the compressed and fp16 pooled rows.
+// the store, K/V left in files, read buffers lost, files that do not open and the compressed and fp16 pooled rows.
 #include "conversation_store_fixture.hpp"
 #include "../../src/core/conversation_store_format.hpp"
+#include "../platform/drop_capability.hpp"
 #include "../platform/thread_limit.hpp"
+
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/stat.h>
+#endif
 
 using namespace basalt::core;
 
@@ -318,6 +324,81 @@ void read_without_buffers(const std::string& dir, uint64_t id) {
         CHECK(loaded && same_state(got.live, x.live) && same_kv(got.kv, x.kv));
     }
     remove_dir(dir);
+}
+
+// A stored file that is there and does not open is no bad one: a load with no descriptor left, an open() and another
+// store's clean-up leave the conversation whole.
+void unopened_files_stay(const std::string& dir, uint64_t id) {
+#if defined(__linux__)
+    std::string err;
+    std::vector<int32_t> ids;
+    const SavedConversation x = shaped(kShapes[0], ids);
+    const std::vector<int32_t> p = prompt_at(ids, ids.size());
+    std::string file;
+    size_t files = 0, count = 0;
+    {
+        Store st;
+        CHECK(st.open(dir, id, 1ull << 30, err));
+        CHECK(st.put(SavedConversation(x), 1ull << 30));
+        st.flush();
+        dir_bytes(dir, &files);
+        const auto m = st.best(p.data(), p.size(), {}, 0);
+        SavedConversation got;
+        rlimit was{};
+        const int next = ::dup(STDOUT_FILENO);
+        CHECK(next >= 0 && ::close(next) == 0 && ::getrlimit(RLIMIT_NOFILE, &was) == 0);
+        rlimit two = was;
+        two.rlim_cur = (rlim_t) next + 2;   // the conversation's file and one of its parts
+        CHECK(::setrlimit(RLIMIT_NOFILE, &two) == 0);
+        const bool loaded = st.load(m, got, err);
+        CHECK(::setrlimit(RLIMIT_NOFILE, &was) == 0);
+        CHECK(!loaded && err.find("cannot open") != std::string::npos);
+        dir_bytes(dir, &count);
+        CHECK(count == files && st.stats().files == 1 && st.stats().dropped == 0);
+        CHECK(st.load(st.best(p.data(), p.size(), {}, 0), got, err) && same_state(got.live, x.live) && same_kv(got.kv, x.kv));
+    }
+    std::vector<basalt::platform::DirFile> listed;
+    CHECK(basalt::platform::list_files(dir, listed));
+    for (const auto& f : listed)
+        if (name_kind(f.name, hex16(id) + "-") == NameKind::kConversation) file = dir + "/" + f.name;
+    CHECK(::chmod(file.c_str(), 0) == 0);
+    const bool override_was = set_effective_capability(CAP_DAC_OVERRIDE, false);   // root opens it all the same
+    const bool search_was = set_effective_capability(CAP_DAC_READ_SEARCH, false);
+    {
+        Store st;
+        CHECK(!st.open(dir, id, 1ull << 30, err) && err.find("cannot open") != std::string::npos);
+    }
+    dir_bytes(dir, &count);
+    CHECK(count == files);
+    CHECK(::chmod(file.c_str(), 0600) == 0);
+    {
+        // stored by another process since this one looked: its blocks are not this one's to remove
+        Store st;
+        CHECK(st.open(dir + "-other", id, 1ull << 30, err));
+        for (const auto& f : listed)
+            if (f.name.size() > 4 && f.name.ends_with(".bcs"))
+                CHECK(::rename((dir + "/" + f.name).c_str(), (dir + "-other/" + f.name).c_str()) == 0);
+        const std::string moved = dir + "-other" + file.substr(dir.size());
+        CHECK(::chmod(moved.c_str(), 0) == 0);
+        std::vector<int32_t> other_ids;
+        CHECK(st.put(shaped(kShapes[1], other_ids), 1ull << 30));
+        st.flush();
+        CHECK(::chmod(moved.c_str(), 0600) == 0);
+    }
+    {
+        Store st;
+        SavedConversation got;
+        CHECK(st.open(dir + "-other", id, 1ull << 30, err) && st.stats().files == 2);
+        CHECK(st.load(st.best(p.data(), p.size(), {}, 0), got, err) && same_kv(got.kv, x.kv));
+    }
+    if (override_was) set_effective_capability(CAP_DAC_OVERRIDE, true);
+    if (search_was) set_effective_capability(CAP_DAC_READ_SEARCH, true);
+    remove_dir(dir);
+    remove_dir(dir + "-other");
+#else
+    (void) dir;
+    (void) id;
+#endif
 }
 
 // A read that finds a bad K/V block after clear(): the block goes, and so does another conversation that shares it.
