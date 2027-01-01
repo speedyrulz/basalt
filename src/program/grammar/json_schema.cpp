@@ -108,8 +108,9 @@ class Builder {
             if (!json_pointer_unescape(tokens[i], sel)) {
                 fail(path, "cannot resolve $ref " + ref + ", invalid escape in " + tokens[i]);
             }
-            if (target->type == Type::Object && target->contains(sel)) {
-                target = target->get(sel);
+            const JsonValue* member = target->type == Type::Object ? ref_member(*target, tokens[i]) : nullptr;
+            if (member) {
+                target = member;
             } else if (target->type == Type::Array) {
                 size_t idx = 0;
                 if (!json_pointer_index(sel, target->items.size(), idx)) {

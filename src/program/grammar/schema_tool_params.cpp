@@ -22,14 +22,14 @@ const JsonValue* deref(const JsonValue* root, const JsonValue* s) {
         size_t pos = 2;
         while (cur && pos <= r->s.size()) {
             size_t e = r->s.find('/', pos);
-            std::string_view raw = std::string_view(r->s).substr(pos, e == std::string::npos ? std::string::npos : e - pos);
+            const std::string raw = r->s.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
             std::string part;
             if (!json_pointer_unescape(raw, part)) {
                 cur = nullptr;
                 break;
             }
             if (cur->is(Type::Object)) {
-                cur = cur->get(part);
+                cur = ref_member(*cur, raw);
             } else if (cur->is(Type::Array)) {
                 size_t idx = 0;
                 cur = json_pointer_index(part, cur->items.size(), idx) ? &cur->items[idx] : nullptr;

@@ -643,6 +643,26 @@ static void test_many_optional_properties() {
     CHECK(gbnf.find("\np0-rest ::= ( \",\" space p1-kv )? p1-rest\n") != std::string::npos);
 }
 
+// A $ref is a URI fragment: a definition's name may come percent-encoded. A name that really holds a '%' is found as written.
+static void test_percent_encoded_refs() {
+    const auto value = [](const std::string& ref) {
+        return build(R"({"type":"object","properties":{"v":{"$ref":"#/$defs/)" + ref + R"("}},"required":["v"],"$defs":{
+            "List[Item]":{"type":"integer"},"a%20b":{"type":"boolean"},"a b":{"type":"integer"},"x/y":{"type":"integer"},"100%":{"type":"integer"}}})");
+    };
+    for (const char* ref : {"List[Item]", "List%5BItem%5d", "a b", "x~1y", "x%7E1y", "x%2Fy", "100%", "100%25"}) {
+        auto g = value(ref);
+        CHECK(g && ok(g, R"({"v":1})") && !pre(g, R"({"v":t)"));
+    }
+    auto literal = value("a%20b");
+    CHECK(literal && ok(literal, R"({"v":true})") && !pre(literal, R"({"v":1)"));
+    std::string err;
+    CHECK(json_schema_to_gbnf(R"({"$ref":"#/$defs/a%20c","$defs":{"a b":{}}})", err).empty() && err.find("a%20c not found") != std::string::npos);
+    auto tool = Grammar::parse(tool_call_gbnf(R"([{"name":"w","parameters":{"type":"object","properties":{"p":{"$ref":"#/$defs/a%20b"}},
+        "required":["p"],"$defs":{"a b":{"type":"integer"}}}}])", ToolGrammarOptions{}, err), err);
+    const std::string head = "<tool_call>\n<function=w>\n<parameter=p>\n", tail = "\n</parameter>\n</function>\n</tool_call>";
+    CHECK(tool && call_ok(tool, head + "7" + tail) && !pre(tool, head + "x"));
+}
+
 }  // namespace grammar_schema_test
 
 using namespace grammar_schema_test;
@@ -680,6 +700,7 @@ int run_grammar_schema_test() {
     test_ref_rule_names();
     test_long_ref_chains();
     test_many_optional_properties();
+    test_percent_encoded_refs();
     if (g_fail) { std::printf("grammar_schema_test: %d failures\n", g_fail); return 1; }
     std::printf("grammar_schema_test: ok\n");
     return 0;

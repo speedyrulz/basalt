@@ -49,6 +49,26 @@ inline bool json_pointer_unescape(std::string_view token, std::string& out) {
     return true;
 }
 
+/// The member of `object` that one reference token of a $ref names, null when there is none. A $ref is a URI fragment,
+/// so a token that names no member as written is percent-decoded first.
+inline const JsonValue* ref_member(const JsonValue& object, const std::string& token) {
+    std::string name;
+    if (json_pointer_unescape(token, name) && object.contains(name)) return object.get(name);
+    const auto hex = [](char c) {
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    };
+    std::string decoded;
+    for (size_t i = 0; i < token.size(); ++i) {
+        if (token[i] == '%' && i + 2 < token.size() && hex(token[i + 1]) >= 0 && hex(token[i + 2]) >= 0) {
+            decoded += (char) (hex(token[i + 1]) * 16 + hex(token[i + 2]));
+            i += 2;
+        } else {
+            decoded += token[i];
+        }
+    }
+    return json_pointer_unescape(decoded, name) ? object.get(name) : nullptr;
+}
+
 /// Strict RFC 6901 array index parser ("0" or [1-9][0-9]* within [0, limit)).
 inline bool json_pointer_index(std::string_view token, size_t limit, size_t& idx) {
     if (token.empty() || limit == 0) return false;
