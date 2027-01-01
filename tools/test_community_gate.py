@@ -542,8 +542,9 @@ class Workflows(unittest.TestCase):
     def test_review_command_is_read_with_either_line_end(self):
         run = re.search(r"id: cmd\n.*?run: \|\n(.*?)\n\n", self.text("review.yml"), re.S).group(1)
         for body, mode, focus in (("/ask\r\nwhat is\r\nthis?", "ask", "\nwhat is\nthis?"), ("/review\r\n", "review", "\n"),
-                                  ("/review deep\nthe locks", "review", " deep\nthe locks"), ("/asking\r\nme", None, None)):
-            with self.subTest(body=body), tempfile.TemporaryDirectory() as d:
+                                  ("/review deep\nthe locks", "review", " deep\nthe locks"), ("/asking\r\nme", None, None),
+                                  ("/ask" + "\nwhy?" * 12000, "ask", "\nwhy?" * 12000)):
+            with self.subTest(body=body[:20]), tempfile.TemporaryDirectory() as d:
                 d = Path(d)
                 (d / "gh").write_text("#!/bin/sh\n")
                 (d / "gh").chmod(0o755)
