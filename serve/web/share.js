@@ -233,9 +233,9 @@ const BTShare = (function () {
     clearTimeout(timer);
     if (on) timer = setTimeout(() => setCopied(false), 1500);
   }
-  // the note under the card: a dictionary key, or none
-  let noted = "";
-  function note(key) { noted = key; const n = host && host.querySelector("#sh-note"); if (n) n.textContent = key ? t(key) : ""; }
+  // the note under the card: a dictionary key, else the card's own (a Bench with rates the page had to time), or none
+  let noted = "", own = "";
+  function note(key) { noted = key; const n = host && host.querySelector("#sh-note"), k = key || own; if (n) n.textContent = k ? t(k) : ""; }
   async function copyImage() {
     try {
       if (!(navigator.clipboard && window.ClipboardItem && blob)) throw new Error("no clipboard");
@@ -264,11 +264,11 @@ const BTShare = (function () {
     returnTo = document.activeElement;
     host = document.createElement("div");
     host.className = "scrim";
-    noted = "";
+    own = d.bench && Object.values(d.bench.rows).some(r => r.est) ? "bench.wallNote" : "";
     host.innerHTML = `<div class="shr" role="dialog" aria-modal="true" data-i18n-aria-label="${d.bench ? "topbar.bench" : "topbar.bestSession"}"><button type="button" class="xb" id="sh-close" data-i18n-aria-label="topbar.close">${ICON.close}</button><div class="cv"><canvas id="sh-card" width="1200" height="630"></canvas>`
       + `<div class="bs">${d.again?`<button type="button" class="btn q" id="sh-again" data-i18n="bench.again"></button>`:""}<button type="button" class="btn q" id="sh-style">${ICON.swap}<span data-i18n="topbar.switchStyle"></span></button><button type="button" class="btn" id="sh-copy">${ICON.copy}<span data-i18n="topbar.copyImage"></span></button>`
       + `<a class="btn q" id="sh-dl" aria-disabled="true" download="basalt-card.png">${ICON.down}<span data-i18n="topbar.download"></span></a></div></div><p class="note" id="sh-note" role="status"></p></div>`;
-    BTI18N.apply(host);
+    BTI18N.apply(host); note("");
     document.body.append(host); uncover = coverPage(host);
     host.addEventListener("mousedown", e => { if (e.target === host) close(); });
     host.querySelector("#sh-close").onclick = close;

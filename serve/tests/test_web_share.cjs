@@ -77,13 +77,13 @@ async function checkStyle() {
     document: { fonts: { load() {} }, createElement: element, body: { append(h) { host = h; }, get children() { return [...page, host]; } },
       addEventListener() {}, removeEventListener() {} },
     window: {}, innerWidth: 1200, innerHeight: 900, performance, matchMedia: () => ({ matches: true }),
-    BTI18N: { onChange() {}, apply() {} }, addEventListener() {}, removeEventListener() {},
+    BTI18N: { onChange() {}, apply() {}, t: k => k }, addEventListener() {}, removeEventListener() {},
     URL: { createObjectURL: b => "blob:" + b, revokeObjectURL: u => revoked.push(u) },
     Image: class { decode() { return new Promise((resolve, reject) => images.push({ resolve, reject })); } },
     setTimeout(f) { timers.set(++next, f); return next; }, clearTimeout(i) { timers.delete(i); },
   };
   vm.runInNewContext(fs.readFileSync(web("share.js"), "utf8") +
-    "\nglobalThis.card = BTShare; drawBest = drawSalty = () => {};", ctx);
+    "\nglobalThis.card = BTShare; drawBest = drawBench = drawSalty = () => {};", ctx);
   await ctx.card.open({ model: "model" });
   assert.deepEqual([...inert(), !!host.inert], [true, true, false], "the page behind the card is out of reach");
   const style = host.querySelector("#sh-style").onclick, link = host.querySelector("#sh-dl");
@@ -111,5 +111,12 @@ async function checkStyle() {
   ctx.card.close();
   assert.deepEqual(inert(), [false, true], "and given back as it was");
   assert.deepEqual(revoked, ["blob:plain", "blob:new"]);
+  // a Bench with a rate taken from the wall clock says so under the card; a message about Copy takes the line over
+  const noteOf = async est => { ctx.card.open({ model: "m", bench: { rows: { conv: { tps: 1, n: 1, est: false }, prose: { tps: 1, n: 1, est } } } }); await null; return host.querySelector("#sh-note").textContent; };
+  assert.equal(await noteOf(false), "");
+  assert.equal(await noteOf(true), "bench.wallNote");
+  await host.querySelector("#sh-copy").onclick();
+  assert.equal(host.querySelector("#sh-note").textContent, "topbar.clipboardOff", "no clipboard here");
+  ctx.card.close();
 }
 checkStyle().catch(e => { console.error(e); process.exitCode = 1; });
