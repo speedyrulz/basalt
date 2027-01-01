@@ -208,7 +208,7 @@ To inspect the engine command before a run, use `bin/basalt-bench --config basal
 
 ## `basalt-plan`
 
-`bin/basalt-plan` (built with the `qwen4exp` model) prints how the expert tier is sized: the slots the VRAM holds after the fixed costs. It starts no engine.
+`build/basalt-plan` (a build-tree tool, built with the `qwen4exp` model and not in the release archives) prints how the expert tier is sized: the slots the VRAM holds after the fixed costs. It starts no engine.
 
 | Option | Default | What it does |
 | --- | --- | --- |
