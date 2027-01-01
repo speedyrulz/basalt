@@ -55,6 +55,7 @@ class GlmParser:
         self.first = True                  # no argument written yet
         self.lead = True                   # nothing of the answer written yet: its leading newlines are format
         self.calls_seen = False
+        self.fresh = True                  # the thinking block holds no text yet: its own opening tag may still arrive
 
     @property
     def raw(self) -> str:
@@ -70,6 +71,8 @@ class GlmParser:
         """Report buf[:upto] as the current state's text."""
         if upto > 0 and self.state == "content":
             self.lead = False                       # the answer has begun: from here on, text is text
+        elif upto > 0:
+            self.fresh = False
         self._text(out, self.state, upto)
 
     def set_forced_opening(self, opening: str) -> None:
@@ -112,8 +115,8 @@ class GlmParser:
     # ------------------------------------------------------------------ outside a call
     def _drop_open(self) -> None:
         """A model that writes the `` the prompt already opened itself: not reasoning text."""
-        if self.buf.startswith(THINK):
-            self.buf = self.buf[len(THINK):]
+        if self.fresh and self.buf.startswith(THINK):
+            self.buf, self.fresh = self.buf[len(THINK):], False
 
     def _reasoning(self, out: list) -> bool:
         """Advance reasoning; True when the state changed and the buffer is worth looking at again."""
@@ -121,8 +124,7 @@ class GlmParser:
         if not buf:
             return False
         if "<" not in buf:
-            out.append(Event("reasoning", buf))
-            self.buf = ""
+            self._emit(out, len(buf))
             return False
         self._drop_open()
         end = self.buf.find(THINK_END)
@@ -161,7 +163,7 @@ class GlmParser:
         if think >= 0 and (call < 0 or think < call):
             self._emit(out, think)                                # buf now starts at the opener
             self.buf = self.buf[len(THINK):]
-            self.state = "reasoning"
+            self.state, self.fresh = "reasoning", True
             return True
         if call >= 0:
             head = buf[:call].rstrip("\n")                    # the newline ahead of a call is the format's, not text
@@ -245,6 +247,7 @@ class GlmParser:
                     self._raw_parts.append(delta)
                     return []
             elif self.state == "reasoning":
+                self.fresh = False
                 return [Event("reasoning", delta)]
             elif not self.lead and not delta.endswith("\n"):
                 return [Event("content", delta)]

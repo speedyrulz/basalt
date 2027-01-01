@@ -201,6 +201,24 @@ class Parser(unittest.TestCase):
         self.assertEqual([c.arguments for c in calls], [{"city": "Paris"}])
         self.assertEqual(json.loads(streamed), {"city": "Paris"})
 
+    def agree(self, text, want, thinking=False, tools=TOOLS):
+        """`text` parsed in two pieces cut at every position, and character by character, with and without streaming."""
+        for stream in (True, False):
+            for pieces in ([text[:at], text[at:]] for at in range(len(text) + 1)), [list(text)]:
+                for chunks in pieces:
+                    parser = GlmParser(thinking=thinking, tools=tools, stream_tools=stream)
+                    events = [e for c in chunks for e in parser.feed(c)] + parser.finish()
+                    got = ("".join(e.text for e in events if e.kind == "reasoning"),
+                           "".join(e.text for e in events if e.kind == "content"),
+                           [(e.call.name, e.call.arguments) for e in events if e.kind == "tool_call"])
+                    self.assertEqual(got, want, (stream, chunks))
+
+    def test_only_the_opening_of_the_thinking_is_dropped(self):
+        for text, reasoning in ((f"I see the {THINK} tag", f"I see the {THINK} tag"), (f"<{{{THINK}", f"<{{{THINK}"),
+                                (f"{THINK}{THINK} twice", f"{THINK} twice"), (f"{THINK}once", "once")):
+            self.agree(text + THINK_END + "ok", (reasoning, "ok", []), thinking=True)
+        self.agree(f"A{THINK}{THINK} b{THINK_END}", (" b", "A", []))
+
     def test_a_call_cut_off_mid_markup_does_not_leak_raw_tags(self):
         cases = (
             CALL + "get_wea",
