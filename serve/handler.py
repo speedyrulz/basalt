@@ -491,6 +491,13 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 return self._json(200, openapi_spec(build["version"] if build else None))
             if path in ("/docs", "/redoc"):
                 return self._html(docs_page(path).encode())
+            asked, mark, query = self.path.partition("?")
+            if path == "/api-monitor" and asked.endswith("/"):  # the page's own files are named beside it, not under it
+                self.send_response(307)
+                up = len(asked) - len(asked.rstrip("/"))
+                self.send_header("Location", "../" * up + "api-monitor" + mark + query)     # relative: a proxy may add a prefix
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
             if path in ("", "/api-monitor"):                # one shell serves both views; it is inert without the data, so it needs no key
                 asset = web_files.page(api_script)          # api_script: split ports, before any script, where the client APIs are
                 if asset is None:
