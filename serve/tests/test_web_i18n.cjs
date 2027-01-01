@@ -371,11 +371,13 @@ for (const f of ["index.html"]) {
 // A module that draws from its own state redraws in the new language on the signal: the top bar, over the real loader.
 {
   const ctx = loadLoader({ language: "en-US" });
-  const bar = { innerHTML: "", addEventListener() {}, contains: () => false };
+  const button = { focused: 0, focus() { this.focused++; } };
+  const bar = { innerHTML: "", addEventListener(type, fn) { this[type] = fn; }, contains: () => false, querySelector: q => q === '[data-dd="more"]' ? button : null };
   ctx.document.addEventListener = () => {};
   ctx.document.activeElement = null;
   ctx.CSS = { escape: x => x };
   ctx.BTLock = { key: () => "" };
+  ctx.BTBuddy = { hidden: () => false };
   vm.runInNewContext(fs.readFileSync(path.join(webDir, "topbar.js"), "utf8") + "\nglobalThis.BTBar = BTBar;", ctx);
   ctx.BTBar.init(bar, "console");
   ctx.BTBar.update({ live: { state: "idle", slots: {} }, engine: {}, models: [] });
@@ -394,6 +396,12 @@ for (const f of ["index.html"]) {
   assert.ok(!bar.innerHTML.includes(">Console<"), "the bar redrew on the language signal");
   assert.ok(bar.innerHTML.includes(`>${ctx.BTI18N.t("topbar.console")}<`) && bar.innerHTML.includes(`aria-label="${ctx.BTI18N.t("topbar.menu")}"`), bar.innerHTML);
   assert.notEqual(ctx.BTI18N.t("topbar.console"), "Console");
+  // a pick in a menu shuts it and gives the focus back to the menu's button
+  const press = dataset => { const el = { dataset, getAttribute: () => null }; bar.click({ target: { closest: () => el } }); };
+  press({ dd: "more" });
+  assert.ok(bar.innerHTML.includes('data-lang="it"'));
+  press({ lang: "it" });
+  assert.deepEqual([ctx.BTI18N.lang, bar.innerHTML.includes("data-lang="), button.focused], ["it", false, 1]);
   assert.equal(ctx.reloads, 0);
 }
 

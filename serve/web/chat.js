@@ -579,7 +579,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     frame = requestAnimationFrame(() => {
       const loc = S.msgs.length ? localeSig() : "";
       if (left() <= 1) atEnd = true;
-      patch(S.msgs.length ? turns().map(g => msgHtml(g, loc)) : [`<p class="nil">${chatEsc(t("chat.empty"))}</p>`]);
+      keepFocus(log, () => patch(S.msgs.length ? turns().map(g => msgHtml(g, loc)) : [`<p class="nil">${chatEsc(t("chat.empty"))}</p>`]));
       if (!follow) atEnd = left() < 60;                 // a row was opened or shut: the reader stays with it
       else if (atEnd) log.scrollTop = log.scrollHeight;
       buddy(); usage();
@@ -803,9 +803,10 @@ const BTChat = typeof document === "undefined" ? null : (function () {
 
   function resize() { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`; ta.style.overflowY = ta.scrollHeight > 160 ? "auto" : "hidden"; }
   function setOpen(v) {
+    const held = !v && root.contains(document.activeElement);
     S.open = !!v; picking = false; root.classList.toggle("open", S.open); root.inert = !S.open; save();
     if (typeof BTBar !== "undefined") BTBar.refresh();
-    if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); } else buddy();
+    if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); } else { buddy(); if (held) document.querySelector('#top [data-k="chat"]')?.focus(); }
   }
   function newChat() { ctl?.abort(); ended = false; S.msgs = []; S.draft = ""; ta.value = ""; resize(); save(); chrome(); draw(); ta.focus(); }
 

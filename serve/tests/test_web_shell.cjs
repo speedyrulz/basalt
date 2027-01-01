@@ -148,6 +148,8 @@ for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) 
   const parts = {}, host = Object.assign(el(), { querySelector: s => parts[s] || (parts[s] = el()) }), kept = {}, sent = [];
   const ctx = { document: { getElementById: () => host, body: el(), querySelector: () => null }, window: { addEventListener() {} }, location: { host: "h" }, lockTerrain() {},
     sessionStorage: { getItem: k => kept[k] || null, setItem(k, v) { kept[k] = v; } }, BTI18N: { t: k => k, onChange() {} } };
+  const main = el(); let focused = 0; main.focus = () => { focused++; };
+  ctx.document.querySelector = s => s === "main:not([hidden])" ? main : null;
   vm.runInNewContext(web("lock.js") + "\nglobalThis.BTLock = BTLock;", ctx);
   ctx.BTLock.init(k => sent.push(k));
   ctx.BTLock.show(false);
@@ -156,6 +158,9 @@ for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) 
   assert.deepEqual([sent.length, kept["basalt.key"], parts[".note"].textContent, parts[".inp"].classList.bad], [0, undefined, "lock.refused", true]);
   enter("sek");
   assert.deepEqual([sent, kept["basalt.key"]], [["sek"], "sek"]);
+  host.contains = () => true;
+  ctx.BTLock.hide();
+  assert.equal(focused, 1, "unlocked: the focus goes to the page");
 }
 
 console.log("Web shell: passed");

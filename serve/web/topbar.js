@@ -41,7 +41,7 @@ const OWN_KEYS = 'input, textarea, select, [contenteditable], .top, #chat, .chat
 
 /* ---- a redraw that replaces elements: the focused control's successor, the one with the same key, takes the focus over. `scroll`:
    it may be scrolled into view ---- */
-const FOCUS_KEYS = ["k", "t", "id", "open"];
+const FOCUS_KEYS = ["k", "t", "id", "open", "th", "tl", "wk"];
 function keepFocus(el, write, scroll = false) {
   const f = document.activeElement, key = f && el.contains(f) ? FOCUS_KEYS.find(k => f.dataset[k] != null) : null;
   write();
@@ -336,12 +336,12 @@ const BTBar = (function () {
     if (el.getAttribute("aria-disabled") === "true" || el.disabled) return;
     if (el.dataset.dd) { open = open === el.dataset.dd ? null : el.dataset.dd; render(); if (open) { const f = top.querySelector(".pp [aria-checked=true]:not(:disabled), .pp button.mi:not(:disabled), .pp .ib:not([aria-disabled])"); if (f) f.focus(); } return; }
     // a language pick closes the menu like any other pick; the switch then redraws the console in place
-    if (el.dataset.lang) { open = null; BTI18N.setLang(el.dataset.lang); render(); return; }
+    if (el.dataset.lang) { shut(); BTI18N.setLang(el.dataset.lang); return; }
     const a = el.dataset.act, id = el.dataset.id;
     // a row's icon: the menu closes and the post goes (an unload is undone by loading again, so it does not ask)
     if (a === "unrow" || a === "rload" || a === "rsleep" || a === "rwake") {
       const m = M && (M.models || []).find(x => x.id === id);
-      open = null; render();
+      shut();
       if (m) control(a === "unrow" ? "v1/unload" : a === "rload" || m.parked_mib != null ? "v1/load" : a === "rsleep" ? "sleep" : "wake", id);
     }
     else if (a === "copy") {
@@ -354,7 +354,7 @@ const BTBar = (function () {
       const b = M && M.build;
       if (b && b.version) copyText(buildText(b)).then(ok => { if (!ok) return; copiedBuild = true; render(); clearTimeout(buildCopyTimer); buildCopyTimer = setTimeout(() => { copiedBuild = false; render(); }, 1500); });
     }
-    else if (a === "buddy") { BTBuddy.hide(!BTBuddy.hidden()); open = null; render(); }
+    else if (a === "buddy") { BTBuddy.hide(!BTBuddy.hidden()); shut(); }
     else if (a === "chat") { open = null; render(); BTChat.toggle(); }
     else if (a === "config") { open = null; render(); BTConfig.open(); }
     else if (a === "best") { const d = shareData(); if (d) { shut(); BTShare.open(d); } }

@@ -295,6 +295,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   const vm = require("node:vm");
   const webDir = path.join(__dirname, "../web");
   const chatSrc = fs.readFileSync(path.join(webDir, "chat.js"), "utf8");
+  const focusSrc = /const FOCUS_KEYS[\s\S]*?\n}\r?\n/.exec(fs.readFileSync(path.join(webDir, "topbar.js"), "utf8"))[0];
   const markedSrc = fs.readFileSync(path.join(webDir, "marked.js"), "utf8");
   const enSrc = fs.readFileSync(path.join(webDir, "i18n-en.js"), "utf8");
   const enCtx = { window: {} };
@@ -339,7 +340,8 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
         hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
         addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
         dispatch(type, e) { for (const fn of listeners[type] || []) fn(e); },
-        focus() {},
+        focus() { this.focused = (this.focused || 0) + 1; },
+        contains: () => false,
         append(...xs) { xs.forEach(x => this.appendChild(x)); },
         appendChild(x) { x.parentElement = this; this.children.push(x); return x; },
         get lastElementChild() { return this.children[this.children.length - 1] || null; },
@@ -381,7 +383,8 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
         }
         return n;
       },
-      addEventListener() {},
+      addEventListener(type, fn) { if (type === "keydown") this.keydown = fn; },
+      querySelector: () => null,
     };
     const store = new Map([["basalt.chat", JSON.stringify({ msgs: initialMsgs, think: true, ctx: false, open: false, draft: "" })]]);
     const rafs = [];
@@ -390,6 +393,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
       document, console, TextDecoder, TextEncoder, AbortController,
       performance: { now: () => 50 },
       setTimeout: () => 1, clearTimeout() {},
+      CSS: { escape: x => x },
       requestAnimationFrame(fn) { const id = ++rafId; rafs.push({ id, fn }); return id; },
       cancelAnimationFrame(id) { for (let i = rafs.length - 1; i >= 0; i--) if (rafs[i].id === id) rafs.splice(i, 1); },
       sessionStorage: sessionStorage || { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) },
@@ -399,6 +403,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
       fetch: onFetch || (async () => ({ ok: true, status: 200, json: async () => ({ results: [] }) })),
     };
     if (btLock !== undefined) ctx.BTLock = btLock;
+    vm.runInNewContext(focusSrc, ctx);
     vm.runInNewContext(markedSrc, ctx);
     const OrigMarked = ctx.marked.Marked;
     ctx.marked = {
@@ -836,6 +841,23 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     h.log.scrollTop = 15; assert.equal(await grow(), 15, "5 px up is enough to stay there");
     h.log.scrollTop = 10; assert.equal(await grow(), 10, "slowly further up");
     h.log.scrollTop = 30; assert.equal(await grow(), 80, "down near the end: it follows again");
+  }
+
+  // a redrawn turn hands the focus to the same row, and a closed drawer to the button that opens it
+  {
+    const h = bootChat({ initialMsgs: [{ role: "user", content: "q" }, { role: "assistant", content: "a", reasoning: "r", stats: { tokens: 1 } }] });
+    const asked = [], chatButton = { focus() { this.focused = true; } };
+    h.ctx.BTChat.toggle(); h.flushRaf();
+    h.log.contains = () => true; h.log.querySelector = q => { asked.push(q); return null; };
+    h.ctx.document.activeElement = { dataset: { th: "1" }, isConnected: false };
+    h.click([], { th: "1" }); h.flushRaf();
+    assert.deepEqual(asked, ['[data-th="1"]']);
+    h.ctx.document.querySelector = q => q === '#top [data-k="chat"]' ? chatButton : null;
+    h.aside.contains = () => false; h.ctx.BTChat.toggle();
+    assert.ok(!chatButton.focused, "the focus was elsewhere: it stays there");
+    h.ctx.BTChat.toggle();
+    h.aside.contains = () => true; h.ctx.BTChat.toggle();
+    assert.ok(chatButton.focused);
   }
 
   // what Salty is told to show: the reply from the first wait to its end, then what outweighs a finished one
