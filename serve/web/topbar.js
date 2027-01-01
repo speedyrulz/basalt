@@ -36,6 +36,9 @@ function bestRead(best, reqs) {
   return top ? { tok_s: readRate(top), id: top.id, read_tokens: readOf(top), time: top.time, recent: true } : null;
 }
 
+// a key pressed in one of these is its own, not one of the page's shortcuts
+const OWN_KEYS = 'input, textarea, select, [contenteditable], .top, #chat, .chat-drawer, dialog, [role="dialog"], .scrim';
+
 /* ---- a redraw that replaces elements: the focused control's successor, the one with the same key, takes the focus over. `scroll`:
    it may be scrolled into view ---- */
 const FOCUS_KEYS = ["k", "t", "id", "open"];

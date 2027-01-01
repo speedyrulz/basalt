@@ -90,7 +90,7 @@ function bootMonitor({ fetchImpl, i18nOverride, bar, phone = false } = {}) {
       },
     },
   };
-  vm.runInNewContext(/const FOCUS_KEYS[\s\S]*?\n}\r?\n/.exec(web("topbar.js"))[0], ctx);   // the one helper of topbar.js this view uses
+  vm.runInNewContext(/const OWN_KEYS[\s\S]*?\n}\r?\n/.exec(web("topbar.js"))[0], ctx);   // the helpers of topbar.js this view uses
   // Expose the reader inside its closure only in this test context.
   const source = web("monitor.js").replace("return { start, stop, unlocked, state };", `
     globalThis.reader = { turns, counts, plain, call, turn, readView, toolsView, rawView, colophon, side,

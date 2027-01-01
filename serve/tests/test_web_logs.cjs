@@ -120,6 +120,19 @@ vm.runInNewContext(page() + `
   globalThis.restrictedTab = tab;`, restrictedCtx);
 assert.equal(restrictedCtx.restrictedTab, "logs");
 
+// The tab keys are the page's: a key pressed in a field, the chat or a dialog leaves the tab alone.
+{
+  const keysCtx = { ...ctx };
+  vm.runInNewContext(page() + `
+    globalThis.pressed = held => {
+      setTab("stats");
+      for (const key of ["1", "l"]) onKey({ key, target: { closest: sel => sel.split(", ").includes(held) } });
+      return tab;
+    };`, keysCtx);
+  for (const held of ["input", "textarea", ".top", "#chat", "dialog", ".scrim"]) assert.equal(keysCtx.pressed(held), "stats", held);
+  assert.equal(keysCtx.pressed(""), "logs");
+}
+
 // A dictionary string with markup characters shows escaped wherever it goes into html.
 {
   const hostile = { ...ctx, makeEl, BTI18N: { ...ctx.BTI18N, t: key => `<img src=x onerror=${key}>&"`, stateLabel: () => "<b>state</b>" } };

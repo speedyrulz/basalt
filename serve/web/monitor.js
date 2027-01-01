@@ -322,7 +322,7 @@ $("#clear").addEventListener("click", async () => {
 $("#back").addEventListener("click", back);
 // the list's keys are for the page itself: a key typed in a field (the search, the chat's message) or inside a dialog is left alone
 const onKey = e => {
-  if (e.target?.closest?.("input, textarea, select, [contenteditable], .top, #chat, .chat-drawer, dialog, [role=\"dialog\"], .scrim")) {
+  if (e.target?.closest?.(OWN_KEYS)) {
     if (e.target.id === "search" && e.key === "Escape") e.target.blur();
     return;
   }
