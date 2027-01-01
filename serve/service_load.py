@@ -20,6 +20,17 @@ class ServiceLoad:
     def _vision_down(self) -> bool:
         return self.vision is not None and hasattr(self.vision, "alive") and not self.vision.alive()
 
+    def _restart_vision(self) -> None:
+        if self.stopping.is_set():
+            raise EngineDied("the server is stopping")
+        print("[server] restarting the vision encoder", flush=True)
+        try:
+            self.vision.restart()
+        except RuntimeError:
+            if self.stopping.is_set():                  # the shutdown ended it while it loaded
+                raise EngineDied("the server is stopping") from None
+            raise
+
     def free_vram_mib(self) -> int | None:
         """Free VRAM on the first GPU from NVML; None when unreadable (nothing is then refused)."""
         try:
@@ -99,8 +110,7 @@ class ServiceLoad:
         woke = getattr(self.engine, "asleep", False) is not True or self._wake()
         if self.loaded():
             if self._vision_down():
-                print("[server] restarting the vision encoder", flush=True)
-                self.vision.restart()
+                self._restart_vision()
             return
         if self.before_load:
             cmd = self.before_load
@@ -127,8 +137,7 @@ class ServiceLoad:
                               f"{self.min_free_vram_mib} (min_free_vram_mib)" + (f"; held by {held}" if held else "") +
                               " - it stays unloaded until that is free")
         if self._vision_down():                         # first: a GPU encoder takes its VRAM before the engine sizes its cache
-            print("[server] restarting the vision encoder", flush=True)
-            self.vision.restart()
+            self._restart_vision()
         if self.stopping.is_set():                      # shutdown began while the hook or the VRAM wait ran
             raise EngineDied("the server is stopping")
         again = bool(getattr(self.engine, "known_ctx", 0))   # a first load says nothing: the load bars do

@@ -18,6 +18,7 @@ from unittest import mock
 from serve.engine import lifeline
 from serve.engine.errors import EngineDied
 from serve.engine.process import ProcessEngine
+from serve.engine.vision import Vision
 from serve.frontend import ChatTemplate
 from serve.handler import serve
 from serve.service import Service
@@ -157,6 +158,22 @@ class StoppingALoad(unittest.TestCase):
         self.wait_for(lambda: self.starts.exists() and self.starts.read_text())
         self.stop()
         self.assertEqual(self.starts.read_text(), "x")
+
+    def test_while_the_vision_encoder_loads(self):
+        self.start()
+        vision = Vision({"vision_bin": "basalt-vision", "model": "x"}, start=False)
+        self.addCleanup(vision.close)
+        vision.spawn = (["basalt-vision", "--starts", str(self.starts)], None, None)
+        self.svc.vision = vision
+        self.loader.start()
+        self.wait_for(lambda: self.starts.exists() and self.starts.read_text())
+        self.svc.stop()
+        began = time.monotonic()
+        vision.close()
+        self.assertLess(time.monotonic() - began, 5, "the stop waited for the encoder to read QUIT")
+        self.stop()
+        self.assertEqual(self.starts.read_text(), "x")
+        self.assertIsNone(vision.proc)
 
     def test_between_two_tries(self):
         self.start("--fail")
