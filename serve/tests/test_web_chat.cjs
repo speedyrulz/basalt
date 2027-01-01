@@ -379,6 +379,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
             ".pk": makeNode("span"),
             ".cu": makeNode("span"),
             ".bub": makeNode("button"),
+            ".cno": makeNode("p"),
           };
         }
         return n;
@@ -910,6 +911,25 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     assert.equal(await reply(half), "The connection ended before the reply was complete.");
     assert.equal(await reply(half, end("stop"), "[DONE]"), undefined);
     assert.equal(await reply(half, "[DONE]"), undefined);
+  }
+
+  // Send with no model to send to says why, keeps the text, and the line goes once a model is there
+  {
+    const h = bootChat(), line = h.aside.querySelector(".cno"), bar = h.ctx.BTBar;
+    let model = "", snap = null;
+    bar.model = () => model; bar.snapshot = () => snap;
+    h.ctx.BTChat.toggle();
+    h.ta.value = "q"; h.click(["data-send"]);
+    assert.equal(line.textContent, "Disconnected; retrying");
+    snap = { models: [] };
+    h.click(["data-send"]);
+    assert.equal(line.textContent, "No model is loaded. Pick one from the model menu.");
+    assert.deepEqual([h.ta.value, h.ctx.BTChat.state().msgs.length], ["q", 0]);
+    h.ctx.BTChat.sync();
+    assert.ok(line.textContent, "still none");
+    model = "qwen";
+    h.ctx.BTChat.sync();
+    assert.equal(line.textContent, "");
   }
 
   // Escape shuts one layer at a time: a dialog or a top bar menu over the chat leaves the chat open

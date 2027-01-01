@@ -489,7 +489,7 @@ const BTBuddy = typeof document === "undefined" ? null : (function () {
     }, { passive: true });
     log.addEventListener("scroll", scrolled, { passive: true });
     const seen = new ResizeObserver(() => { measure(); scrolled(); });
-    [root, box].forEach(b => seen.observe(b));
+    [root, box, log].forEach(b => seen.observe(b));       // the log: a line under the field lifts the box without a new size
     new ResizeObserver(() => { const z = root.currentCSSZoom || 1; size = [bub.offsetWidth * z, bub.offsetHeight * z]; if (here) talk(shake ? shake.y : 0); }).observe(bub);
     root.addEventListener("transitionend", e => { if (e.target === root) measure(); });
     const calm = () => wake(still() ? "hard" : "");

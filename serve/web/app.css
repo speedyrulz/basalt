@@ -946,6 +946,8 @@ a.tot { color: inherit; text-decoration: none; }
 #chat textarea { flex: 1; min-width: 0; resize: none; min-height: 40px; max-height: 160px; padding: 9px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; font: 400 14px/1.4 var(--font-sans); color: var(--fg); outline: none; }
 #chat textarea:focus { border-color: var(--accent-line); }
 #chat .cin .btn { flex: none; height: 40px; min-height: 40px; padding: 0 16px; border-radius: 8px; }   /* as tall as the one-line field */
+#chat .cno { flex: none; margin: -2px 16px 12px; font: 400 12.5px/1.4 var(--font-sans); color: var(--fg-2); }   /* why Send did nothing */
+#chat .cno:empty { display: none; }
 #chat .btn.q { border-color: var(--line); color: var(--fg-2); }
 
 /* ---------- the Bench panel (bench.js): the fixtures as rows over the dimmed page; the result swaps to the card above ---------- */
