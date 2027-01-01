@@ -169,4 +169,11 @@ for (const f of ["app.css", "rtl.css", "config.css"]) {
   assert.equal(bare, null, f);
 }
 
+// what a request open on a phone covers comes back for the lock screen, which shows the top bar above its panel
+{
+  const rules = web("app.css").match(/^.*\.mon-read\.open\).*\.top.*visibility: hidden.*$/gm);
+  assert.equal(rules.length, 1);
+  assert.match(rules[0], /body:not\(\.locked\):has\(/);
+}
+
 console.log("Web shell: passed");
