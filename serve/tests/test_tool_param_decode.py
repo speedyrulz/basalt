@@ -313,6 +313,17 @@ class RefParameters(unittest.TestCase):
             self.check(name, "7", 7)
             self.assertEqual(_tool_properties(REFS)[name], REFS["parameters"]["properties"][name])
 
+    def test_percent_encoded_refs(self):
+        # the cases of test_percent_encoded_refs in tests/program/grammar_schema_test.cpp
+        defs = {"List[Item]": {"type": "string"}, "a%20b": {"type": "integer"}, "a b": {"type": "string"},
+                "x/y": {"type": "string"}, "100%": {"type": "string"}, "\u00e9": {"type": "string"}}
+        for ref, want in (("List[Item]", "7"), ("List%5BItem%5d", "7"), ("a b", "7"), ("x~1y", "7"), ("x%7E1y", "7"),
+                          ("x%2Fy", "7"), ("100%", "7"), ("100%25", "7"), ("%C3%A9", "7"),
+                          ("a%20b", 7), ("a%20c", 7)):               # a name as written comes first; no such name
+            tool = {"name": "pin", "parameters": {"type": "object", "$defs": defs, "properties": {
+                "p": {"$ref": "#/$defs/" + ref}}}}
+            self.check("p", "7", want, tool)
+
     def test_choices_behind_a_union_ref_are_quoted(self):
         for name in ("choice_null", "choices", "enums", "consts"):
             self.check(name, '"1"', "1")

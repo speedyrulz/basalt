@@ -7,6 +7,7 @@ import math
 import re
 import uuid
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 
 
 # ------------------------------------------------------------------------------------------------ output parser
@@ -360,6 +361,16 @@ def _may_reopen(schema, value: str) -> bool:
             or _string_object_union(schema) and not _starts_json_object(value))
 
 
+def _ref_member(node: dict, token: str):
+    """The member of `node` that one reference token of a $ref names, None when there is none. A $ref is a URI fragment,
+    so a token that names no member as written is percent-decoded first, as the engine's grammar does."""
+    for name in (token, unquote(token)):
+        name = name.replace("~1", "/").replace("~0", "~")
+        if name in node:
+            return node[name]
+    return None
+
+
 def _deref(root: dict, schema):
     """Follows local $ref links ("#/a/b") to the schema they name; None if one does not resolve."""
     for _ in range(32):
@@ -371,7 +382,7 @@ def _deref(root: dict, schema):
         cur = root
         for part in ref[2:].split("/"):
             if isinstance(cur, dict):
-                cur = cur.get(part.replace("~1", "/").replace("~0", "~"))
+                cur = _ref_member(cur, part)
             elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
                 cur = cur[int(part)]
             else:
