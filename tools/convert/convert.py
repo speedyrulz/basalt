@@ -824,13 +824,15 @@ _PART_CUT: tuple[str, int, bool] | None = None      # --out, the largest part in
 
 def cut_into_parts() -> list[str]:
     """After a conversion: a pack over --max-part-gb is cut where it lies into NAME-01.basalt, NAME-02.basalt, ...
-    With --force it replaces the parts of an earlier conversion."""
-    if _PART_CUT is None or not Path(_PART_CUT[0]).is_file() or Path(_PART_CUT[0]).stat().st_size <= _PART_CUT[1]:
+    With --force the new pack, cut or whole, replaces the parts of an earlier conversion."""
+    if _PART_CUT is None or not Path(_PART_CUT[0]).is_file():
         return []
     import model_file as M
     try:
         if _PART_CUT[2]:
             M.remove_parts(_PART_CUT[0])
+        if Path(_PART_CUT[0]).stat().st_size <= _PART_CUT[1]:
+            return []
         files = M.split_in_place(_PART_CUT[0], _PART_CUT[1])
         M.ModelFile(files[0])
     except (ValueError, OSError) as e:

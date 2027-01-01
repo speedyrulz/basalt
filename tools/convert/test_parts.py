@@ -309,9 +309,9 @@ class Parts(unittest.TestCase):
             conversions.append(a)
             write_pack(out, self.secs)
 
-        def run(*extra):
+        def run(*extra, limit=LIMIT):
             argv = ["convert.py", "--splice", "x", "--mtp", "--checkpoint", "x", "--out", str(out), "--max-part-gb",
-                    str(LIMIT / 1e9), *extra]
+                    str(limit / 1e9), *extra]
             with mock.patch.object(sys, "argv", argv), mock.patch.object(convert, "splice_mtp", converted), \
                     mock.patch.object(M.ModelWriter, "section_limit", None), mock.patch.object(convert, "_PART_CUT", None):
                 convert.main()
@@ -324,6 +324,9 @@ class Parts(unittest.TestCase):
         files = run("--force")
         self.assertEqual(sorted(p.name for p in folder.iterdir()), ["T-01.basalt", "T-02.basalt", "T-27.basalt"])
         self.check_sections(files[0])
+        self.assertEqual(run("--force", limit=10**12), [])     # the new pack fits one file: the old parts go too
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["T-27.basalt", "T.basalt"])
+        self.check_sections(str(out))
         self.assertEqual(other.read_bytes(), self.one.read_bytes())
 
     def test_append_refuses_parts(self):
