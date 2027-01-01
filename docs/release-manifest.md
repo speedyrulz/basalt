@@ -21,7 +21,8 @@ against the manifest second, so a file that was swapped on the release page or i
 ```
 
 - `schema` is the version of this format; a reader refuses a number it does not know.
-- `version`, `tag` and `commit` name the release; `commit` is the commit the tag points to.
+- `version`, `tag` and `commit` name the release; `commit` is the commit the tag points to. A test build's tag has a suffix
+  (`v0.7.4-test1`), which `version` keeps (`0.7.4-test1`).
 - `min_driver` is the lowest NVIDIA driver release (the major number, as in 580.xx) the archives run on; it is the number in `data/min-driver.txt`.
 - `assets` has one entry per archive attached to the release, the manifest and signature excluded. `size` is in bytes. `cuda_version` is the CUDA toolkit that archive was built with, written by its build job from the build matrix.
 

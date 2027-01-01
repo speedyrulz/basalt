@@ -17,8 +17,7 @@ import re
 import sys
 from pathlib import Path
 
-TAG = re.compile(r"v(\d+\.\d+\.\d+)")
-ARCHIVE = re.compile(r"basalt-v\d+\.\d+\.\d+-(?P<platform>[a-z0-9-]+)\.(?:tar\.gz|zip)")
+TAG = re.compile(r"v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)")   # a test build has a suffix, as in package_release.py
 
 
 def sha256_of(path: Path) -> str:
@@ -32,15 +31,16 @@ def sha256_of(path: Path) -> str:
 def manifest(tag: str, commit: str, assets: Path, meta: Path, min_driver: int) -> dict:
     m = TAG.fullmatch(tag)
     if not m:
-        raise ValueError(f"tag {tag!r} is not v<major>.<minor>.<patch>")
+        raise ValueError(f"tag {tag!r} is not v<major>.<minor>.<patch> or v<major>.<minor>.<patch>-<suffix>")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError(f"commit {commit!r} is not a full SHA-1")
     files = sorted(p for p in assets.iterdir() if p.is_file())
     if not files:
         raise ValueError(f"{assets} holds no files")
+    archive = re.compile(rf"basalt-{re.escape(tag)}-(?P<platform>[a-z0-9-]+)\.(?:tar\.gz|zip)")
     out = []
     for p in files:
-        a = ARCHIVE.fullmatch(p.name)
+        a = archive.fullmatch(p.name)
         if not a:
             raise ValueError(f"{p.name} is not a release archive (basalt-<tag>-<platform>.tar.gz or .zip)")
         platform = a["platform"]
