@@ -61,6 +61,13 @@ void test_pattern_shorthand_classes() {
     auto grp = build(R"({"type":"string","pattern":"^(abc|\\d{2})$"})");
     CHECK(grp && ok(grp, "\"abc\"") && ok(grp, "\"42\"") && !ok(grp, "\"f\"") && !ok(grp, "\"4\""));
 
+    // an escaped '$' at the end is a literal, so the pattern has no end anchor and any string passes; after an escaped
+    // backslash it is the anchor
+    auto dollar = build(R"({"type":"string","pattern":"^[0-9]+\\$"})");
+    CHECK(dollar && ok(dollar, "\"12$\"") && ok(dollar, "\"12$ more\"") && !ok(dollar, "12$"));
+    auto backslash = build(R"({"type":"string","pattern":"^[0-9]+\\\\$"})");
+    CHECK(backslash && ok(backslash, "\"12\\\\\"") && !ok(backslash, "\"12\"") && !ok(backslash, "\"12$\""));
+
     // two whitespace-separated words
     auto two = build(R"({"type":"string","pattern":"^\\S+\\s+\\S+$"})");
     CHECK(two && ok(two, "\"hello world\"") && !ok(two, "\"prompt\"") && !ok(two, "\"two words extra\""));

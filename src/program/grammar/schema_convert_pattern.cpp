@@ -66,7 +66,9 @@ uint32_t pattern_cp(const std::string& s, size_t& i) {
 }  // namespace
 
 std::string SchemaConverter::Impl::pattern_to_rule(const std::string& pattern, const std::string& name) {
-    if (pattern.length() < 2 || pattern.front() != '^' || pattern.back() != '$') {
+    size_t escapes = 0;   // an odd run of backslashes before the last '$' makes it a literal
+    while (escapes + 1 < pattern.length() && pattern[pattern.length() - 2 - escapes] == '\\') ++escapes;
+    if (pattern.length() < 2 || pattern.front() != '^' || pattern.back() != '$' || escapes % 2 != 0) {
         throw unsupported_pattern("not anchored with '^' and '$'");
     }
     std::string sub_pattern = pattern.substr(1, pattern.length() - 2);
