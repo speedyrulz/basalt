@@ -195,6 +195,13 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
     vm.runInContext(`BTViews.console.start(); BTViews.console.state(${JSON.stringify(snapshot)});`, pageCtx);
     const pane = { req: "#p-req", stats: "#p-stats", slots: "#p-slots", hw: "#p-hw" }[tabName];
     if (pane) assert.ok(getEl(pane).innerHTML.length > 100, `${tabName}: the pane was not drawn`);
+    if (tabName === "hw") {
+      assert.match(getEl(pane).innerHTML, />8 <span class="u">of 16<\/span>/);
+      pageCtx.BTI18N = { ...ctx.BTI18N, t: (k, p) => k === "tabs.activeOf" ? `${p.active} de ${p.total}` : ctx.BTI18N.t(k, p) };
+      pageCtx.BTViews.console.state({ ...snapshot });
+      finishDraw();
+      assert.match(getEl(pane).innerHTML, />8 <span class="u">de 16<\/span>/, "in the page's language");
+    }
     if (tabName === "slots") {
       assert.doesNotMatch(getEl(pane).innerHTML, /class="reps"/);
       // The same offloaded share on two cards: a peer card's own experts, then, on independent replicas, a bus copy.

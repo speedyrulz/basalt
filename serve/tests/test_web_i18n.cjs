@@ -94,6 +94,9 @@ for (const f of ["index.html"]) {
 for (const key of referenced) {
   assert.ok(key in en.strings, `referenced key missing from en dictionary: ${key}`);
 }
+// And every key in the dictionary is written out somewhere, but bench.js's fixtures and states, which it builds.
+const written = fs.readdirSync(webDir).filter(f => /\.(js|html)$/.test(f) && !/^i18n-/.test(f)).map(f => fs.readFileSync(path.join(webDir, f), "utf8")).join("\n");
+assert.deepEqual(Object.keys(en.strings).filter(k => !written.includes(k) && !/^bench\.(pending|running|done|conv|struct|prose|prefill)$/.test(k)), []);
 
 // The loader builds BTI18N from the dictionary of the language in use, which is
 // written in while the page parses; it does not walk the page text.
@@ -405,6 +408,10 @@ for (const f of ["index.html"]) {
   assert.ok(!bar.innerHTML.includes(">Console<"), "the bar redrew on the language signal");
   assert.ok(bar.innerHTML.includes(`>${ctx.BTI18N.t("topbar.console")}<`) && bar.innerHTML.includes(`aria-label="${ctx.BTI18N.t("topbar.menu")}"`), bar.innerHTML);
   assert.notEqual(ctx.BTI18N.t("topbar.console"), "Console");
+  // a model of a parent is an adapter, in the page's words
+  ctx.BTBar.update({ live: { state: "idle", slots: {} }, engine: {}, models: [{ id: "a1", parent: "m", status: { value: "loaded" } }] });
+  bar.click({ target: { closest: () => ({ dataset: { dd: "model" }, getAttribute: () => null }) } });
+  assert.ok(bar.innerHTML.includes(">adaptador</span>") && bar.innerHTML.includes("a1 (adaptador)"), bar.innerHTML);
   // a pick in a menu shuts it and gives the focus back to the menu's button
   const press = dataset => { const el = { dataset, getAttribute: () => null }; bar.click({ target: { closest: () => el } }); };
   press({ dd: "more" });
