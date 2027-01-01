@@ -541,8 +541,10 @@ def body_reading(shared):
             buf = b""
             for piece in pieces():
                 buf += piece
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
+                if b"\n" not in piece:
+                    continue
+                *lines, buf = buf.split(b"\n")
+                for line in lines:
                     yield line[:-1] if line.endswith(b"\r") else line
             if buf:
                 yield buf
