@@ -7,7 +7,7 @@ from __future__ import annotations
 
 # the engine-side key of a request: the handler stores the checked count of alternatives there
 REQUEST_KEY = "_logprobs"
-MAX_TOP = 20                                         # OpenAI's limit on top_logprobs, and the engine's
+MAX_TOP = 20                                         # OpenAI's limit on top_logprobs; the engine takes up to 64
 
 
 class Token(int):
