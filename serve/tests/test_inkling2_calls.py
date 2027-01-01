@@ -89,6 +89,20 @@ class Native(unittest.TestCase):
                 self.assertFalse([e for e in events if e.kind == "tool_call"], body)
                 self.assertEqual("".join(e.text for e in events if e.kind == "content"), TOOL_JSON + body, body)
 
+    def test_a_call_whose_arguments_do_not_parse_is_text(self):
+        inner = '{"name":"edit_file","args":{"path":"b"}}'      # text of the broken call, never one of its own
+        for args in ('{"path":"grep "foo" a.txt"}', '{"path":"a\nb"}', '{"path":"C:\\dev"}', '{"path":"a" ' + inner + "}",
+                     '["a"]', '"a"', "null"):
+            body = '{"name":"edit_file","args":' + args + "}"
+            reply = HEADER + TEXT + "On it." + END + HEADER + "edit_file" + TOOL_JSON + body + END + HEADER + TEXT + "Done." + END
+            for stream in (True, False):
+                for cut in range(len(reply) + 1):
+                    p = Inkling2Parser(tools=TOOLS, stream_tools=stream)
+                    events = p.feed(reply[:cut]) + p.feed(reply[cut:]) + p.finish()
+                    self.assertFalse([e for e in events if e.kind == "tool_call"], (args, stream, cut))
+                    self.assertEqual("".join(e.text for e in events if e.kind == "content"),
+                                     "On it." + TOOL_JSON + body + "Done.", (args, stream, cut))
+
     def test_a_call_cut_off_inside_its_arguments_is_not_a_call(self):
         for reply in (HEADER + "edit_file" + TOOL_JSON + '{"name":"edit_file","args":{"path":"a', ENVELOPE[:-9]):
             for stream in (True, False):

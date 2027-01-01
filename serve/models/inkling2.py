@@ -203,11 +203,10 @@ class _Blocks:
             obj = None
         name = obj.get("name") if isinstance(obj, dict) and isinstance(obj.get("name"), str) else ""
         name = name or self.call.name
-        args = obj.get("args", {}) if isinstance(obj, dict) else {}
-        if not isinstance(args, dict):
-            args = {}
-        if not name or (not self.call.name and not isinstance(obj, dict)):
-            out.append(Event("content", TOOL_JSON + self.raw))      # a marker whose JSON names no function: text
+        args = obj.get("args", {}) if isinstance(obj, dict) else None if self.raw.strip() else {}
+        if not name or not isinstance(args, dict):
+            # no name, or arguments that cannot be read: text. What was streamed of the arguments stays open
+            out.append(Event("content", TOOL_JSON + self.raw))
             self.call = None
             return
         self.call.name = name
@@ -574,9 +573,9 @@ class Inkling2Parser(_Blocks):
             return events
         out: list[Event] = []
         for e in events:
-            if e.kind == "content":
+            if e.kind == "content" and not e.text.startswith(TOOL_JSON + "{"):
                 out += self.xml.push(e.text)
-            else:                       # another kind of event ends the text before it
+            else:                       # another kind of event, or a call passed on as text, ends the text before it
                 out += self.xml.push("", final=True)
                 out.append(e)
         if final:
