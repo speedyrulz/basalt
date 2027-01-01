@@ -269,6 +269,7 @@ window.BASALT_LOCALES.hu = {
   "chat.stopped": "Leállítva",
   "chat.cutLength": "Félbeszakadt: a válasz elérte a tokenkorlátot.",
   "chat.cutEnded": "A kapcsolat megszakadt, mielőtt a válasz elkészült.",
+  "chat.notKept": "Ez a csevegés túl hosszú ahhoz, hogy a böngésző megőrizze: újratöltéskor a legújabb üzenetek elvesznek.",
   "chat.failed": "A kérés sikertelen: {error}",
   "chat.tvConfig": "Módosítás javaslata",
   "chat.tpConfig": "Módosítás előkészítése",

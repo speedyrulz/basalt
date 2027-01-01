@@ -269,6 +269,7 @@ window.BASALT_LOCALES.en = {
   "chat.stopped": "Stopped",
   "chat.cutLength": "Cut off: the reply reached its token limit.",
   "chat.cutEnded": "The connection ended before the reply was complete.",
+  "chat.notKept": "This chat is too long for the browser to keep: a reload loses its newest messages.",
   "chat.failed": "Request failed: {error}",
   "chat.tvConfig": "Suggest a change",
   "chat.tpConfig": "Preparing a change",

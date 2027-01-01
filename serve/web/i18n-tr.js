@@ -269,6 +269,7 @@ window.BASALT_LOCALES.tr = {
   "chat.stopped": "Durduruldu",
   "chat.cutLength": "Yanıt kesildi: token sınırına ulaştı.",
   "chat.cutEnded": "Yanıt tamamlanmadan bağlantı sona erdi.",
+  "chat.notKept": "Bu sohbet tarayıcının saklayamayacağı kadar uzun: sayfa yenilenirse en yeni mesajlar kaybolur.",
   "chat.failed": "İstek başarısız: {error}",
   "chat.tvConfig": "Değişiklik öner",
   "chat.tpConfig": "Değişiklik hazırlanıyor",

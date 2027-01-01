@@ -269,6 +269,7 @@ window.BASALT_LOCALES.zh = {
   "chat.stopped": "已停止",
   "chat.cutLength": "回复被截断：已达到 token 上限。",
   "chat.cutEnded": "回复尚未完成，连接就已结束。",
+  "chat.notKept": "对话过长，浏览器无法保存：刷新后会丢失最新的消息。",
   "chat.failed": "请求失败：{error}",
   "chat.tvConfig": "建议更改",
   "chat.tpConfig": "正在准备更改",

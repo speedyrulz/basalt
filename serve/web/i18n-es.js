@@ -269,6 +269,7 @@ window.BASALT_LOCALES.es = {
   "chat.stopped": "Detenido",
   "chat.cutLength": "Respuesta cortada: alcanzó su límite de tokens.",
   "chat.cutEnded": "La conexión terminó antes de que la respuesta estuviera completa.",
+  "chat.notKept": "Este chat es demasiado largo para que el navegador lo conserve: al recargar se pierden los mensajes más recientes.",
   "chat.failed": "La petición falló: {error}",
   "chat.tvConfig": "Sugerir un cambio",
   "chat.tpConfig": "Preparando un cambio",

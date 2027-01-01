@@ -269,6 +269,7 @@ window.BASALT_LOCALES.ar = {
   "chat.stopped": "تم الإيقاف",
   "chat.cutLength": "انقطع الرد: بلغ الحد الأقصى من التوكنات.",
   "chat.cutEnded": "انتهى الاتصال قبل اكتمال الرد.",
+  "chat.notKept": "هذه المحادثة أطول من أن يحتفظ بها المتصفح: إعادة التحميل تُفقد أحدث الرسائل.",
   "chat.failed": "فشل الطلب: {error}",
   "chat.tvConfig": "اقتراح تغيير",
   "chat.tpConfig": "جارٍ تجهيز التغيير",

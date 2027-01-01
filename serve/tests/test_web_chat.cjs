@@ -387,7 +387,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
       addEventListener(type, fn) { if (type === "keydown") this.keydown = fn; },
       querySelector: () => null,
     };
-    const store = new Map([["basalt.chat", JSON.stringify({ msgs: initialMsgs, think: true, ctx: false, open: false, draft: "" })]]);
+    const store = new Map([["basalt.chat", JSON.stringify({ msgs: initialMsgs, think: true, ctx: false, open: false })]]);
     const rafs = [], timers = new Map(), clock = { now: 50 };
     let rafId = 0, parseCount = 0;
     const ctx = {
@@ -930,6 +930,32 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     model = "qwen";
     h.ctx.BTChat.sync();
     assert.equal(line.textContent, "");
+  }
+
+  // a key typed stores the draft alone, a message sent is stored before its reply is read, and a conversation over what the
+  // browser keeps says so until it fits again
+  {
+    const kept = new Map([["basalt.draft", "typed before"]]), written = [];
+    let full = false, reply;
+    const sessionStorage = { getItem: k => kept.get(k) ?? null, setItem(k, v) {
+      if (full && k === "basalt.chat" && v.includes("big")) throw Object.assign(new Error("full"), { name: "QuotaExceededError" });
+      written.push(k); kept.set(k, v);
+    } };
+    const h = bootChat({ sessionStorage, onFetch: (url, o) => o && o.method === "POST" ? new Promise(r => { reply = r; }) : Promise.resolve({ ok: true, status: 200, json: async () => ({ results: [] }) }) });
+    const line = h.aside.querySelector(".cno"), stored = () => JSON.parse(kept.get("basalt.chat")).msgs.map(m => m.content);
+    const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); };
+    assert.equal(h.ta.value, "typed before");
+    h.ctx.BTChat.toggle(); written.length = 0;
+    h.ta.value = "big one"; h.ta.dispatch("input");
+    assert.deepEqual([written, kept.get("basalt.draft")], [["basalt.draft"], "big one"]);
+    h.click(["data-send"]); await settle();
+    assert.deepEqual([stored(), kept.get("basalt.draft")], [["big one", ""], ""], "a reload under the reply keeps the question");
+    full = true;
+    reply({ ok: false, status: 500, json: async () => ({}) }); await settle();
+    assert.equal(line.textContent, "This chat is too long for the browser to keep: a reload loses its newest messages.");
+    h.click(["data-new"]);
+    assert.equal(line.textContent, "");
+    assert.deepEqual(stored(), []);
   }
 
   // Escape shuts one layer at a time: a dialog or a top bar menu over the chat leaves the chat open

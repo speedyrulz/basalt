@@ -269,6 +269,7 @@ window.BASALT_LOCALES.ko = {
   "chat.stopped": "중지됨",
   "chat.cutLength": "응답이 잘렸습니다: 토큰 한도에 도달했습니다.",
   "chat.cutEnded": "응답이 완료되기 전에 연결이 끊겼습니다.",
+  "chat.notKept": "대화가 너무 길어 브라우저에 보관할 수 없습니다. 새로 고치면 최근 메시지가 사라집니다.",
   "chat.failed": "요청 실패: {error}",
   "chat.tvConfig": "변경 제안",
   "chat.tpConfig": "변경 준비 중",

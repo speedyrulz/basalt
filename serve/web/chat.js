@@ -356,15 +356,17 @@ if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatS
 
 const BTChat = typeof document === "undefined" ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p);
-  const KEY = "basalt.chat";
+  const KEY = "basalt.chat", DRAFT = "basalt.draft";          // apart: a key typed writes the draft alone
   const get = k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } };
-  const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (_) { /* private mode */ } };
-  let S = { msgs: [], think: true, ctx: false, open: false, draft: "" };
+  // false when the value is over what the browser keeps; private mode keeps nothing and is no news
+  const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (e) { return e.name !== "QuotaExceededError"; } return true; };
+  let S = { msgs: [], think: true, ctx: false, open: false };
   try { Object.assign(S, JSON.parse(get(KEY) || "{}")); } catch (_) { /* a damaged copy starts fresh */ }
   if (!Array.isArray(S.msgs)) S.msgs = [];
   S.ctx = S.ctx === true;
   S.open = false;                                 // a load or refresh never opens the drawer
-  const save = () => put(KEY, JSON.stringify(S));
+  let kept = true;                                // the last save held the whole conversation
+  const save = () => { kept = put(KEY, JSON.stringify(S)); if (root) note(); };
   let root, log, ta, ctl = null, streaming = false, streamingSalty = false;
   let sending = "";       // the model a reply under way goes to: every round of it names this one, whatever loads meanwhile
   let picking = false;    // the header's model menu is open
@@ -689,7 +691,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   function usage() {
     const el = root && root.querySelector(".cu"); if (!el) return;
     const max = chatSnapshotInput(BTBar.snapshot(), null, "").ctx;
-    let used = S.msgs.reduce((a, m) => a + chatTokens(m.content) + (m.tool_calls || []).reduce((n, c) => n + chatTokens(c.function.arguments), 0), 0) + chatTokens(S.draft || "");
+    let used = S.msgs.reduce((a, m) => a + chatTokens(m.content) + (m.tool_calls || []).reduce((n, c) => n + chatTokens(c.function.arguments), 0), 0) + chatTokens(ta.value);
     if (on()) used += saltyTokens;
     el.textContent = max ? `~${kfmt(used)} / ${kfmt(max)}` : used ? `~${kfmt(used)}` : "";
   }
@@ -792,11 +794,11 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     return { finish, calls: chatCalls(acc) };
   }
 
-  // the line under the field: why a press on Send did nothing
+  // the line under the field: why a press on Send did nothing, else that a reload would not bring the conversation back
   let blocked = "";
   function note(key = blocked) {
     blocked = key;
-    const el = root.querySelector(".cno"), text = key && t(key);
+    const el = root.querySelector(".cno"), text = key ? t(key) : kept ? "" : t("chat.notKept");
     if (el.textContent !== text) el.textContent = text;
   }
   async function send() {
@@ -806,13 +808,13 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     if (!model) { note(BTBar.snapshot() ? "bench.noModel" : "ui.disconnectedRetrying"); return; }
     note(""); sending = model;
     S.msgs.push({ role: "user", content: text }); ended = false;
-    ta.value = ""; S.draft = ""; resize();
+    ta.value = ""; put(DRAFT, ""); resize();
     streaming = true; cost = 0; ctl = new AbortController();
     const signal = ctl.signal, salty = on();
     streamingSalty = salty;
     chrome(); draw();
     await chatRun({ msgs: S.msgs, on: salty, max: SALTY_MAX_ROUNDS,
-      stream: (m, messages, last) => { draw(); return streamOnce(m, messages, signal, last ? undefined : chatTools(salty)); },
+      stream: (m, messages, last) => { save(); draw(); return streamOnce(m, messages, signal, last ? undefined : chatTools(salty)); },
       exec: c => runTool(c, signal), change: () => draw(),
       capText: t("chat.toolsCap"), failText: e => t("chat.failed", { error: e.message }) });
     streaming = false; streamingSalty = false; ctl = null; ended = true;
@@ -826,7 +828,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     if (typeof BTBar !== "undefined") BTBar.refresh();
     if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); } else { buddy(); if (held) document.querySelector('#top [data-k="chat"]')?.focus(); }
   }
-  function newChat() { ctl?.abort(); ended = false; S.msgs = []; S.draft = ""; ta.value = ""; cost = 0; resize(); save(); chrome(); draw(); ta.focus(); }
+  function newChat() { ctl?.abort(); ended = false; S.msgs = []; put(DRAFT, ""); ta.value = ""; cost = 0; resize(); save(); chrome(); draw(); ta.focus(); }
 
   function build() {
     root = document.createElement("aside");
@@ -842,8 +844,8 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     log = root.querySelector(".clog"); ta = root.querySelector("textarea");
     BTBuddy.attach(root, { log, box: root.querySelector(".cbox"), send: root.querySelector("[data-send]"), bub: root.querySelector(".bub"), tip: nextTip, changed: buddy });
     log.addEventListener("scroll", scrolled, { passive: true });
-    ta.value = S.draft || "";
-    ta.addEventListener("input", () => { S.draft = ta.value; save(); resize(); usage(); BTBuddy.typed(ta); });
+    ta.value = get(DRAFT) || "";
+    ta.addEventListener("input", () => { put(DRAFT, ta.value); resize(); usage(); BTBuddy.typed(ta); });
     ta.addEventListener("keydown", e => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!streaming) send(); }
     });

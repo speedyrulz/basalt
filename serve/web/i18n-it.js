@@ -269,6 +269,7 @@ window.BASALT_LOCALES.it = {
   "chat.stopped": "Fermato",
   "chat.cutLength": "Risposta troncata: ha raggiunto il limite di token.",
   "chat.cutEnded": "La connessione è terminata prima che la risposta fosse completa.",
+  "chat.notKept": "Questa chat è troppo lunga perché il browser la conservi: ricaricando si perdono i messaggi più recenti.",
   "chat.failed": "Richiesta fallita: {error}",
   "chat.tvConfig": "Suggerisci una modifica",
   "chat.tpConfig": "Preparazione della modifica",
