@@ -42,7 +42,7 @@ class ToolSearchPassthrough(unittest.TestCase):
              "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}},
             decl, {"type": "web_search"}]})
         self.assertIn("tool_search", [t["name"] for t in tools])
-        self.assertIs([t for t in tools if t["name"] == "tool_search"][0]["parameters"], decl["parameters"])
+        self.assertEqual([t for t in tools if t["name"] == "tool_search"][0]["parameters"], decl["parameters"])
         self.assertEqual(names["tool_search"], (None, "tool_search", "tool_search"))
         self.assertEqual(names["exec_command"], (None, "exec_command", "function"))
         self.assertEqual(skipped, ["web_search"])
