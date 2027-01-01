@@ -9,9 +9,11 @@
 #include "basalt/platform/clock.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
+#include "basalt/platform/shared_memory.hpp"
 
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -22,6 +24,9 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -276,6 +281,119 @@ void ram_table_shared_owner_zombie(const TestFile& f) {
     std::filesystem::remove(sig_att, ec);
     std::filesystem::remove(result, ec);
 }
+
+// The region's socket name is public and has no permissions. Raw sockets stand in for a stranger's process here: one that
+// asks the owner for its memory, and one that took the name first and hands out memory of its own.
+namespace {
+constexpr uid_t kStranger = 65534;
+
+int region_socket(const std::string& key, bool serve) {
+    const int s = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path + 1, key.data(), key.size());
+    const socklen_t n = (socklen_t) (offsetof(sockaddr_un, sun_path) + 1 + key.size());
+    const bool ok = serve ? ::bind(s, reinterpret_cast<sockaddr*>(&addr), n) == 0 && ::listen(s, 4) == 0
+                          : ::connect(s, reinterpret_cast<sockaddr*>(&addr), n) == 0;
+    if (ok) return s;
+    ::close(s);
+    return -1;
+}
+// the descriptor the owner sends over `s`; -1 when it sends none
+int region_fd(int s) {
+    char tag = 0;
+    iovec iov{&tag, 1};
+    alignas(cmsghdr) char cbuf[CMSG_SPACE(sizeof(int))] = {};
+    msghdr msg{};
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cbuf;
+    msg.msg_controllen = sizeof cbuf;
+    if (::recvmsg(s, &msg, 0) != 1 || CMSG_FIRSTHDR(&msg) == nullptr) return -1;
+    int fd = -1;
+    std::memcpy(&fd, CMSG_DATA(CMSG_FIRSTHDR(&msg)), sizeof fd);
+    return fd;
+}
+void send_region_fd(int s, int fd) {
+    char tag = 'M';
+    iovec iov{&tag, 1};
+    alignas(cmsghdr) char cbuf[CMSG_SPACE(sizeof(int))] = {};
+    msghdr msg{};
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cbuf;
+    msg.msg_controllen = sizeof cbuf;
+    cmsghdr* c = CMSG_FIRSTHDR(&msg);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(int));
+    std::memcpy(CMSG_DATA(c), &fd, sizeof fd);
+    (void) ::sendmsg(s, &msg, MSG_NOSIGNAL);
+}
+// a child that takes the name, then sends `bytes` of its own memory to whoever connects
+pid_t squat(const std::string& key, uint64_t bytes, uid_t uid) {
+    const pid_t pid = ::fork();
+    if (pid != 0) return pid;
+    ::alarm(60);
+    if (uid != ::geteuid() && ::setresuid(uid, uid, uid) != 0) ::_exit(2);
+    const int s = region_socket(key, true), fd = ::memfd_create("squat", 0);
+    if (s < 0 || fd < 0 || ::ftruncate(fd, (off_t) bytes) != 0) ::_exit(3);
+    if (::fork() != 0) ::_exit(0);   // the name is taken; the child left behind serves it
+    ::alarm(60);
+    const int conn = ::accept(s, nullptr, nullptr);
+    if (conn >= 0) send_region_fd(conn, fd);
+    ::_exit(0);
+}
+}  // namespace
+
+void shared_region_strangers() {
+    using basalt::platform::SharedMemoryRegion;
+    const uint64_t bytes = 1ull << 20;
+    const std::string base = "loader-test-stranger-" + std::to_string((unsigned long long) ::getpid());
+    const bool root = ::geteuid() == 0;   // only root can run a process as another user
+    if (!root) std::printf("shared region: not root, the cases with another user are left out\n");
+    {
+        const std::string key = base + "-owner";
+        auto own = SharedMemoryRegion::open_or_attach(key, bytes);
+        check(own != nullptr && own->is_owner(), "shared region: the first process owns it");
+        if (own == nullptr) return;
+        std::memcpy(own->base(), "weights", 8);
+        const auto as_user = [&](uid_t uid) {   // 0: the child got the region's memory, 1: it got none
+            const pid_t pid = ::fork();
+            if (pid == 0) {
+                ::alarm(60);
+                if (uid != ::geteuid() && ::setresuid(uid, uid, uid) != 0) ::_exit(2);
+                const int s = region_socket(key, false);
+                ::_exit(s < 0 ? 3 : region_fd(s) >= 0 ? 0 : 1);
+            }
+            return proc_exit_code(pid);
+        };
+        check(as_user(::geteuid()) == 0, "shared region: a process of the same user gets the memory");
+        if (root) check(as_user(kStranger) == 1, "shared region: a process of another user gets none");
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+            auto att = SharedMemoryRegion::open_or_attach(key, bytes);
+            ::_exit(att != nullptr && !att->is_owner() && std::memcmp(att->base(), "weights", 8) == 0 ? 0 : 1);
+        }
+        check(proc_exit_code(pid) == 0, "shared region: a second process of the same user attaches");
+    }
+    const auto attach_to_squatter = [&](const char* name, uint64_t squat_bytes, uid_t uid) {
+        const std::string key = base + name;
+        check(proc_exit_code(squat(key, squat_bytes, uid)) == 0, "shared region: the name is taken");
+        const pid_t pid = ::fork();
+        if (pid == 0) {
+            ::alarm(60);
+            auto att = SharedMemoryRegion::open_or_attach(key, bytes);
+            if (att == nullptr) ::_exit(1);
+            static_cast<volatile char*>(att->base())[bytes - 1] = 1;   // fatal past the end of a shorter region
+            ::_exit(0);
+        }
+        return proc_exit_code(pid);
+    };
+    check(attach_to_squatter("-short", 0, ::geteuid()) == 1, "shared region: one shorter than asked for is refused");
+    check(attach_to_squatter("-whole", bytes, ::geteuid()) == 0, "shared region: one of the same user and size is taken");
+    if (root) check(attach_to_squatter("-other", bytes, kStranger) == 1, "shared region: one of another user is refused");
+}
 #endif  // !defined(_WIN32)
 
 }  // namespace loader_test
@@ -290,6 +408,7 @@ int main() {
     ram_table_shared_owner_death(f);
     ram_table_shared_survivor(f);
     ram_table_shared_owner_zombie(f);
+    shared_region_strangers();
 #endif
     std::printf("ram_table_shared_processes_test: %s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;

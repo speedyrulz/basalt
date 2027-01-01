@@ -17,7 +17,8 @@ public:
     SharedMemoryRegion& operator=(const SharedMemoryRegion&) = delete;
 
     /// Create (owner) or attach to the shared region identified by `key` with size `total_bytes`.
-    /// Returns nullptr if the platform does not support it or creation/attach fails.
+    /// Returns nullptr if the platform does not support it or creation/attach fails, which includes a region under that
+    /// key that another user made or that is smaller. Only processes of the same user can attach.
     static std::unique_ptr<SharedMemoryRegion> open_or_attach(const std::string& key, uint64_t total_bytes);
 
     void close();

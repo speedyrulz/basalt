@@ -18,6 +18,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -44,6 +45,25 @@ socklen_t make_abstract_addr(const std::string& key, sockaddr_un& addr) {
     addr.sun_path[0] = '\0';
     std::memcpy(addr.sun_path + 1, key.data(), n);
     return (socklen_t) (offsetof(sockaddr_un, sun_path) + 1 + n);
+}
+
+// Whether the process at the other end of `sock` runs as this user. An abstract socket has no permissions and its name is
+// public, so this is what keeps the region from other users.
+bool same_user(int sock) {
+#if defined(SO_PEERCRED)
+    ucred peer{};
+    socklen_t n = sizeof peer;
+    return getsockopt(sock, SOL_SOCKET, SO_PEERCRED, &peer, &n) == 0 && n == sizeof peer && peer.uid == geteuid();
+#else
+    (void) sock;
+    return false;
+#endif
+}
+
+// Whether `fd` holds at least `bytes`: a page mapped past its end is fatal to touch.
+bool holds(int fd, uint64_t bytes) {
+    struct stat st{};
+    return fstat(fd, &st) == 0 && st.st_size >= 0 && (uint64_t) st.st_size >= bytes;
 }
 
 bool send_fd(int sock, int fd) {
@@ -249,7 +269,7 @@ std::unique_ptr<SharedMemoryRegion> SharedMemoryRegion::open_or_attach(const std
                         if (pfds[0].revents & POLLIN) {
                             const int cfd = accept(lfd, nullptr, nullptr);
                             if (cfd >= 0) {
-                                (void) send_fd(cfd, sfd);
+                                if (same_user(cfd)) (void) send_fd(cfd, sfd);
                                 ::close(cfd);
                             }
                         }
@@ -273,10 +293,12 @@ std::unique_ptr<SharedMemoryRegion> SharedMemoryRegion::open_or_attach(const std
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
-        if (connected) {
+        if (connected && same_user(sock)) {
             int mfd = recv_fd(sock);
             if (mfd >= 0) {
-                void* base = mmap(nullptr, (size_t) total_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+                void* base = holds(mfd, total_bytes)
+                                 ? mmap(nullptr, (size_t) total_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0)
+                                 : MAP_FAILED;
                 if (base != MAP_FAILED) {
                     reg->impl_->memfd = mfd;
                     reg->base_ = base;
