@@ -686,6 +686,43 @@ static void test_prefix_items_then_items() {
     CHECK(ref && ok(ref, R"(["a",["b"],["c",["d"]]])") && !pre(ref, R"(["a","b)"));
 }
 
+// An anyOf/oneOf of nothing but required lists completes the object beside it ("at least one of a and b").
+static void test_required_choices() {
+    for (const char* key : {"anyOf", "oneOf"}) {
+        for (const char* type : {R"("type":"object",)", "", R"("type":["object","null"],)"}) {
+            auto g = build("{" + std::string(type) + R"("properties":{"c":{"type":"boolean"},"a":{"type":"integer"},"b":{"type":"array","items":{"type":"string"}}},"required":["c"],")" +
+                           key + R"(":[{"required":["a"]},{"required":["b"],"title":"B"}]})");
+            CHECK(g && ok(g, R"({"c":true,"a":1})") && ok(g, R"({"c":true,"b":["x"]})") && ok(g, R"({"c":true,"a":1,"b":[]})"));
+            CHECK(g && !ok(g, R"({"c":true})") && !pre(g, R"({"c":true,"a":"no)") && !pre(g, R"({"c":1)") && !pre(g, "5") && !pre(g, "\"x") && !pre(g, "{}"));
+            CHECK(g && ok(g, "null") == (std::string(type).find("null") != std::string::npos));
+        }
+    }
+    auto additional = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"additionalProperties":{"type":"boolean"},
+        "anyOf":[{"required":["a"]},{"required":["b"]},{"required":["a","b"]}]})");
+    CHECK(additional && ok(additional, R"({"a":1,"z":true})") && ok(additional, R"({"b":2})") && ok(additional, R"({"a":1,"b":2,"z":false})"));
+    CHECK(additional && !pre(additional, R"({"z")") && !pre(additional, R"({"a":1,"z":1)"));
+    // an alternative that asks for nothing more leaves the object as it is
+    auto same = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a"],"anyOf":[{"required":["a"]},{"required":["b"]}]})");
+    CHECK(same && ok(same, R"({"a":1})") && ok(same, R"({"a":1,"b":2})") && !pre(same, "5") && !pre(same, R"({"b")"));
+    // nested choices share their schemas: two at each of 40 levels stay small
+    std::string deep = R"({"type":"integer"})";
+    for (int i = 0; i < 40; ++i) deep = R"({"type":"object","properties":{"a":)" + deep + R"(,"b":{"type":"integer"}},"anyOf":[{"required":["a"]},{"required":["b"]}]})";
+    std::string err;
+    const std::string gbnf = json_schema_to_gbnf(deep, err);
+    CHECK(!gbnf.empty() && gbnf.size() < 1000000);
+    // many more than can be written out: the properties still hold
+    std::string props, alts;
+    for (int i = 0; i < 200; ++i) {
+        props += (i ? ",\"p" : "\"p") + std::to_string(i) + R"(":{"type":"integer"})";
+        alts += (i ? R"(,{"required":["p)" : R"({"required":["p)") + std::to_string(i) + "\"]}";
+    }
+    auto many = build(R"({"type":"object","properties":{)" + props + R"(},"anyOf":[)" + alts + "]}");
+    CHECK(many && ok(many, R"({"p7":1,"p150":2})") && !pre(many, "5") && !pre(many, R"({"p7":"x)"));
+    // alternatives that say more are still the whole schema
+    auto whole = build(R"({"type":"object","anyOf":[{"properties":{"a":{"type":"integer"}},"required":["a"]},{"type":"null"}]})");
+    CHECK(whole && ok(whole, R"({"a":1})") && ok(whole, "null"));
+}
+
 }  // namespace grammar_schema_test
 
 using namespace grammar_schema_test;
@@ -725,6 +762,7 @@ int run_grammar_schema_test() {
     test_many_optional_properties();
     test_percent_encoded_refs();
     test_prefix_items_then_items();
+    test_required_choices();
     if (g_fail) { std::printf("grammar_schema_test: %d failures\n", g_fail); return 1; }
     std::printf("grammar_schema_test: ok\n");
     return 0;

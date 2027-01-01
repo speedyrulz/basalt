@@ -147,8 +147,11 @@ class Builder {
             queue_.emplace_back(ref, &resolve_ref(ref, path));
             refs_[ref] = nullptr;
         }
-        auto node = std::make_unique<SchemaNode>();
-        node->kind = SchemaNode::Ref;
+        return ref_node(ref);
+    }
+
+    SchemaPtr ref_node(const std::string& ref) {
+        auto node = simple(SchemaNode::Ref);
         node->ref = ref;
         pending_.push_back(node.get());
         return node;
@@ -216,6 +219,73 @@ class Builder {
             // "properties": {} on a value is how generators write "any object" (#3492); only a tool's own parameter
             // list keeps it closed ("a tool that takes no parameter")
             node->additional_properties = std::make_unique<SchemaNode>();
+        }
+        return node;
+    }
+
+    // The oneOf/anyOf of a schema that says what the value is beside it, when every alternative is only a list of required
+    // properties ("at least one of a and b"); null for any other.
+    static const JsonValue* required_choices(const JsonValue& schema) {
+        const JsonValue* alts = schema.contains("oneOf") ? schema.get("oneOf") : schema.get("anyOf");
+        if (!schema.contains("type") && !schema.contains("properties")) return nullptr;
+        if (!alts || alts->type != Type::Array || alts->items.empty()) return nullptr;
+        for (const auto& alt : alts->items) {
+            if (alt.type != Type::Object) return nullptr;
+            for (const auto& m : alt.members) {
+                const bool list = m.first == "required" && m.second.type == Type::Array;
+                if (!list && m.first != "title" && m.first != "description") return nullptr;
+            }
+        }
+        return alts;
+    }
+
+    // Moves `schema` out of the tree; the name that ref_node() refers to it by, which no $ref can spell.
+    std::string share(SchemaPtr schema, const std::string& path) {
+        const std::string key = std::to_string(refs_.size()) + path;
+        refs_[key] = std::move(schema);
+        return key;
+    }
+
+    // The object, once for every list of required properties it may be completed with.
+    SchemaPtr build_object_choices(const JsonValue& schema, const std::string& path) {
+        SchemaPtr object = build_object(schema, path);
+        const JsonValue* alts = required_choices(schema);
+        // past this many rules the alternatives are left to the client, the properties still hold
+        if (!alts || alts->items.size() * object->properties.size() > 10000) return object;
+        std::vector<std::vector<bool>> choices;
+        for (const auto& alt : alts->items) {
+            std::unordered_set<std::string> names;
+            if (const JsonValue* list = alt.get("required")) {
+                for (const auto& name : list->items) {
+                    if (name.type == Type::String) names.insert(name.s);
+                }
+            }
+            std::vector<bool> required;
+            bool more = false;
+            for (const auto& prop : object->properties) {
+                required.push_back(prop.required || names.count(prop.name) > 0);
+                more = more || (!prop.required && required.back());
+            }
+            if (!more) return object;   // this alternative is the object as it is, and holds every other one
+            choices.push_back(std::move(required));
+        }
+        // the choices differ only in what they require: the schemas are built once and shared
+        std::vector<std::string> shared;
+        for (auto& prop : object->properties) shared.push_back(share(std::move(prop.schema), path + "/properties/" + prop.name));
+        const bool any_additional = object->additional_properties && object->additional_properties->kind == SchemaNode::Any;
+        std::string additional;
+        if (object->additional_properties && !any_additional) {
+            additional = share(std::move(object->additional_properties), path + "/additionalProperties");
+        }
+        auto node = simple(SchemaNode::AnyOf);
+        for (const auto& required : choices) {
+            auto choice = simple(SchemaNode::Object);
+            for (size_t i = 0; i < shared.size(); ++i) {
+                choice->properties.push_back({object->properties[i].name, ref_node(shared[i]), required[i]});
+            }
+            if (any_additional) choice->additional_properties = simple(SchemaNode::Any);
+            else if (!additional.empty()) choice->additional_properties = ref_node(additional);
+            node->children.push_back(std::move(choice));
         }
         return node;
     }
@@ -328,7 +398,7 @@ class Builder {
         if (const JsonValue* ref = schema.get("$ref")) return build_ref(*ref, path);
         if (schema.contains("oneOf") || schema.contains("anyOf")) {
             const std::string key = schema.contains("oneOf") ? "oneOf" : "anyOf";
-            return build_alternatives(SchemaNode::AnyOf, *schema.get(key), path + "/" + key);
+            if (!required_choices(schema)) return build_alternatives(SchemaNode::AnyOf, *schema.get(key), path + "/" + key);
         }
 
         const JsonValue* type = schema.get("type");
@@ -366,7 +436,7 @@ class Builder {
 
         if (!type) {
             // without a type the structural keywords decide, in the same order as the converter
-            if (has_properties) return build_object(schema, path);
+            if (has_properties) return build_object_choices(schema, path);
             if (schema.contains("allOf")) return build_alternatives(SchemaNode::AllOf, *schema.get("allOf"), path + "/allOf");
             if (schema.contains("items") || schema.contains("prefixItems")) return build_array(schema, path);
             if (schema.contains("pattern") || schema.contains("minLength") || schema.contains("maxLength") ||
@@ -380,7 +450,7 @@ class Builder {
             if (!has_properties && schema.contains("allOf")) {
                 return build_alternatives(SchemaNode::AllOf, *schema.get("allOf"), path + "/allOf");
             }
-            return build_object(schema, path);
+            return build_object_choices(schema, path);
         }
         if (type_name == "string") {
             if (schema.contains("allOf")) return build_alternatives(SchemaNode::AllOf, *schema.get("allOf"), path + "/allOf");
