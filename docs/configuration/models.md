@@ -58,20 +58,26 @@ file name, even if that entry is still starting or failed its checks. If the nam
 give that pack its own alias. A pack's own name takes precedence over other file names once its checks finish; use explicit
 aliases for stable routing during startup. With several names, chat requests must name a model. With one name, a chat request
 may leave `model` out, send it as null or use a different nonblank name.
-`/v1/models` shows `starting`, `loaded`, `loading`, `unloaded` or `failed`. A checked model's row also names its context as `context_length`
-(beside `meta.n_ctx`) and the reasoning effort tiers its template takes as `reasoning.supported_efforts`, the two fields following
-OpenRouter's /models shape: the tiers run highest first and `none` (thinking off) last, so a client already parsing OpenRouter's
-listing reads the row as is. The tiers are read from the model's own template: client tiers it renders the same are one level,
-named by the dialect's own tier name where it is a client tier (a Qwen4 row lists `xhigh`, `high`, `low`, `none`, a Muse
-Glimmer 1.5 row lists `xhigh`, `high`, `medium`, `low`, `none`, and an ERNIE 5.5 row lists `high`, `medium`, `low`,
-`none`; aliased tiers like `max` or Qwen4's `medium` are still accepted on requests), and `minimal` is listed only
-where the template has that level. `reasoning.default_effort` is the level a request naming no effort gets, one of the listed tiers
-(`--reasoning-effort` when set, else the template's own default), `none` when thinking is off by default and `null` for a model with
-no effort levels, whose only tier is `none`. The KV cache formats the model takes for `kv` are the row's `kv` object: `supported` lists them
-with the default first, `default` names the default and `experimental` lists the supported ones that are experimental (empty for none), as in
-`"kv": {"supported": ["fp16", "int8", "k8v5"], "default": "fp16", "experimental": ["k8v5"]}`. A model that takes no `kv` has no such
-field. Each model declares its list once in the engine, and the `kv` row of [the settings table](index.md#context-and-kv-cache) matches
-it. A row of a model not checked yet carries the config's context alone.
+`/v1/models` lists every model with these fields:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `status.value` | string | `starting`, `loaded`, `loading`, `unloaded` or `failed` |
+| `context_length`, `meta.n_ctx` | integer | the model's context; a row not checked yet carries the config's |
+| `reasoning.supported_efforts` | list | the effort tiers the template takes, highest first, `none` (thinking off) last |
+| `reasoning.default_effort` | string or null | the level of a request that names no effort |
+| `kv.supported`, `kv.default`, `kv.experimental` | list, string, list | the KV cache formats for `kv`, the default first |
+
+<details><summary>How the fields are filled</summary>
+
+- **State:** `/v1/models` shows `starting`, `loaded`, `loading`, `unloaded` or `failed`.
+- **Shape:** A checked model's row also names its context as `context_length` (beside `meta.n_ctx`) and the reasoning effort tiers its template takes as `reasoning.supported_efforts`, the two fields following OpenRouter's /models shape: the tiers run highest first and `none` (thinking off) last, so a client already parsing OpenRouter's listing reads the row as is.
+- **Effort tiers:** The tiers are read from the model's own template: client tiers it renders the same are one level, named by the dialect's own tier name where it is a client tier (a Qwen4 row lists `xhigh`, `high`, `low`, `none`, a Muse Glimmer 1.5 row lists `xhigh`, `high`, `medium`, `low`, `none`, and an ERNIE 5.5 row lists `high`, `medium`, `low`, `none`; aliased tiers like `max` or Qwen4's `medium` are still accepted on requests), and `minimal` is listed only where the template has that level.
+- **Default effort:** `reasoning.default_effort` is the level a request naming no effort gets, one of the listed tiers (`--reasoning-effort` when set, else the template's own default), `none` when thinking is off by default and `null` for a model with no effort levels, whose only tier is `none`.
+- **KV formats:** The KV cache formats the model takes for `kv` are the row's `kv` object: `supported` lists them with the default first, `default` names the default and `experimental` lists the supported ones that are experimental (empty for none), as in `"kv": {"supported": ["fp16", "int8", "k8v5"], "default": "fp16", "experimental": ["k8v5"]}`. A model that takes no `kv` has no such field. Each model declares its list once in the engine, and the `kv` row of [the settings table](index.md#context-and-kv-cache) matches it.
+- **Before the check:** A row of a model not checked yet carries the config's context alone.
+
+</details>
 
 Clients wait through a swap; they do not get a 503 for it. A streamed response sends keep-alive comments every 10 s while it waits.
 

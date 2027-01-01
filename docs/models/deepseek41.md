@@ -86,19 +86,18 @@ slots beside them adapt. The engine logs which at the start; no flag.
   rest are read from the pack by the CPU. When RAM takes them all, the main card's slots copy the RAM tier's head instead. Either way
   the main card fills the rest of its memory with copies, down to what a short prompt needs. The start line
   `expert homes of 384 per layer: ...` gives the split.
-- **RAM:** the checkpoint blocks (`--prompt-cache` + 1 per slot, about 3 MB each) are allocated page-locked at start, with a
-  spare VRAM buffer of the same size, before the RAM tier is sized. The prompt path's host buffers are allocated at
-  start, before the RAM tier: the pinned ring of file
-  reads (only when experts may stay in the file, at most 240 experts), the staging of a short read, a peer card's prompt
-  rows, and a chunk's Engram reads. A picture's decoded pixels and patch rows are ordinary memory that grows while a request's pictures are read and
-  is freed after them (the largest picture takes a few hundred MiB); with `--vision dynamic` nothing is held for pictures at rest — the
-  plan still charges the vision room, because a request's pictures can open the encoder, while `--vision off` takes it back (see
-  **VRAM** below). The tier then leaves `--ram-reserve-mib` free beside the driver's tracking of its
-  pinned pages (`RAM floor X GiB of N GiB free`). The tier reserves the VRAM mapping of its pinned pages on every card
-  before it places its slots. In a split each card's tier reads the free RAM less what the tiers
-  before it planned, so the two share one machine's RAM: the second sizes itself against what is left, and what still
-  falls short goes to the file. N places short puts N experts of every layer in the file, with a warning naming
-  the RAM to free.
+- **RAM:** the checkpoint blocks and the prompt's host buffers are set aside first, and the expert tier takes the rest down to `--ram-reserve-mib`. A tier N places short puts N experts of every layer in the file, with a warning naming the RAM to free.
+
+  <details><summary>What is allocated, and in what order</summary>
+
+  - **Checkpoints:** The checkpoint blocks (`--prompt-cache` + 1 per slot, about 3 MB each) are allocated page-locked at start, with a spare VRAM buffer of the same size, before the RAM tier is sized.
+  - **Prompt buffers:** The prompt path's host buffers are allocated at start, before the RAM tier: the pinned ring of file reads (only when experts may stay in the file, at most 240 experts), the staging of a short read, a peer card's prompt rows, and a chunk's Engram reads.
+  - **Pictures:** A picture's decoded pixels and patch rows are ordinary memory that grows while a request's pictures are read and is freed after them (the largest picture takes a few hundred MiB); with `--vision dynamic` nothing is held for pictures at rest — the plan still charges the vision room, because a request's pictures can open the encoder, while `--vision off` takes it back (see **VRAM** below).
+  - **Expert tier:** The tier then leaves `--ram-reserve-mib` free beside the driver's tracking of its pinned pages (`RAM floor X GiB of N GiB free`). The tier reserves the VRAM mapping of its pinned pages on every card before it places its slots.
+  - **Split:** In a split each card's tier reads the free RAM less what the tiers before it planned, so the two share one machine's RAM: the second sizes itself against what is left, and what still falls short goes to the file.
+
+  </details>
+
 - **Engram table:** read by row from the pack by default (`--ple-io direct`), so it takes no RAM of its own; `--ple-io ram`
   reserves its RAM before the expert tier is sized, then stages the table sequentially into 2 MiB-aligned anonymous memory
   (hugetlb / transparent huge pages via `MADV_HUGEPAGE`, reading unbuffered where supported) and locks it in RAM once the
@@ -112,17 +111,16 @@ slots beside them adapt. The engine logs which at the start; no flag.
 - **Context:** `--max-context` from 1,024 up to the pack's 1,048,576, default 8,192. Caches grow with position (a short chat maps
   a few MiB, a 1M context about 0.97 GiB) into the memory the tier leaves free. A value past the maximum, or whose caches need more
   than half the free memory, is refused; a quarter or more gives a warning.
-- **VRAM:** the tier is sized once, at the start, and its size does not change while serving: a prompt borrows slots inside that
-  total and gives the same number back. `--expert-cache` is a count per all layers (divided by the layer count): honoured exactly,
-  or the start is refused with one line (what fits, the free VRAM, the reserve); `auto` takes what fits. `--vram-reserve-mib` or
-  `POST /v1/vram` sets what stays free and plans the size again once, from the free memory then. The caches, prompts and images
-  take the tier's copies first (homes stay) and halve their chunks to fit above the reserve.
-  `--vision dynamic` has no card memory at rest: a request's pictures borrow the encoder's weights and work buffers from the tier's copies
-  beside the homes (all the copies when those do not hold them), and the tier takes them back and refills them when the pictures are read.
-  The homes keep 1.5 GiB free beside them when the pack carries a projector and vision is on — `dynamic` counts as on, since a
-  request's pictures can open the encoder at any time. `--vision off` reclaims that room: the homes keep shrinks by it, so where
-  homes are live an off start plans more homes per layer than a dynamic one, and in copies-only regimes both flags plan alike.
-  Packs with a `Q6_K` output head allocate an optional 2-bit verify-head proxy (`q6k_vhead`, about 197 MiB at `5120 x 129280`) only **after** the expert tier attaches and only on a card where every layer's experts are already GPU-resident with spare headroom above the reserve floor, remaining KV growth reserve, and kernel-module reserve (shared in place by DSpark on the head card, or packed on card 0 in `split` mode when card 0 also meets the headroom gate). Tight or partially GPU-resident cards pay 0 bytes and lose 0 expert slots, staying on full exact `native_mmvq`.
+- **VRAM:** the tier is sized once, at the start, and its size does not change while serving: a prompt borrows slots inside that total and gives the same number back. `--expert-cache` is a count per all layers (divided by the layer count): honoured exactly, or the start is refused with one line (what fits, the free VRAM, the reserve); `auto` takes what fits. `--vram-reserve-mib` or `POST /v1/vram` sets what stays free and plans the size again once, from the free memory then.
+
+  <details><summary>What borrows the slots: caches, pictures and the verify head</summary>
+
+  - **Order:** The caches, prompts and images take the tier's copies first (homes stay) and halve their chunks to fit above the reserve.
+  - **Pictures:** `--vision dynamic` has no card memory at rest: a request's pictures borrow the encoder's weights and work buffers from the tier's copies beside the homes (all the copies when those do not hold them), and the tier takes them back and refills them when the pictures are read. The homes keep 1.5 GiB free beside them when the pack carries a projector and vision is on — `dynamic` counts as on, since a request's pictures can open the encoder at any time. `--vision off` reclaims that room: the homes keep shrinks by it, so where homes are live an off start plans more homes per layer than a dynamic one, and in copies-only regimes both flags plan alike.
+  - **Verify head:** Packs with a `Q6_K` output head allocate an optional 2-bit verify-head proxy (`q6k_vhead`, about 197 MiB at `5120 x 129280`) only **after** the expert tier attaches and only on a card where every layer's experts are already GPU-resident with spare headroom above the reserve floor, remaining KV growth reserve, and kernel-module reserve (shared in place by DSpark on the head card, or packed on card 0 in `split` mode when card 0 also meets the headroom gate). Tight or partially GPU-resident cards pay 0 bytes and lose 0 expert slots, staying on full exact `native_mmvq`.
+
+  </details>
+
 - **Cache precision:** `--kv fp8` (default) stores the caches as the model's reference rounds them, 920 bytes per position;
   `--kv fp16` keeps the unrounded values, 3,200 bytes per position (a 1M context about 3.2 GiB). [precision](../precision/deepseek41.md#where-each-stage-rounds)
 - **Refused flags:** `--rope-*`, `--yarn-*` (YaRN is part of the model).
