@@ -473,12 +473,19 @@ _LOOK_AHEAD = (("{%- if ns_tool_scan.stopped -%}", "{%- if ns_tool_scan.stopped 
                ("{%- if not next_nt.found -%}", "{%- if next_nt.found -%}{%- break -%}{%- else -%}"))
 
 
-def _listed_required(schema: dict, names: bool = False) -> dict:
-    """The schema without a `required` that is no list: it names no parameter, and the template goes through its items.
-    `names`: the keys of `schema` are parameters' names. Values the schema only quotes are left alone."""
-    return {k: _listed_required(v, k == "properties" and not names)
-            if isinstance(v, dict) and (names or k not in ("default", "const", "example")) else v
-            for k, v in schema.items() if names or k != "required" or isinstance(v, list)}
+def _listed_required(schema: dict, parameter: bool = False) -> dict:
+    """The schema without a `required` that is no list where the template goes through its items: in the tool's parameters, in each
+    parameter (`parameter`) and in an array's `items`. Every other key's value goes into the prompt as it is."""
+    out = {k: v for k, v in schema.items() if k != "required" or isinstance(v, list)}
+    kind = str(out.get("type")).upper()
+    if isinstance(out.get("properties"), dict):
+        out["properties"] = {k: _listed_required(v, True) if isinstance(v, dict) else v for k, v in out["properties"].items()}
+    elif parameter and kind == "OBJECT":                # the template reads its other keys as its parameters
+        out = {k: _listed_required(v, True) if isinstance(v, dict) and str(v.get("type")).upper() in ("OBJECT", "ARRAY") else v
+               for k, v in out.items()}
+    if parameter and kind == "ARRAY" and isinstance(out.get("items"), dict):
+        out["items"] = _listed_required(out["items"])
+    return out
 
 
 class _Renderer:

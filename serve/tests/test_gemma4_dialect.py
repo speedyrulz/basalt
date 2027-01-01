@@ -97,6 +97,18 @@ class Reference(unittest.TestCase):
             self.assertEqual(render([USER], tools({"required": bad})), want, bad)
             self.assertEqual(render([USER], tools({}, required=bad)), want, bad)
         self.assertEqual(render([USER], tools({"required": ["required"]})).count('required:[<|"|>required<|"|>]'), 3)
+        # a name of that spelling in any other map stays, and so does a value the schema only quotes
+        for key, held in (("$defs", {"required": {"type": "boolean"}}), ("patternProperties", {"required": {"type": "integer"}}),
+                          ("dependentSchemas", {"required": {"minProperties": 2}}), ("x-note", {"required": True})):
+            text = render([USER], tools({key: held, "required": True}))
+            self.assertIn(f'{key}:{{<|"|>required<|"|>:', text, key)
+            self.assertEqual(text, render([USER], tools({key: held})), key)
+        # an object with no properties: the template reads its other keys as its parameters
+        for bad in (True, 1, "required"):
+            bare = {"type": "object", "additionalProperties": {"type": "object", "required": bad, "properties": {}}}
+            want = render([USER], [{"name": "f", "parameters": {"type": "object", "properties": {"o": {
+                **bare, "additionalProperties": {"type": "object", "properties": {}}}}}}])
+            self.assertEqual(render([USER], [{"name": "f", "parameters": {"type": "object", "properties": {"o": bare}}}]), want)
         for kind, tool in (("chat/completions", {"type": "function", "function": tools({"required": True})[0]}),
                            ("messages", {"name": "f", "input_schema": tools({"required": True})[0]["parameters"]}),
                            ("responses", {"type": "function", **tools({"required": True})[0]})):
