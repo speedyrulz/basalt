@@ -46,11 +46,11 @@ the text model.
 
 ## Memory
 
-All experts spilled from the main card need page-locked physical RAM at load.
+All experts spilled from the main card need physical RAM at load.
 There is no file-backed fallback for that allocation. The GPU plan checks the
-spill against available RAM when known. CUDA may still refuse a smaller allocation
-because the driver limits pinned pages. Increasing a page file adds commit capacity
-but does not increase physical RAM. Freeing VRAM can reduce the spill.
+spill against available RAM when known. Basalt tries page-locked RAM first and
+falls back to 4 KiB-aligned pageable RAM if CUDA refuses pinning. Increasing a
+page file adds commit capacity, not physical RAM; freeing VRAM reduces the spill.
 
 - **One card.** The main card holds the weights: 1.10 GiB dense, 14.71 GiB experts, the drafter 0.48 GiB. The token
   embedding (0.86 GiB) stays in page-locked RAM and the card gathers its rows. Two cards: [peer or split](#two-cards).
@@ -72,7 +72,7 @@ but does not increase physical RAM. Freeing VRAM can reduce the spill.
 
 ### Experts in RAM
 
-When the context needs the room, the least used experts move to page-locked RAM and the CPU computes them. A shipped profile picks them and the card takes them back while its caches leave room: a short chat at `--max-context 1048576 --kv fp8` keeps every expert on the card.
+When the context needs the room, the least used experts move to RAM and the CPU computes them. A shipped profile picks them and the card takes them back while its caches leave room: a short chat at `--max-context 1048576 --kv fp8` keeps every expert on the card.
 
 | Setting | What it does | When to use it |
 | --- | --- | --- |
@@ -88,7 +88,7 @@ When the context needs the room, the least used experts move to page-locked RAM 
 
 <details><summary>How experts are placed</summary>
 
-- **At the start:** When the asked context does not fit beside every expert, the least routed experts (by the shipped profile `data/profiles/inkling2-24x128.prof`) are planned into page-locked RAM, just enough, and decode computes them on the CPU.
+- **At the start:** When the asked context does not fit beside every expert, the least routed experts (by the shipped profile `data/profiles/inkling2-24x128.prof`) are planned into RAM (page-locked, or pageable if pinning fails), just enough, and decode computes them on the CPU.
 - **In a window:** After routing, a visit with RAM experts publishes its choices and the input rows those experts need to mapped memory, then rings the CPU coordinator. The CPU pool (`--pool-workers`) runs those pairs while the card runs the rest. The card takes the CPU's rows only when the completion ticket matches the visit. Visits with no RAM pairs skip the hand-off, and the watchdog can release a stalled wait.
 - **As the caches grow:** The full visits' caches and the drafter's full layer back their positions from the card's KV pool as prompts need them, and the experts planned into RAM are copied back to the card while the caches leave room. A conversation that starts over, or resumes needing at most half the positions the caches back (a compacted one, or another on a shared prefix), trims them to what its prompt needs and copies experts back into the memory freed; a conversation's own turns never trim.
 - **What stays free:** The copies leave the card's spare free: 1 GiB at the start, and after a cache grow a counted headroom for what loads later that placement does not count. That headroom is a target built from estimates, not a bound: one slot's 16 window graphs at an estimated 10 MiB each, a batch's graphs at an estimated 3 MiB each (16 a slot up to 128, with two slots or more), and 32 MiB for kernels at their first launch, over the free VRAM below which the driver pages GPU memory (128 MiB on native Linux, 256 MiB on Windows and WSL2): 320 MiB on native Linux and 448 MiB on Windows and WSL2 with one slot; with two or more, 48 MiB more for each slot, 704 and 832 MiB from 8 slots. Each slot that takes a conversation beside another one counts its own window graphs (160 MiB) while it holds it, and drops them when its conversation leaves the card, so the start's placement does not depend on how many slots it made. `--vram-reserve-mib N` sets both (a smaller value is raised to that floor); with the flag they also leave 256 MiB for what loads after them (kernels at their first launch, the windows' graphs), a promotion policy of the flag alone. The spare is where the copies stop, not a floor: a cache grow with no copy left to send back, or another program, can take it.
@@ -174,6 +174,8 @@ small or held back (a desktop, another process).
   - **Exact:** the crossings change no bit: the same tokens and logit rows as one card (a diagnostic with both halves on one card,
     drafting on or off). A second card of another model can round differently, so greedy tokens may part: layers 12 to 23 on an
     RTX 5060 Ti score 0.00304 KLD and 97.70 % top-1 over 100 chunks, level with one card ([precision](../precision/inkling2.md)).
+  A conversation on disk belongs to the cut that saved it (one card is a cut too): under another one its rings would lie in another
+  order, so it is not used there and the prompt is read again.
 - `--diag-gpu-cut L` (diagnostic) forces the cut at layer L.
 - **Pictures and sleep:** a picture borrows its room from the first card's experts; a sleep moves both cards' state.
 
@@ -215,7 +217,7 @@ On when the pack has the DSpark drafter. One block pass drafts up to seven token
 mask rows, reading keys and values made from the target's visits 5, 23 and 41 and its final state, then a recurrent Markov
 head over the target's head (screened through 2-bit copies of its rows). The draft policy picks each window by expected
 tokens per millisecond (`include/basalt/spec/draft_policy.hpp`). `--spec N` caps the window (default 16; 8, the last accepted
-token plus the block, with `--suffix-draft 0`); `--spec 1` turns it off. The target checks every draft: output is plain decoding's.
+token plus the block, with `--suffix-draft 0`). The target checks every draft. Turning drafting off with `--spec 1` frees VRAM and can [change expert placement and greedy output](../precision/inkling2.md#drafting).
 A window also takes a draft copied from an earlier repeat of at least `--suffix-draft` tokens (default 3) of the context when
 the policy expects more from it than from the block: a 2,405-token copy prompt decodes 13 % faster.
 

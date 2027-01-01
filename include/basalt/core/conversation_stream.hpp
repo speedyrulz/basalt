@@ -40,6 +40,7 @@ struct ConversationSource {
     std::array<int64_t, 18> geometry{};
     int64_t layer_lo = 0, layer_hi = 0;
     uint64_t adapter = 0;
+    uint64_t hits = 0;   ///< how often the conversation was resumed, for the value eviction policy
     const std::vector<int32_t>* ids = nullptr;
     const std::vector<ConversationImageKey>* imgs = nullptr;
     std::vector<const ConversationCheckpoint*> checkpoints;

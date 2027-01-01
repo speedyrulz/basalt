@@ -41,6 +41,8 @@ Sizes are on the card. The layout, and how to build a pack: [model file](../mode
     0.06221 on one card, top-1 91.84% against 91.80% ([wikitext KLD](../precision/quality.md#wikitext-kld)).
   - `split` (up to eight cards): the layers are cut by `gpu-share` (free VRAM by default), each card holding its layers' dense
     weights, caches and experts; windows overlap on two cards ([GPUs](../configuration/gpus.md#split-mode)). On a split with `--adapt-every` above 0, the server runs the adaptive round every N windows, and each card's cache swaps in the experts it uses most. The split elastic KV and its swaps are measured on Qwen4-35B-A3B only. Flash-Next runs the same code and is not measured.
+    A conversation on disk belongs to the cut that saved it (one card is a cut too): over another one its state would belong to
+    other layers, so it is not used there and the prompt is read again.
   - `tensor` is refused.
 - **Elastic KV** lets a conversation grow into the expert cache and give that space back. The startup line `elastic KV: ...` shows the figures, and `elastic KV: about N cells fit in the S sessions ...` gives the ceiling: the cells all sessions can hold before the expert cache reaches the slots a prompt chunk needs, past which a request is refused. The cells come from the VRAM free above the reserve (with slots, above the window graphs' room too), then from the expert cache's tail.
 

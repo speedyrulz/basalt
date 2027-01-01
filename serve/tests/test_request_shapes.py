@@ -74,13 +74,20 @@ class ClientShapes(unittest.TestCase):
             with self.subTest(path=path, size=len(body)):
                 status, b = self.post(path, body)
                 self.assertEqual((status, b["error"]["type"]), (400, "invalid_request_error"), b)
-                self.assertIn("nested too deeply", b["error"]["message"])
+                self.assertIn("nests", b["error"]["message"])
 
     def test_a_past_call_nested_too_deeply_goes_in_as_written(self):
         from serve.api.responses import input_messages
         written = '{"a":' + "[" * 100_000
         messages = input_messages({"input": [{"type": "function_call", "call_id": "c", "name": "f", "arguments": written}]})
         self.assertEqual(messages[0]["tool_calls"][0]["function"]["arguments"], {"arguments": written})
+        deep = '{"a":' + "[" * 900 + "]" * 900 + "}"            # decoded, but too deep for what reads the arguments
+        for kind in ("function_call", "tool_search_call"):
+            with self.subTest(kind=kind):
+                status, b = self.post("/v1/responses", {"model": "basalt", "max_output_tokens": 20, "tools": [{"type": "tool_search"}],
+                    "input": [{"role": "user", "content": "hi"}, {"type": kind, "call_id": "c", "name": "f", "arguments": deep}]})
+                self.assertEqual(status, 200, b)
+                self.assertIn(deep, self.prompt_text())
 
     def test_half_an_emoji_is_read_as_the_replacement_character(self):
         half, tool = "cut \ud83d", {"type": "object", "properties": {"s": {"type": "string"}}}
@@ -114,7 +121,7 @@ class ClientShapes(unittest.TestCase):
         messages = [{"role": "user", "content": half}, {"role": "assistant", "tool_calls": json.dumps(calls)},
                     {"role": "tool", "tool_call_id": "c", "content": half}]
         for path, body, count in (
-                ("/v1/responses", {"input": history, "tools": [{"type": "tool_search", "description": half}]}, 5),
+                ("/v1/responses", {"input": history, "tools": [{"type": "tool_search", "description": half}]}, 4),
                 ("/v1/chat/completions", {"messages": json.dumps(messages)}, 3)):
             with self.subTest(path=path):
                 status, b = self.post(path, {"model": "basalt", "max_tokens": 20, "max_output_tokens": 20, **body})
@@ -157,11 +164,11 @@ class ClientShapes(unittest.TestCase):
         body = _json_object(json.dumps({"messages": [{"role": "user", "content": parts}]}).encode())
         self.assertEqual([m["source"] for m in media_of(openai_to_messages(body)[0])], ["/tmp/" + name] * 2)
 
-    def test_half_an_emoji_in_a_reply_goes_out_as_the_replacement_character(self):
+    def test_half_an_emoji_in_a_reply_goes_out_as_its_json_escape(self):
         call = '</think>\n\n<tool_call>\n<function=f>\n<parameter=o>\n{"re": "[\\ud800-\\udfff] \\ud83d\\ude00"}\n</parameter>\n' \
                '</function>\n</tool_call>'
         schema = {"type": "object", "properties": {"o": {"type": "object"}}}
-        want = {"o": {"re": "[\ufffd-\ufffd] \U0001f600"}}
+        want = {"o": {"re": "[\ud800-\udfff] \U0001f600"}}
         user = [{"role": "user", "content": "hi"}]
         chat = {"messages": user, "tools": [{"type": "function", "function": {"name": "f", "parameters": schema}}]}
         anthropic = {"messages": user, "tools": [{"name": "f", "input_schema": schema}]}
@@ -183,7 +190,7 @@ class ClientShapes(unittest.TestCase):
                     with urllib.request.urlopen(req, timeout=30) as r:
                         events = r.read().decode()
                     self.assertIn(end, events)
-                    self.assertIn("[\ufffd-\ufffd]", events)
+                    self.assertIn("[\\ud800-\\udfff]", events)
 
     def test_query_string(self):
         body = {"model": "basalt", "max_tokens": 20, "messages": [{"role": "user", "content": "hi"}]}
@@ -479,7 +486,7 @@ class GpuChoice(unittest.TestCase):
         sent = []
 
         class Eng:
-            def encode_images(self, jobs):
+            def encode_images(self, jobs, **_):
                 sent.append([(i.name, o.name) for i, o in jobs])
                 for _, out in jobs:
                     out.write_bytes(b"sve")

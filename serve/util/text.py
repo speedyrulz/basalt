@@ -2,20 +2,14 @@
 from __future__ import annotations
 
 import codecs
-import json
 import re
 
 
 IM_END = "<|im_end|>"
 
 # A lone surrogate (half an emoji, cut from its other half) is legal in JSON and has no UTF-8 form. It is U+FFFD in the
-# prompt and in what the server sends, as in any UTF-8 encoder.
+# prompt, as in any UTF-8 encoder.
 codecs.register_error("basalt.fffd", lambda e: ("\ufffd".encode() * (e.end - e.start), e.end))
-
-
-def json_utf8(obj) -> bytes:
-    """`obj` as JSON in UTF-8."""
-    return json.dumps(obj, ensure_ascii=False).encode("utf-8", "basalt.fffd")
 
 
 def without_surrogates(value):
