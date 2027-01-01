@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -379,6 +380,27 @@ class Vision:
             return Vision._converted(data)
 
     @staticmethod
+    def _eight_bit(im):
+        """A grayscale image of wider samples (16 or 32 bits, float) scaled to 8 bits, which Pillow would clip to 0..255.
+        16-bit samples span 0..65535, a PGM's too (Pillow reads it as mode I). The others have no set range: samples
+        that fit 8 bits stay as they are, else the image's own darkest and brightest become black and white."""
+        if im.mode not in ("I", "F") and not im.mode.startswith("I;16"):
+            return im
+        if im.mode.startswith("I;16") or (im.mode == "I" and im.format == "PPM"):
+            lo, hi = 0, 65535
+        else:
+            lo, hi = im.getextrema()
+            if not (math.isfinite(lo) and math.isfinite(hi)):
+                raise ValueError("the image could not be read: its samples are not all finite numbers")
+            if lo >= 0 and 1 < hi <= 255:
+                lo, hi = 0, 255
+        scale = 255 / (hi - lo) if hi > lo else 0.0
+        exif = im.getexif()
+        im = im.convert("F").point(lambda v: v * scale + (0.5 - lo * scale)).convert("L")
+        im.getexif().update(exif)                        # its orientation is still to be applied
+        return im
+
+    @staticmethod
     def _converted(data: bytes) -> bytes:
         """The image through Pillow, as a PNG."""
         try:
@@ -395,6 +417,7 @@ class Vision:
                 raise ValueError(f"the image is {width}x{height} pixels; the limit is "
                                  f"{IMAGE_MAX_PIXELS >> 20} megapixels")
             im.load()
+            im = Vision._eight_bit(im)
             from PIL import ImageOps
             im = ImageOps.exif_transpose(im)             # the camera's orientation tag, applied
         except ValueError:

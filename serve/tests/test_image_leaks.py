@@ -188,6 +188,39 @@ class Decoder(unittest.TestCase):
             self.skipTest("this Pillow has no WebP")
         self.assertEqual(Vision.normalize(out.getvalue())[:4], b"\x89PNG")
 
+    def test_wide_gray_samples_are_scaled_not_clipped(self):
+        from array import array
+        from PIL import Image
+
+        def read(data):
+            im = Image.open(io.BytesIO(Vision.normalize(data)))
+            self.assertEqual(im.mode, "RGB")
+            return [im.getpixel((x, 0))[0] for x in range(im.width)]
+
+        def tiff(mode, samples, **kw):
+            out = io.BytesIO()
+            raw = array({"I;16": "H", "I": "i", "F": "f"}[mode], samples).tobytes()
+            Image.frombytes(mode, (len(samples), 1), raw).save(out, format="TIFF", **kw)
+            return out.getvalue()
+
+        turned = Image.Exif()
+        turned[0x0112] = 3
+        for what, data, want in (
+                ("16 bits", tiff("I;16", [0, 1000, 32768, 65535]), [0, 4, 128, 255]),
+                ("16 bits, turned by its EXIF tag", tiff("I;16", [0, 32768, 65535], exif=turned), [255, 128, 0]),
+                ("a 16-bit PGM", b"P5 3 1 65535\n" + bytes([0, 0, 0x80, 0, 0xff, 0xff]), [0, 128, 255]),
+                ("a 10-bit PGM", b"P5 2 1 1023\n" + bytes([0, 0, 3, 0xff]), [0, 255]),
+                ("32 bits", tiff("I", [-2 ** 31, 0, 2 ** 31 - 1]), [0, 128, 255]),
+                ("32 bits that fit 8", tiff("I", [100, 100, 120]), [100, 100, 120]),
+                ("float 0..1", tiff("F", [0.0, 0.25, 1.0]), [0, 64, 255]),
+                ("float", tiff("F", [-5.0, 5.0, 15.0]), [0, 128, 255]),
+                ("one level", tiff("F", [0.5, 0.5]), [0, 0])):
+            with self.subTest(what):
+                self.assertEqual(read(data), want)
+        for bad in ([0.0, float("inf")], [float("nan"), 1.0]):
+            with self.assertRaisesRegex(ValueError, "not all finite"):
+                Vision.normalize(tiff("F", bad))
+
 
 class DriveLikeSources(unittest.TestCase):
     def test_a_double_slash_drive_is_a_path_not_a_scheme(self):
