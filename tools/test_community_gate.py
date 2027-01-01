@@ -543,7 +543,7 @@ class Workflows(unittest.TestCase):
         run = re.search(r"id: cmd\n.*?run: \|\n(.*?)\n\n", self.text("review.yml"), re.S).group(1)
         for body, mode, focus in (("/ask\r\nwhat is\r\nthis?", "ask", "\nwhat is\nthis?"), ("/review\r\n", "review", "\n"),
                                   ("/review deep\nthe locks", "review", " deep\nthe locks"), ("/asking\r\nme", None, None),
-                                  ("/ask" + "\nwhy?" * 12000, "ask", "\nwhy?" * 12000)):
+                                  ("/ask" + "\nwhy?" * 20000, "ask", "\nwhy?" * 20000)):
             with self.subTest(body=body[:20]), tempfile.TemporaryDirectory() as d:
                 d = Path(d)
                 (d / "gh").write_text("#!/bin/sh\n")
