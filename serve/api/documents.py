@@ -31,7 +31,7 @@ SPARSE_TEXT = 200                   # a page with less text is read with its mai
 MIN_PICTURE_PIXELS = 512 * 512      # the main image of a page that has some text must be this large
 MAX_PAGE_FIELDS = 4096              # annotations looked at on one page for its form fields
 _CACHE_ENTRIES = 32
-_CACHE_BYTES = 128 << 20            # what the parsed documents kept may take together; over the largest document's base64
+_CACHE_BYTES = 128 << 20            # what the parsed documents kept may take together; one larger than that is kept alone
 
 _cache: OrderedDict[str, tuple[tuple, int]] = OrderedDict()    # key -> (what the parse gave, its bytes)
 _cache_lock = threading.Lock()
@@ -244,7 +244,7 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
 
 def _parsed(key: str, parse) -> tuple:
     """What `parse` gives for the document `key` names, kept for the turns that send it again. The kept ones stay within
-    _CACHE_ENTRIES and _CACHE_BYTES, the longest unused going first."""
+    _CACHE_ENTRIES and _CACHE_BYTES, the longest unused going first; the last one is kept whatever its size."""
     with _cache_lock:
         hit = _cache.get(key)
         if hit is not None:
@@ -255,7 +255,7 @@ def _parsed(key: str, parse) -> tuple:
     size = _held(result)
     with _cache_lock:
         _cache[key] = result, size
-        while len(_cache) > _CACHE_ENTRIES or sum(n for _, n in _cache.values()) > _CACHE_BYTES:
+        while len(_cache) > 1 and (len(_cache) > _CACHE_ENTRIES or sum(n for _, n in _cache.values()) > _CACHE_BYTES):
             _cache.popitem(last=False)
     return result
 

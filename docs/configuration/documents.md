@@ -41,7 +41,8 @@ pages 40-55 of a long manual without parsing it.
 - A text document (`text/*`, JSON, YAML, XML) is its text. A `content` document (Anthropic) is its own text and image blocks.
 
 The same bytes give the same text every time, and a parsed PDF or Office file is kept, so a conversation that resends its document on every turn keeps
-its cached prefix and parses it once. The server keeps the 32 documents used last, up to 128 MiB of them.
+its cached prefix and parses it once. The server keeps the 32 documents used last, up to 128 MiB of them, and the last one alone when it
+takes more than that.
 
 ## Refusals
 

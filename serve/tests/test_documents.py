@@ -257,10 +257,12 @@ class PdfText(unittest.TestCase):
             with mock.patch.object(documents, "_read_pdf", side_effect=AssertionError("parsed again")):
                 documents.expand_documents([anthropic_doc(scans[3])])
                 documents.expand_documents([anthropic_doc(scans[2])])
-        with mock.patch.object(documents, "_CACHE_BYTES", one // 2):    # larger than all of it: read, not kept
+        with mock.patch.object(documents, "_CACHE_BYTES", one // 2):    # larger than all of it: kept alone, for the next turn
             items = documents.expand_documents([anthropic_doc(scans[0])])
             self.assertEqual(sum(i["type"] == "image_url" for i in items), 1)
-            self.assertEqual(len(documents._cache), 0)
+            self.assertEqual(len(documents._cache), 1)
+            with mock.patch.object(documents, "_read_pdf", side_effect=AssertionError("parsed again")):
+                self.assertEqual(documents.expand_documents([anthropic_doc(scans[0])]), items)
 
 class Pages(unittest.TestCase):
     """A Basalt extension: "pages" on a document names the PDF pages to read."""
