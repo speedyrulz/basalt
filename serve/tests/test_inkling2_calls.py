@@ -392,6 +392,28 @@ class Routes(unittest.TestCase):
                     text, calls = read(self.ask(reply, route, stream), stream)
                     self.assertEqual((text, calls), ("", [("edit_file", ARGS)]))
 
+    def test_a_call_that_is_no_call_does_not_hide_the_whole_ones(self):
+        bad = HEADER + "edit_file" + TOOL_JSON + '{"name":"edit_file","args":{"path":"grep "foo" a"}}' + END
+        good = HEADER + "edit_file" + ENVELOPE + END
+        responses = ("/v1/responses", {"input": "edit it", "tools": [{"type": "function", "name": "edit_file",
+                                                                      "parameters": TOOLS[0]["parameters"]}]})
+        for replies, whole in ((bad + good, True), (good + bad, True), (bad, False)):
+            for stream in (False, True):
+                with self.subTest(whole=whole, first=replies[:60], stream=stream):
+                    raw = self.ask(replies, self.OPENAI, stream)
+                    events = [json.loads(x[6:]) for x in raw.splitlines() if x.startswith("data: {")] or [json.loads(raw)]
+                    self.assertEqual([c["finish_reason"] for e in events for c in e["choices"] if c["finish_reason"]],
+                                     ["tool_calls" if whole else "stop"])
+                    raw = self.ask(replies, self.ANTHROPIC, stream)
+                    events = [json.loads(x[6:]) for x in raw.splitlines() if x.startswith("data: {")] or [json.loads(raw)]
+                    self.assertEqual([r for e in events if (r := e.get("stop_reason") or e.get("delta", {}).get("stop_reason"))],
+                                     ["tool_use" if whole else "end_turn"])
+            raw = self.ask(replies, responses, True)
+            last = json.loads([x for x in raw.splitlines() if x.startswith("data: {")][-1][6:])["response"]
+            self.assertEqual(last["status"], "completed")
+            self.assertEqual(sorted(i["status"] for i in last["output"] if i["type"] == "function_call"),
+                             ["completed", "incomplete"] if whole else ["incomplete"])
+
     def test_a_mention_is_content_on_both_routes(self):
         talk = "Use <invoke name=\"edit_file\"> for that, inside <tool_call> tags."
         for route, read in ((self.OPENAI, self.openai), (self.ANTHROPIC, self.anthropic)):

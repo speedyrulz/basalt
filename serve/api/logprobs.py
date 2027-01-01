@@ -90,6 +90,7 @@ class Channels:
 
     def __init__(self, thinking: bool):
         self.thinking, self.pending, self.frame, self.calls, self.answered, self.last = thinking, [], [], 0, False, None
+        self.started = False            # call number `calls` was announced
 
     def _drop_tag(self, entry: dict | None, *, keep_text: bool = False) -> None:
         """Drop held pieces of a split closing tag from pending; keep any earlier real text (e.g. whitespace)."""
@@ -164,7 +165,10 @@ class Channels:
         held = self.drop_tail(held_chars) if held_chars else []
         out = self._flush(shows[0].kind)
         self.pending = held
-        self.calls += sum(ev.kind == "tool_call" for ev in evs)
+        for ev in shows:
+            # the call ends with its "tool_call"; one that is no call after all ends where other text or the next one starts
+            self.calls += ev.kind == "tool_call" or self.started and ev.kind != "tool_args"
+            self.started = ev.kind == "tool_start" or self.started and ev.kind == "tool_args"
         return out
 
     def finish(self, evs, *, dropped_call: bool = False) -> list[tuple]:

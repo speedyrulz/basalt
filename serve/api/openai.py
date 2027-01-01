@@ -100,7 +100,7 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
     reading = progress                             # the prompt is still being read
     calls = 0
     streamed = {}                                  # tool call id -> index, for calls sent piece by piece
-    finished = set()                               # ... and the ones whose final tool_call came
+    whole = False                                  # a call's final tool_call came
     for kind, x in svc.run(ids, thinking, tools, max_new, req, cancel, force=force, session=session, live=live,
                            pin_session=pin_session, on_taken=on_taken,
                            stream_tools=bool(req.get("stream"))):
@@ -137,17 +137,18 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             elif ev.kind == "tool_args":
                 yield chunk({"tool_calls": [{"index": streamed[ev.call.id], "function": {"arguments": ev.text}}]})
             elif ev.kind == "tool_call" and ev.call.id in streamed:
-                finished.add(ev.call.id)
+                whole = True
             elif ev.kind == "tool_call":
+                whole = True
                 yield chunk({"tool_calls": [{"index": calls, "id": ev.call.id, "type": "function",
                                              "function": {"name": ev.call.name,
                                                           "arguments": json.dumps(ev.call.arguments, ensure_ascii=False)}}]})
                 calls += 1
         else:
-            # a call whose final tool_call never came was cut off: not "tool_calls"
+            # a call whose final tool_call never came was cut off or is no call: alone it is not "tool_calls", and it does
+            # not keep the client from running the whole ones
             if lps or lps_reasoning or lps_tools:  # tokens whose text a stop string or the end held back
                 yield chunk({})
-            whole = calls and streamed.keys() <= finished
             finish = "tool_calls" if whole and x["finish"] == "stop" else finish_reason(x["finish"])
             usage = {"prompt_tokens": len(ids), "completion_tokens": x["completion_tokens"],
                      "total_tokens": len(ids) + x["completion_tokens"],

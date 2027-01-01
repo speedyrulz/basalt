@@ -785,6 +785,9 @@ class Assembler:
         out.append(self.event("response.output_item.done", output_index=at, item=copy.deepcopy(item)))
         return out
 
+    def _call_open(self) -> bool:
+        return self.item is not None and self.item["type"] in ("function_call", "custom_tool_call", "tool_search_call")
+
     def logprob(self, channel: str, entry: dict, index: int | None = None) -> None:
         """A generated token's logprobs (Service.run's "logprobs" event): the answer's and the thinking's ride their next
         text delta, a call's go on its item when it closes."""
@@ -798,6 +801,8 @@ class Assembler:
     def feed(self, ev: Event) -> list[dict]:
         out = []
         kind = ev.kind
+        if kind not in ("tool_args", "tool_call") and self._call_open():
+            out += self.close("incomplete")                   # a call the model wrote wrong: no "tool_call" ends it
         if kind == "reasoning":
             if not ev.text:
                 return out
@@ -893,8 +898,7 @@ class Assembler:
         """Close open items, then complete the response or mark a cut-off reply incomplete."""
         length = done.get("finish") == "length"
         # an open call was cut off: incomplete whatever the finish
-        unfinished = self.item is not None and self.item["type"] in ("function_call", "custom_tool_call",
-                                                                     "tool_search_call")
+        unfinished = self._call_open()
         out = self.close("incomplete" if length or unfinished else "completed")
         if self.lps:                                         # held-back answer tokens after the message item closed
             msg = next((o for o in reversed(self.response["output"]) if o["type"] == "message"), None)
