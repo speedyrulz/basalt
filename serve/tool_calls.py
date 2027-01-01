@@ -9,6 +9,8 @@ import uuid
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 
+from serve.util.text import without_surrogates
+
 
 # ------------------------------------------------------------------------------------------------ output parser
 @dataclass
@@ -207,7 +209,7 @@ def tool_choice_of(tool_choice) -> tuple[str, str | None]:
             name = (fn.get("name") if isinstance(fn, dict) else None) or tool_choice.get("name")
             if isinstance(name, str) and name:
                 space = tool_choice.get("namespace")
-                return "named", f"{space}.{name}" if isinstance(space, str) and space else name
+                return "named", without_surrogates(f"{space}.{name}" if isinstance(space, str) and space else name)
             raise ValueError("tool_choice: a named choice needs the tool's name")
     raise ValueError(f"tool_choice: unsupported value {json.dumps(tool_choice)[:120]}; use auto, none, required "
                      "(Anthropic: any) or a named tool")

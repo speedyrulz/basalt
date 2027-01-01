@@ -12,6 +12,7 @@ from serve.config import PENALTY_WINDOW_MAX
 from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate
 from serve.handler import serve
+from serve.handler_raw import _chunks_of
 from serve.service import Service
 from serve.tests.test_lifecycle import ResidentEngine
 from serve.util.text import ByteTokenizer
@@ -83,6 +84,19 @@ class RawApi(unittest.TestCase):
         """(prompt text, sampling dict) of the engine's last request."""
         ids, sampling = self.engine.reply.requests[-1]
         return self.tok.decode(ids), sampling
+
+
+class HalfAnEmoji(RawApi):
+    def test_it_is_read_as_the_replacement_character(self):
+        half, read = "cut \ud83d", "cut \ufffd"
+        status, b = self.completion(prompt=half, suffix=half, echo=True)
+        self.assertEqual((status, b["choices"][0]["text"]), (200, read + SCRIPT + read))
+        self.assertEqual(self.asked()[0], read + read)
+        self.assertEqual(self.kobold(prompt=half)[0], 200)
+        self.assertEqual(self.asked()[0], read)
+        for path, key in (("/tokenize", "content"), ("/api/extra/tokencount", "prompt")):
+            self.assertEqual(self.post(path, {key: half}), self.post(path, {key: read}))
+        self.assertEqual(next(_chunks_of([json.dumps({"prompt": half}).encode()])).prompt, read)
 
 
 class Completions(RawApi):

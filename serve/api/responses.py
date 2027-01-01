@@ -37,6 +37,7 @@ import uuid
 from serve.api.logprobs import MAX_TOP as MAX_TOP_LOGPROBS, REQUEST_KEY as LOGPROBS_KEY
 from serve.frontend import (IMAGE_PARTS, VIDEO_OPTIONS, VIDEO_PARTS, Event, _parts_of, effort_kwargs, place_late_system,
                             stable_tool_order)
+from serve.util.text import without_surrogates
 
 ENCRYPTED_PREFIX = "basalt.r1:"                   # our own reasoning replay strings; others' are ignored
 COMPACTION_ITEMS = ("compaction", "context_compaction")
@@ -415,6 +416,7 @@ def request_tools(req: dict):
                     declared.append((tool, f"input[{i}].tools[{j}]"))
 
     def add(tool, param, namespace=None, ns_description=""):
+        tool, namespace, ns_description = without_surrogates([tool, namespace, ns_description])
         kind = tool.get("type")
         name = tool.get("name")
         if not isinstance(name, str) or not name:
@@ -548,6 +550,7 @@ def allowed_tool_choice(choice, tools, names):
     """Resolve a Responses allowlist against the tools this server can offer."""
     if not isinstance(choice, dict) or choice.get("type") != "allowed_tools":
         return tools, choice
+    choice = without_surrogates(choice)
     mode = choice.get("mode")
     if mode not in ("auto", "required"):
         raise ResponsesError("allowed_tools mode must be auto or required", "tool_choice.mode")

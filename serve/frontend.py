@@ -28,6 +28,7 @@ from serve.tool_calls import (CALL_END, CALL_START, FINITE_JSON, FUNC_END, FUNC_
                               _is_string_choice_union, _param_end_info, _starts_json_object, _string_object_union, _tail, _text_kinds,
                               _tool_properties, _union_variants, call_end, finite_number, forced_call, hold_back, param_end,
                               parse_tool_call, tool_choice_of)
+from serve.util.text import without_surrogates
 
 
 # ------------------------------------------------------------------------------------------------ template
@@ -634,7 +635,7 @@ def _tool_list(value, wrapper: str | None) -> list[dict]:
     shape = ('{"type": "function", "function": {"name": ..., "parameters": {...}}}' if wrapper else
              '{"name": ..., "input_schema": {...}}')
     try:
-        tools = _object_list(value, "tools").copy()
+        tools = without_surrogates(_object_list(value, "tools"))      # the model and the reply's calls name them as the prompt does
     except ValueError:
         raise ValueError(f"tools must be a list of tool objects, each {shape}") from None
     key = "parameters" if wrapper else "input_schema"

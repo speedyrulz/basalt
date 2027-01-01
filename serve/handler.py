@@ -26,7 +26,7 @@ from serve.session_dates import session_date_kw
 from serve.startup import RETRY_AFTER_S
 from serve.service_core import QUEUE_BEAT_S
 from serve.service import Service
-from serve.util.text import json_utf8
+from serve.util.text import json_utf8, without_surrogates
 from serve.util.ui_state import stream_state
 from serve.handler_body import HTTP_HEAD_S, TOO_DEEP, BadBody, _json_object, body_reading
 from serve.handler_chat import ChatRoutes
@@ -839,7 +839,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         text = req.get("prompt")
                         if not isinstance(text, str):
                             raise ValueError("prompt: a string")
-                        self._json(200, {"results": [{"value": len(self.svc.tok.encode(text, parse_special=True))}]})
+                        self._json(200, {"results": [{"value": len(self.svc.tok.encode(without_surrogates(text), parse_special=True))}]})
                     elif path == "/v1/messages":
                         self._anthropic(req)
                     elif path == "/v1/messages/count_tokens":

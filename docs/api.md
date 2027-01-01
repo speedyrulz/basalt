@@ -42,7 +42,8 @@ check that both pages still render.
   kept for the session, so the prompt prefix survives midnight. An explicit `chat_template_kwargs.current_date`
   wins and becomes the pin; a request with no session identity uses the current date each render.
 - Half an emoji (an unpaired surrogate such as `\ud83d`, which JSON can carry and UTF-8 cannot) is read and sent as the
-  replacement character U+FFFD, so a text cut in the middle of one stays usable on later turns.
+  replacement character U+FFFD, so a text cut in the middle of one stays usable on later turns. The path of a local
+  image or video is taken as sent.
 - Streaming is described per route: `stream: true` answers `text/event-stream`, each API in its own event shape.
 - `POST /v1/completions/stream` is a streaming-input session: its NDJSON body's first line is the request object, and every line after is one input chunk (`{"prompt": text}` or `{"prompt_tokens": [ids]}`, optionally with `"sampling"` overrides or a `"max_tokens"` cap). The body is read as it arrives - chunked or by `Content-Length` - and each chunk continues the session's context while the session generates; the body's end ends the input. The answer streams as SSE (`{"chunk": i, "text": ...}` per piece, `{"chunk": i, "done": ...}` at each chunk's end, `{"done": ...}` for the session); `"stream": false` answers the whole session as one JSON object. A session runs raw, as `/v1/completions` does: no chat template, no tool parsing.
 

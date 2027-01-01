@@ -16,7 +16,7 @@ from serve.api.openai import checked_n, finish_reason
 from serve.api.structured import anthropic_format, check_format
 from serve.prompt import CTX_SLACK, PromptText, primed
 from serve.protocol import InputStream, StreamingInput
-from serve.util.text import stop_strings
+from serve.util.text import stop_strings, without_surrogates
 from serve.handler_body import _checked_max_tokens, _parsed_json
 
 
@@ -59,6 +59,7 @@ def _chunks_of(lines):
         if has_text:
             if not isinstance(prompt, str):
                 raise ValueError("prompt: a string")
+            prompt = without_surrogates(prompt)
         elif not isinstance(prompt, list) or not all(isinstance(t, int) and not isinstance(t, bool) for t in prompt):
             raise ValueError("prompt_tokens: a list of token ids")
         sampling = obj.get("sampling")
@@ -179,6 +180,7 @@ class RawRoutes:
         suffix = req.get("suffix")
         if suffix is not None and not isinstance(suffix, str):
             raise ValueError("suffix: a string")
+        prompt, suffix = without_surrogates([prompt, suffix])
         echo = bool(req.get("echo"))
         max_new = _checked_max_tokens(req, "max_tokens", "max_completion_tokens")   # 0/-1: the rest of the context
         stop = req.get("stop")
@@ -377,6 +379,7 @@ class RawRoutes:
         prompt = req.get("prompt")
         if not isinstance(prompt, str):
             raise ValueError("prompt: a string")
+        prompt = without_surrogates(prompt)
         max_new = _checked_max_tokens(req, "max_length")
         sampling = self._sampling_from_raw(req, kobold=True)
         spec = self._request_grammar(req)
@@ -455,7 +458,7 @@ class RawRoutes:
             raise ValueError("content: a string")
         if not isinstance(parse, bool):
             raise ValueError("parse_special: true or false")
-        self._json(200, {"tokens": self.svc.tok.encode(content, parse_special=parse)})
+        self._json(200, {"tokens": self.svc.tok.encode(without_surrogates(content), parse_special=parse)})
 
     def _detokenize(self, req):
         """llama.cpp's /detokenize: the text of `tokens`, a list of the model's token ids."""

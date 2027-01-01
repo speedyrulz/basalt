@@ -15,6 +15,7 @@ from serve.prompt_prefix_cache import PromptPrefixCache, special_cuts
 from serve.engine.image_source import POLICY, USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, _unlink_quietly
 from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
+from serve.util.text import without_surrogates
 
 
 # what an earlier picture or video that cannot be read becomes in the prompt
@@ -182,10 +183,11 @@ class ServicePrompt:
             prompt = self.render_prompt(marked, marked_tools, kwargs)
             prompt, plain = unmark_think_literals(prompt, self.literals) if changed else (prompt, [])
             cuts = []
+        start = len(prompt)
+        prompt = without_surrogates(prompt + lead)          # here every text of the request has been decoded and is in place
         if not lead:
             return prompt, plain, cuts
-        start = len(prompt)
-        return prompt + lead, list(plain) + [(start, start + len(lead))], list(cuts) + ([start] if start else [])
+        return prompt, list(plain) + [(start, start + len(lead))], list(cuts) + ([start] if start else [])
 
     def thinking_on(self, kwargs: dict, force=None) -> bool:
         """Whether the reply may open a thinking block. A request's thinking off bans it, except on a template with
