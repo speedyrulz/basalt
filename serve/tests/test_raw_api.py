@@ -112,6 +112,20 @@ class Completions(RawApi):
         self.assertEqual(body["choices"][0]["text"], SCRIPT[:3])
         self.assertEqual(body["usage"]["completion_tokens"], 3)
 
+    def test_each_completion_counts_only_its_own_decode_windows(self):
+        generate = self.engine.generate
+
+        def counted(*args, **kw):
+            yield from generate(*args, **kw)
+            self.engine.last = {"generated": 8, "prompt_tokens": 16, "prompt_ms": 10.0, "decode_ms": 20.0,
+                                "finish": "length", "reused": 0, "prompt_read": 16, "windows": 2}
+
+        self.engine.generate = counted
+        for _ in range(3):
+            self.assertEqual(self.completion(max_tokens=8)[0], 200)
+            timings = self.svc.last_timings
+            self.assertEqual((timings["decode_windows"], timings["decode_window_tokens"]), (2, 8))
+
     def test_echo_puts_the_prompt_in_front(self):
         status, body = self.completion(echo=True)
         self.assertEqual(body["choices"][0]["text"], "Tell me a story." + SCRIPT)

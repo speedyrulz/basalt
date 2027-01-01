@@ -4,7 +4,6 @@ from __future__ import annotations
 import collections
 import contextlib
 import inspect
-import threading
 import time
 from pathlib import Path
 from typing import Iterator
@@ -96,23 +95,17 @@ class ServiceRaw:
                 if hasattr(self.engine, "request_lines"):
                     turn.enter_context(self.engine.request_lines())
                 try:
-                    with self.status_lock:
-                        self.status["queued"] -= 1
-                        self.waiting.pop(id(wait_key), None)
-                    with (self.fifo if par else contextlib.nullcontext()):
-                        self.ensure_loaded()
-                    with self.status_lock:
-                        st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0,
-                                  started=time.time(), first_token=None, tool=None, tail="", max_tokens=max_new,
-                                  slot=None, reused=None, thread=threading.get_ident(), api="completions",
-                                  model=self.model)
-                        if par:
-                            self.live_reqs[id(st)] = (st, rate)
-                            self.status.update(st)
-                        self.last_request_at = time.time()
-                        rate.clear()
+                    self._start_request(st, rate, par, wait_key, path, ids, max_new, api="completions")
+                    try:
+                        with (self.fifo if par else contextlib.nullcontext()):
+                            self.ensure_loaded()
+                    except BaseException:               # it never ran: nothing to settle
+                        with self.status_lock:
+                            st["busy"] = False
+                        raise
+                    started = self._start_reading(st, par, ids, max_new)
                     if not takes_stamps:
-                        stamps["admitted"] = st["started"]
+                        stamps["admitted"] = started
                     more = {"stamps": stamps} if takes_stamps else {}
                     if pin_session and "pin_session" in params:
                         more["pin_session"] = True

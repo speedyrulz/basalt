@@ -2,15 +2,19 @@
 typical, top_a, xtc, dynatemp or smoothing, or that carries a grammar, gets a 400 naming the flag; the same request
 is served when the flag is on. The values that switch nothing (tfs 1, top_a 0...) pass either way."""
 import json
+import threading
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 from serve.config import build_parser, more_samplers_on
+from serve.engine.errors import EngineDied
 from serve.frontend import ChatTemplate
 from serve.handler import serve
 from serve.service import Service
+from serve.tests.test_engine_restart import UnloadableEngine
 from serve.tests.test_lifecycle import ResidentEngine
 from serve.util.text import ByteTokenizer
 
@@ -111,6 +115,64 @@ class MoreSamplersOn(Gates):
             with self.subTest(body=body):
                 status, text = self.completions(**body)
                 self.assertEqual(status, 400, text)
+
+
+class RawLoad(unittest.TestCase):
+    """A raw request is registered from its turn on, through the load it waits for, as a chat request is."""
+
+    def start(self, slots):
+        tok = ByteTokenizer()
+        self.engine = UnloadableEngine(tok, "ok", max_context=4096, batch=slots)
+        self.svc = Service(self.engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
+        self.engine.unload()
+
+    def raw(self):
+        return list(self.svc.run_raw([1, 2, 3], 8, {}, threading.Event()))
+
+    def test_it_shows_as_active_while_the_model_loads(self):
+        for slots in (0, 2):
+            with self.subTest(slots=slots):
+                self.start(slots)
+                restart, seen = self.engine.restart, []
+
+                def load():
+                    stats = self.svc.slot_stats()
+                    seen.append((stats["active"], stats["queue_depth"], self.svc.status["api"], self.svc.status["path"]))
+                    restart()
+
+                self.engine.restart = load
+                self.assertEqual(self.raw()[-1][0], "done")
+                self.assertEqual(seen, [(1, 0, "completions", "/v1/completions")])
+                self.assertEqual((self.svc.slot_stats()["active"], self.svc.live_reqs), (0, {}))
+
+    def test_an_unload_between_the_load_and_the_run_is_busy(self):
+        self.start(2)
+        fifo, answers = self.svc.fifo, []
+
+        class Turn:
+            """The fifo; an unload takes it right after its first release."""
+            acquire, release = fifo.acquire, fifo.release
+
+            def __enter__(turn):
+                fifo.acquire()
+
+            def __exit__(turn, *exc):
+                fifo.release()
+                self.svc.fifo = fifo
+                answers.append(self.svc.unload())
+
+        self.svc.fifo = Turn()
+        self.assertEqual(self.raw()[-1][0], "done")
+        self.assertEqual((answers, self.engine.starts), (["busy"], 1))
+
+    def test_a_failed_load_is_not_a_finished_request(self):
+        for slots in (0, 2):
+            with self.subTest(slots=slots):
+                self.start(slots)
+                self.engine.restart = mock.Mock(side_effect=EngineDied("no engine"))
+                with self.assertRaises(EngineDied):
+                    self.raw()
+                self.assertEqual((self.svc.requests_done, self.svc.slot_stats()["active"], self.svc.live_reqs), (0, 0, {}))
 
 
 class Options(unittest.TestCase):
