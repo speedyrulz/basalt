@@ -40,6 +40,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      # the upload job signs release.json with it; a missing key stops the release before the builds
+      - name: Signing key
+        env:
+          HAS_KEY: ${{ secrets.BASALT_SIGN_KEY != '' }}
+        run: |
+          if [[ "$TAG" == v* && "$HAS_KEY" != true ]]; then echo "::error::the secret BASALT_SIGN_KEY is not set: release.json cannot be signed"; exit 1; fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0   # every tag and the commits between them
@@ -174,9 +180,8 @@ jobs:
           merge-multiple: true
       # release.json lists the archives (name, size, SHA-256), the commit, the CUDA toolkit and the lowest driver; release.json.minisig
       # is its minisign signature (docs/release-manifest.md). The signing key is the secret BASALT_SIGN_KEY, the contents of a
-      # minisign secret key file made without a password. Without it a v* tag fails here, so no release goes out unsigned; any other
-      # ref (a test run on a branch) skips the signature and publishes no manifest.
-      # TODO: add the secret BASALT_SIGN_KEY, and pin the matching public key in docs/release-manifest.md.
+      # minisign secret key file made without a password. Without it a v* tag fails here, and before the builds in the changelog job, so
+      # no release goes out unsigned; any other ref (a test run on a branch) skips the signature and publishes no manifest.
       - name: Manifest
         env:
           SIGN_KEY: ${{ secrets.BASALT_SIGN_KEY }}
