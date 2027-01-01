@@ -190,14 +190,6 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
             if (!tp_peer_->stage_batch(rows, lens, S, tokens, pos, err)) return false;
         }
         order_after_commit();
-        if (wait_ev_ != nullptr) {
-            cudaEvent_t wv = wait_ev_;
-            wait_ev_ = nullptr;
-            if (cudaStreamWaitEvent(cs_, wv, 0) != cudaSuccess) {
-                err = std::string("verify: batch wait event: ") + cudaGetErrorString(cudaGetLastError());
-                return false;
-            }
-        }
         set_head_keep(batch_head_keep(R));
         if (h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
         const Clock::time_point run0 = Clock::now();
@@ -270,15 +262,6 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
     const bool dm = batch_tail(R);
     if (dm && !dm_begin(err, nullptr)) return false;
     order_after_commit();
-    if (wait_ev_ != nullptr) {
-        cudaEvent_t wv = wait_ev_;
-        wait_ev_ = nullptr;
-        if (cudaStreamWaitEvent(cs_, wv, 0) != cudaSuccess) {
-            if (dm) { release_gpu_waits(5000); (void) peer_released(); }
-            err = std::string("verify: batch wait event: ") + cudaGetErrorString(cudaGetLastError());
-            return false;
-        }
-    }
     set_head_keep(0);   // the slots sample with their own parameters: every row exact
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
     const Clock::time_point run0 = Clock::now();
