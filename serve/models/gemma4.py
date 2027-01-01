@@ -222,11 +222,15 @@ class Gemma4Parser:
         if piece and self.stream_tools:
             out.append(Event("tool_args", piece, call=self.call))
 
-    def _put(self, out: list, value) -> None:
-        """Writes the pending key and `value` into the arguments."""
+    def _put(self, out: list, value, text: str) -> None:
+        """Writes the pending key and `value`, sent as `text`, into the arguments; one nested too deep for JSON stays
+        text."""
+        try:
+            written = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        except RecursionError:
+            value, written = text, json.dumps(text, ensure_ascii=False)
         self.args[self.key] = value
-        self._args(out, ("" if self.first else ",") + json.dumps(self.key, ensure_ascii=False) + ":" +
-                   json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+        self._args(out, ("" if self.first else ",") + json.dumps(self.key, ensure_ascii=False) + ":" + written)
         self.first = False
 
     def _drop(self) -> None:
@@ -386,7 +390,7 @@ class Gemma4Parser:
                 return True
             if r is None:
                 return False
-            self._put(out, r[0])
+            self._put(out, r[0], self.buf[:r[1]].strip())
             self.buf, self.sub = self.buf[r[1]:], "after"
             return True
         if sub == "string":

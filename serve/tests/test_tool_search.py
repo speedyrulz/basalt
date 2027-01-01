@@ -79,6 +79,10 @@ class SearchArguments(unittest.TestCase):
 
 
 class ToolSearchCallItem(unittest.TestCase):
+    def test_arguments_nested_too_deep_are_the_query(self):
+        deep = '{"query": ' + "[" * 200_000 + "]" * 200_000 + "}"
+        self.assertTrue(_search_arguments(deep) == {"query": deep})
+
     def test_dedicated_item_shape(self):
         names = request_tools({"tools": [TS_DECL]})[1]
         asm = Assembler({}, "qwen4:latest", 0, names, False)

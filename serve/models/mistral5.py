@@ -271,7 +271,7 @@ class Mistral5Parser:
         try:
             args = json.loads(raw, parse_float=frontend.finite_number, parse_constant=frontend.finite_number,
                               object_pairs_hook=_unique_object)
-        except ValueError:
+        except (ValueError, RecursionError):
             args = None
         # A missing quote can swallow another call header and accidentally form valid JSON.
         # Leave the whole span as text rather than executing either fragment.

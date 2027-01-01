@@ -340,7 +340,7 @@ def _decode_param(value: str, schema) -> object:
         return None if null and value.strip() == "null" else value
     try:
         decoded = FINITE_JSON.decode(value)
-    except ValueError:
+    except (ValueError, RecursionError):                # RecursionError: nested too deep to decode
         return value
     if _string_object_union(schema) and not isinstance(decoded, (dict, str)):
         # Only a JSON object or quoted string has a typed interpretation in this mixed form.

@@ -84,6 +84,23 @@ class CutCalls(unittest.TestCase):
                     self.assertIn(read(dialect, reply[:n] + "oops" + reply[n:])[1], (None, ARGS))
             self.assertEqual(read(dialect, reply), ([ARGS], None), type(dialect).__name__)
 
+    def test_arguments_nested_too_deep_to_decode_are_kept_as_text(self):
+        deep = "[" * 200_000 + "]" * 200_000
+        whole_object = (Inkling2, Mistral5)              # one JSON object holds every argument: the call is text
+        for dialect, reply in whole_calls():
+            for tags in (json.dumps(ARGS["tags"]), '[<|"|>x<|"|>,{y:null}]'):
+                reply = reply.replace(tags, deep)
+            for stream in (True, False):
+                with self.subTest(dialect=type(dialect).__name__, stream=stream):
+                    parser = dialect.parser(False, TOOLS, stream_tools=stream)
+                    events = parser.feed(reply) + parser.finish()
+                    calls = [e.call.arguments for e in events if e.kind == "tool_call"]
+                    if isinstance(dialect, whole_object):
+                        self.assertEqual(calls, [])
+                        self.assertIn(deep, "".join(e.text for e in events if e.kind == "content"))
+                    else:
+                        self.assertEqual([dict(c, tags=c["tags"] == deep) for c in calls], [dict(ARGS, tags=True)])
+
 
 if __name__ == "__main__":
     unittest.main()

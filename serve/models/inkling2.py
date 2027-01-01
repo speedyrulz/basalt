@@ -199,7 +199,7 @@ class _Blocks:
     def _end_call(self, out: list) -> None:
         try:
             obj = frontend.FINITE_JSON.decode(self.raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             obj = None
         name = obj.get("name") if isinstance(obj, dict) and isinstance(obj.get("name"), str) else ""
         name = name or self.call.name
@@ -223,7 +223,7 @@ class _Blocks:
         """The call's JSON parses whole: a name and an object of arguments."""
         try:
             obj = frontend.FINITE_JSON.decode(self.raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             return False
         return isinstance(obj, dict) and isinstance(obj.get("args"), dict) \
             and bool(obj.get("name") if isinstance(obj.get("name"), str) else self.call.name)
@@ -492,7 +492,7 @@ class _XmlCalls(frontend.CodeTracker):
                 elif flag == "false":
                     try:
                         args[key] = frontend.FINITE_JSON.decode(text)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         args[key] = text
                 else:
                     args[key] = frontend._decode_param(text, props.get(key))

@@ -202,7 +202,7 @@ def _search_arguments(raw) -> dict:
     if isinstance(raw, str):
         try:
             value = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             return {"query": raw}
         return value if isinstance(value, dict) else {"query": raw}
     return {"query": str(raw)} if raw is not None else {}

@@ -204,6 +204,10 @@ class MalformedInputValidation(unittest.TestCase):
         msgs, _, _ = openai_to_messages({"messages": history})
         self.assertEqual(msgs[1]["tool_calls"][0]["function"]["arguments"], {"arguments": cut})
         self.assertIn(cut, TEMPLATE.render(msgs, enable_thinking=False))
+        deep = '{"path": ' + "[" * 200_000 + "]" * 200_000 + "}"     # valid, but nested too deep to decode
+        call = {"id": "c1", "type": "function", "function": {"name": "write", "arguments": deep}}
+        msgs, _, _ = openai_to_messages({"messages": [history[0], {"role": "assistant", "tool_calls": [call]}]})
+        self.assertTrue(msgs[1]["tool_calls"][0]["function"]["arguments"] == {"arguments": deep})
 
         tok = ByteTokenizer()
         svc = Service(MockEngine(tok, "ok", max_context=4096), tok, TEMPLATE)
