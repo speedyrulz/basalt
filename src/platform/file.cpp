@@ -591,8 +591,7 @@ bool list_files(const std::string& dir, std::vector<DirFile>& out) {
     std::error_code ec;
     std::filesystem::directory_iterator it(fs_path(dir), ec), end;
     if (ec) return false;
-    for (; it != end; it.increment(ec)) {
-        if (ec) return false;
+    for (; it != end; it.increment(ec)) {   // a failed step ends the loop
         std::error_code fe;
         if (!it->is_regular_file(fe) || fe) continue;
         DirFile f;
@@ -604,7 +603,7 @@ bool list_files(const std::string& dir, std::vector<DirFile>& out) {
         f.mtime = (int64_t) std::chrono::duration_cast<std::chrono::seconds>(t.time_since_epoch()).count();
         out.push_back(std::move(f));
     }
-    return true;
+    return !ec;
 }
 
 bool rename_replace(const std::string& from, const std::string& to) {
