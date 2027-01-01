@@ -163,4 +163,10 @@ for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) 
   assert.equal(focused, 1, "unlocked: the focus goes to the page");
 }
 
+// a control reached by keyboard shows the page's outline: no stylesheet takes it away
+for (const f of ["app.css", "rtl.css", "config.css"]) {
+  const bare = web(f).replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]*:focus-visible[^{}]*\{[^}]*outline:\s*(none|0)[^}]*\}/g);
+  assert.equal(bare, null, f);
+}
+
 console.log("Web shell: passed");
