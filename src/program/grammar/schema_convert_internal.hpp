@@ -198,7 +198,9 @@ struct SchemaConverter::Impl {
 
     static std::string generate_constant_rule(const JsonValue& value) { return gbnf_format_literal(value.dump()); }
     std::string visit_primitive(const std::string& rule_name, const std::string& type);
-    std::string tuple_items(const SchemaNode& schema, const std::string& sub_name);
+    // leading: the schemas of the first positions; items: of those after them, null for none
+    std::string build_array_rule(const std::vector<const SchemaNode*>& leading, const SchemaNode* items, int min_items, int max_items,
+                                 const std::string& name);
     std::string visit_all_of(const SchemaNode& schema, const std::string& name, const std::string& rule_name);
     std::string visit(const SchemaNode& schema, const std::string& name);
 };

@@ -668,11 +668,16 @@ static void test_prefix_items_then_items() {
     const auto arr = [](const std::string& rest) { return build(R"({"type":"array","prefixItems":[{"type":"string"},{"type":"boolean"}],)" + rest + "}"); };
     auto open = arr(R"("items":{"type":"integer"})");
     CHECK(open && ok(open, R"(["a",true])") && ok(open, R"(["a",true,1])") && ok(open, R"(["a",true,1,2,3])"));
+    CHECK(open && ok(open, "[]") && ok(open, R"(["a"])"));   // no position is required by itself
     CHECK(open && !pre(open, "[1") && !pre(open, R"(["a",1)") && !pre(open, R"(["a",true,"b)") && !pre(open, R"(["a",true,])"));
     auto any = arr(R"("items":{})");
     CHECK(any && ok(any, R"(["a",true,null,"x"])") && !pre(any, "[1"));
     auto bounds = arr(R"("items":{"type":"integer"},"minItems":3,"maxItems":4)");
     CHECK(bounds && !ok(bounds, R"(["a",true])") && ok(bounds, R"(["a",true,1])") && ok(bounds, R"(["a",true,1,2])") && !pre(bounds, R"(["a",true,1,2,)"));
+    auto one = arr(R"("items":{"type":"integer"},"minItems":1)");
+    CHECK(one && !ok(one, "[]") && ok(one, R"(["a"])") && ok(one, R"(["a",true])") && ok(one, R"(["a",true,1])") && !pre(one, R"(["a",1)"));
+    auto two = arr(R"("items":{"type":"integer"},"minItems":2,"maxItems":3)");
+    CHECK(two && !ok(two, R"(["a"])") && ok(two, R"(["a",true])") && ok(two, R"(["a",true,1])") && !pre(two, R"(["a",true,1,)"));
     auto full = arr(R"("items":{"type":"integer"},"maxItems":2)");
     CHECK(full && ok(full, R"(["a",true])") && !pre(full, R"(["a",true,)"));
     auto cut = arr(R"("items":{"type":"integer"},"maxItems":1)");
@@ -684,6 +689,22 @@ static void test_prefix_items_then_items() {
     CHECK(never && ok(never, R"(["a"])") && !pre(never, R"(["a",)"));
     auto ref = build(R"({"$ref":"#/$defs/row","$defs":{"row":{"type":"array","prefixItems":[{"type":"string"}],"items":{"$ref":"#/$defs/row"}}}})");
     CHECK(ref && ok(ref, R"(["a",["b"],["c",["d"]]])") && !pre(ref, R"(["a","b)"));
+}
+
+// An allOf of arrays keeps the leading items of its branches.
+static void test_prefix_items_all_of() {
+    const std::string pre_items = R"({"type":"array","prefixItems":[{"type":"string"}],"items":{"type":"integer"}})";
+    for (const std::string& s : {"{\"allOf\":[" + pre_items + R"(,{"type":"array","minItems":1}]})", R"({"allOf":[{"type":"array","minItems":1},)" + pre_items + "]}",
+                                 R"({"allOf":[{"$ref":"#/$defs/P"},{"type":"array","minItems":1}],"$defs":{"P":)" + pre_items + "}}"}) {
+        auto g = build(s);
+        CHECK(g && ok(g, R"(["a"])") && ok(g, R"(["a",1])") && ok(g, R"(["a",1,2])") && !pre(g, "[1") && !pre(g, R"(["a","b)") && !ok(g, "[]"));
+    }
+    // each position takes what some branch says about it; the bounds of all hold
+    auto both = build(R"({"allOf":[{"type":"array","prefixItems":[{},{"type":"boolean"}],"items":{}},{"type":"array","prefixItems":[{"type":"string"}],"items":{"type":"integer"},"maxItems":3},
+        {"type":"array","minItems":2}]})");
+    CHECK(both && ok(both, R"(["a",true])") && ok(both, R"(["a",true,1])") && !pre(both, "[1") && !pre(both, R"(["a",1)") && !pre(both, R"(["a",true,1,)") && !ok(both, R"(["a"])"));
+    auto cut = build(R"({"allOf":[{"type":"array","prefixItems":[{"type":"string"},{"type":"boolean"}],"items":{"type":"integer"}},{"type":"array","maxItems":1}]})");
+    CHECK(cut && ok(cut, "[]") && ok(cut, R"(["a"])") && !pre(cut, R"(["a",)"));
 }
 
 // An anyOf/oneOf of nothing but required lists completes the object beside it ("at least one of a and b").
@@ -846,6 +867,7 @@ int run_grammar_schema_test() {
     test_many_optional_properties();
     test_percent_encoded_refs();
     test_prefix_items_then_items();
+    test_prefix_items_all_of();
     test_required_choices();
     test_required_choices_recursive();
     test_required_choices_all_of();

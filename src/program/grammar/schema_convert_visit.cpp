@@ -5,6 +5,16 @@
 
 namespace basalt::program::grammar {
 
+namespace {
+
+std::vector<const SchemaNode*> raw_pointers(const std::vector<SchemaPtr>& nodes) {
+    std::vector<const SchemaNode*> out;
+    for (const auto& node : nodes) out.push_back(node.get());
+    return out;
+}
+
+}  // namespace
+
 std::string SchemaConverter::Impl::build_object_rule(const std::vector<std::pair<std::string, const SchemaNode*>>& properties,
                               const std::unordered_set<std::string>& required, const std::string& name,
                               const SchemaNode* additional_properties, const std::vector<const SchemaNode*>& objects,
@@ -323,7 +333,9 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
             int min_it = 0;
             int max_it = -1;
             const SchemaNode* item_schema = other_branches[0]->items.get();
+            size_t n_leading = 0;
             for (const SchemaNode* b : other_branches) {
+                n_leading = (std::max)(n_leading, b->children.size());
                 if (b->min_items > min_it) min_it = b->min_items;
                 if (b->max_items >= 0 && (max_it < 0 || b->max_items < max_it)) max_it = b->max_items;
                 if (b->items && b->items->kind != SchemaNode::Any &&
@@ -335,13 +347,20 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
                 errors.push_back("minItems exceeds maxItems");
                 return "";
             }
-            if ((!item_schema || item_schema->kind == SchemaNode::Any) && min_it == 0 && max_it < 0) {
+            if (max_it >= 0) n_leading = (std::min)(n_leading, (size_t) max_it);
+            // a position takes the first branch that says what it is, else what the items are
+            std::vector<const SchemaNode*> leading(n_leading, item_schema);
+            for (size_t i = 0; i < n_leading; i++) {
+                for (const SchemaNode* b : other_branches) {
+                    if (i >= b->children.size() || b->children[i]->kind == SchemaNode::Any) continue;
+                    leading[i] = b->children[i].get();
+                    break;
+                }
+            }
+            if (leading.empty() && (!item_schema || item_schema->kind == SchemaNode::Any) && min_it == 0 && max_it < 0) {
                 return visit_primitive(rule_name, "array");
             }
-            const std::string sub_name = name + (name.empty() ? "" : "-");
-            std::string item_rule_name = item_schema ? visit(*item_schema, sub_name + "item") : prim("value");
-            int eff_max = max_it < 0 ? (std::numeric_limits<int>::max)() : max_it;
-            return add_rule(rule_name, "\"[\" space " + build_repetition(item_rule_name, min_it, eff_max, "\",\" space") + " space \"]\"");
+            return add_rule(rule_name, build_array_rule(leading, item_schema, min_it, max_it, name));
         }
         if (first_kind == SchemaNode::Number || first_kind == SchemaNode::Boolean || first_kind == SchemaNode::Null) {
             return visit(*other_branches[0], name);
@@ -351,13 +370,29 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
     return "";
 }
 
-std::string SchemaConverter::Impl::tuple_items(const SchemaNode& schema, const std::string& sub_name) {
-    std::string out;
-    for (size_t i = 0; i < schema.children.size(); i++) {
-        if (i > 0) out += " \",\" space ";
-        out += visit(*schema.children[i], sub_name + "tuple-" + std::to_string(i));
+std::string SchemaConverter::Impl::build_array_rule(const std::vector<const SchemaNode*>& leading, const SchemaNode* items, int min_items,
+                                                    int max_items, const std::string& name) {
+    const std::string sub_name = name + (name.empty() ? "" : "-");
+    const std::string item = items ? visit(*items, sub_name + "item") : "";
+    const int max = max_items < 0 ? (std::numeric_limits<int>::max)() : max_items;
+    if (leading.empty()) {
+        return "\"[\" space " + (items ? build_repetition(item, min_items, max, "\",\" space") : "") + " space \"]\"";
     }
-    return out;
+    const int n = (int) leading.size();
+    std::vector<std::string> values;
+    for (int i = 0; i < n; i++) values.push_back(visit(*leading[i], sub_name + "tuple-" + std::to_string(i)));
+    std::string rest;
+    if (items) rest = build_repetition("( \",\" space " + item + " )", (std::max)(0, min_items - n), max_items < 0 ? max : max - n);
+    // from min_items on, the array may end before each leading item
+    const int present = (std::min)(min_items, n);
+    for (int i = n; i-- > present;) {
+        rest = add_rule(sub_name + "tuple-" + std::to_string(i) + "-rest",
+                        "( " + std::string(i > 0 ? "\",\" space " : "") + values[i] + (rest.empty() ? "" : " " + rest) + " )?");
+    }
+    values.resize(present);
+    std::string body = join(values, " \",\" space ");
+    if (!rest.empty()) body += (body.empty() ? "" : " ") + rest;
+    return "\"[\" space " + body + " space \"]\"";
 }
 
 std::string SchemaConverter::Impl::visit(const SchemaNode& schema, const std::string& name) {
@@ -405,7 +440,8 @@ std::string SchemaConverter::Impl::visit(const SchemaNode& schema, const std::st
                                                          schema.keys_in_order, schema.keys_any_order));
         }
         case SchemaNode::Tuple: {
-            return add_rule(rule_name, "\"[\" space " + tuple_items(schema, sub_name) + " space \"]\"");
+            const int n = (int) schema.children.size();
+            return add_rule(rule_name, build_array_rule(raw_pointers(schema.children), nullptr, n, n, name));
         }
         case SchemaNode::Array: {
             if (schema.max_items >= 0 && schema.min_items > schema.max_items) {
@@ -415,15 +451,7 @@ std::string SchemaConverter::Impl::visit(const SchemaNode& schema, const std::st
             if (schema.children.empty() && schema.items->kind == SchemaNode::Any && schema.min_items == 0 && schema.max_items < 0) {
                 return visit_primitive(rule_name, "array");
             }
-            std::string item_rule_name = visit(*schema.items, sub_name + "item");
-            int max_items = schema.max_items < 0 ? (std::numeric_limits<int>::max)() : schema.max_items;
-            if (!schema.children.empty()) {
-                const int n = (int) schema.children.size();
-                const int more = schema.max_items < 0 ? max_items : max_items - n;
-                const std::string rest = build_repetition("( \",\" space " + item_rule_name + " )", std::max(0, schema.min_items - n), more);
-                return add_rule(rule_name, "\"[\" space " + tuple_items(schema, sub_name) + (rest.empty() ? "" : " " + rest) + " space \"]\"");
-            }
-            return add_rule(rule_name, "\"[\" space " + build_repetition(item_rule_name, schema.min_items, max_items, "\",\" space") + " space \"]\"");
+            return add_rule(rule_name, build_array_rule(raw_pointers(schema.children), schema.items.get(), schema.min_items, schema.max_items, name));
         }
         case SchemaNode::String: {
             if (!schema.pattern.empty()) return visit_pattern(schema.pattern, rule_name);
