@@ -521,6 +521,11 @@ class Workflows(unittest.TestCase):
             for m in re.finditer(r"uses: (\S+)", self.text(name)):
                 self.assertRegex(m.group(1), r"@[0-9a-f]{40}$")
 
+    def test_jobs_on_this_repository_s_own_settings_skip_on_a_fork(self):
+        for name in ("community-sync.yml", "release-discord.yml", "close-inactive.yml"):
+            with self.subTest(name=name):
+                self.assertRegex(self.text(name), r"\njobs:\n  [\w-]+:\n    if: github\.repository == 'jesdga95/basalt'(\n| && )")
+
     def test_review_trigger_is_owner_only(self):
         t = self.text("review.yml")
         for needle in ("github.event.comment.user.login == 'jesdga95'", "author_association == 'OWNER'",
