@@ -292,6 +292,22 @@ class QuotedMarkupTest(unittest.TestCase):
             self.assertEqual(calls, [], thinking)
             self.assertEqual(c.strip(), self.CALL.strip(), thinking)
 
+    def test_private_use_characters_are_not_control_tokens(self):
+        # an icon font's glyphs in a file the model writes: text, in every channel
+        icons = "".join(map(chr, range(0xF0E01, 0xF0E0B))) + "".join(frontend.LITERAL_TAGS.values())
+        tools = [{"name": "f", "parameters": {"type": "object", "properties": {"a": {"type": "string"}}}}]
+        text = (f"r{icons}</think>c{icons}<tool_call>\n<function=f>\n<parameter=a>\nup = \"{icons}\"\nmore\n</parameter>\n"
+                "</function>\n</tool_call>")
+        want = {"a": f'up = "{icons}"\nmore'}
+        for stream in (False, True):
+            for cut in range(len(controls(text)) + 1):
+                p = Qwen4().parser(True, tools, stream_tools=stream)
+                evs = p.feed(controls(text)[:cut]) + p.feed(controls(text)[cut:]) + p.finish()
+                r, c, calls = split(evs)
+                self.assertEqual((r, c, [x.arguments for x in calls]), ("r" + icons, "c" + icons, [want]), (stream, cut))
+                if stream:
+                    self.assertEqual(json.loads("".join(e.text for e in evs if e.kind == "tool_args")), want, cut)
+
     def test_markup_in_a_message_stays_plain_text_in_the_prompt(self):
         # the native encoder tokenizes message text with special tokens off; here the literal is marked and its span returned
         tags = frontend.literal_tags(("<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>"))
@@ -314,7 +330,7 @@ class QuotedMarkupTest(unittest.TestCase):
 
         for mark, tag in TAG_OF.items():
             escaped = json.dumps(mark)[1:-1]
-            # Raw PUA mark in ASCII-otherwise and CJK text.
+            # Raw mark in ASCII-otherwise and CJK text.
             self.assertEqual(_as_text(f"a{mark}b"), f"a{tag}b")
             self.assertEqual(_as_text(f"中文{mark}结束"), f"中文{tag}结束")
             # JSON-escaped mark inside an ASCII string and inside a non-ASCII string.

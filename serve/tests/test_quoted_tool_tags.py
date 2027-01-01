@@ -40,6 +40,14 @@ class QuotedToolTags(unittest.TestCase):
                     self.assertTrue(changed)
                     self.assertEqual(ids, [*text.encode()])
 
+    def test_icon_glyphs_beside_a_tag_stay_as_written(self):
+        glyphs = "".join(map(chr, range(0xF0001, 0xF1AF1)))       # the private-use range icon fonts draw
+        tags = literal_tags([f"<|control_{k}|>" for k in range(1000)])
+        marked, _, _ = mark_think_literals([{"role": "user", "content": glyphs + "<think>"}], None, tags)
+        text, plain = unmark_think_literals(marked[0]["content"], tags)
+        self.assertEqual(text, glyphs + "<think>")
+        self.assertEqual(plain, [(len(glyphs), len(text))])
+
     def test_the_tool_list_stays_text(self):
         tools = [{"name": "t", "description": "prints </tool_call>", "parameters": {}}]
         _, marked, changed = mark_think_literals([{"role": "user", "content": "x"}], tools, self.tags)

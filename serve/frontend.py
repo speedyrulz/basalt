@@ -263,18 +263,19 @@ def media_of(messages) -> list[dict]:
 
 
 # Literal think and vision tags in message text must stay plain text, but the tokenizer would turn them into
-# special tokens. Before rendering they are swapped for these private-use marks and encoded as ordinary text.
-THINK_TAGS = {"<think>": "\U000F0E01", "</think>": "\U000F0E02"}
+# special tokens. Before rendering they are swapped for these private-use marks and encoded as ordinary text. Icon fonts
+# draw glyphs at U+F0001 to U+F1AF0, so the marks sit above that range.
+THINK_TAGS = {"<think>": "\U000F3E01", "</think>": "\U000F3E02"}
 # vision markers are special only where the template writes them for an image item
-VISION_TAGS = {"<|vision_start|>": "\U000F0E03", "<|image_pad|>": "\U000F0E04", "<|vision_end|>": "\U000F0E05",
-               "<|video_pad|>": "\U000F0E06"}
+VISION_TAGS = {"<|vision_start|>": "\U000F3E03", "<|image_pad|>": "\U000F3E04", "<|vision_end|>": "\U000F3E05",
+               "<|video_pad|>": "\U000F3E06"}
 # The tool-call tags are special tokens the tokenizer matches in any text; a quoted one would hand the model the real
 # marker. An assistant message keeps its own, since a client replaying raw call text sends the tokens the model wrote.
-TOOL_LITERAL_TAGS = {"</tool_call>": "\U000F0E07", "<tool_call>": "\U000F0E08", "<tool_response>": "\U000F0E09",
-                     "</tool_response>": "\U000F0E0A"}
+TOOL_LITERAL_TAGS = {"</tool_call>": "\U000F3E07", "<tool_call>": "\U000F3E08", "<tool_response>": "\U000F3E09",
+                     "</tool_response>": "\U000F3E0A"}
 LITERAL_TAGS = {**THINK_TAGS, **VISION_TAGS, **TOOL_LITERAL_TAGS}
 THINK_MARKS = {v: k for k, v in LITERAL_TAGS.items()}
-CONTROL_MARK0 = 0xF0E10      # control-token marks start here
+CONTROL_MARK0 = 0xF3E10      # control-token marks start here
 
 
 def literal_tags(controls) -> dict[str, str]:
