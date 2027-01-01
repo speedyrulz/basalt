@@ -97,6 +97,16 @@ vm.runInNewContext(page() + `
 assert.deepEqual(JSON.parse(JSON.stringify(ctx.emptyState)), { logCount: 0, warnCount: 0, placeholder: ["No log lines yet."] });
 assert.deepEqual(JSON.parse(JSON.stringify(ctx.loadedState)), { logCount: 3, warnCount: 2, classes: ["", "warn", "err"], tickerLvl: "err" });
 
+// A redraw of the tabs hands the focus to the new button with the same key.
+{
+  const asked = [], focusCtx = { ...ctx, makeEl, CSS: { escape: x => x } };
+  focusCtx.document = { ...ctx.document, activeElement: { dataset: { t: "slots" }, isConnected: false } };
+  Object.assign(getEl("#tabs"), { contains: () => true, lastElementChild: makeEl(), querySelector: q => { asked.push(q); return null; } });
+  vm.runInNewContext(page() + `drawTabs({ queued: 1 }, [], [], 1, []);`, focusCtx);
+  assert.deepEqual(asked, ['[data-t="slots"]']);
+  els.delete("#tabs");
+}
+
 // Verify app.js tolerates restricted sessionStorage (private mode / sandboxed iframe).
 const restrictedCtx = {
   ...ctx,

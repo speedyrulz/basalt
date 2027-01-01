@@ -34,6 +34,7 @@ function makeEl(id = "") {
     getAttribute(k) { return attrs[k] ?? null; },
     focus() { this.focused++; },
     blur() { this.blurred++; },
+    contains: () => false,
     scrollIntoView() {},
     remove() {},
     select() {},
@@ -68,6 +69,7 @@ function bootMonitor({ fetchImpl, i18nOverride, bar } = {}) {
     Date,
     encodeURIComponent,
     isSecureContext: true,
+    CSS: { escape: x => x },
     navigator: { clipboard: { writeText: async txt => { copiedText = txt; } } },
     matchMedia: () => ({ matches: false }),
     setTimeout: () => 1,
@@ -88,6 +90,7 @@ function bootMonitor({ fetchImpl, i18nOverride, bar } = {}) {
       },
     },
   };
+  vm.runInNewContext(/const FOCUS_KEYS[\s\S]*?\n}\r?\n/.exec(web("topbar.js"))[0], ctx);   // the one helper of topbar.js this view uses
   // Expose the reader inside its closure only in this test context.
   const source = web("monitor.js").replace("return { start, stop, unlocked, state };", `
     globalThis.reader = { turns, counts, plain, call, turn, readView, toolsView, rawView, colophon, side,
@@ -459,6 +462,27 @@ const reqRecord = (id, extra = {}) => ({
     snap = { live: { state: "idle" } };
     m.view.state(snap);
     assert.ok(meta().every(x => !x.includes("model-a1")), "back to one model: the names go");
+    m.view.stop();
+  }
+
+  /* ---- 5. a redraw hands the focus to the new tab or row, and the list's keys take it along ---- */
+  {
+    const listData = { requests: [reqRecord("r1"), reqRecord("r2")], capacity: 50, in_flight: 0 };
+    const m = bootMonitor({ fetchImpl: async url => okJson(url === "api/monitor" ? listData : reqRecord(url.split("=")[1])) });
+    m.view.start();
+    await flush();
+    const asked = [];
+    for (const sel of ["#mtabs", "#rows"]) Object.assign(m.getEl(sel), { contains: () => true, querySelector: q => { asked.push(q); return makeEl(); } });
+    m.ctx.document.activeElement = { dataset: { t: "tools" }, isConnected: false, closest: () => null };
+    m.clickTab("tools");
+    assert.deepEqual(asked, ['[data-t="tools"]'], "the focused tab");
+    asked.length = 0;
+    m.ctx.document.activeElement = { dataset: { id: "r1" }, isConnected: false, closest: () => m.getEl("#rows") };
+    const row = makeEl(), find = m.ctx.document.querySelector;
+    m.ctx.document.querySelector = sel => sel === '.mon-row[data-id="r2"]' ? row : find(sel);
+    m.fireKey("j", { closest: () => null });
+    assert.deepEqual(asked, ['[data-id="r1"]'], "the focused row");
+    assert.equal(row.focused, 1, "j moves the focus with the selection");
     m.view.stop();
   }
 

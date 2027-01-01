@@ -25,7 +25,7 @@ const sec = s => typeof s !== "number" ? null : s < 60 ? BTI18N.t('monitor.secon
 const ms = s => typeof s !== "number" ? null : s < 1 ? BTI18N.t('monitor.milliseconds', { n: Math.round(s * 1000) }) : BTI18N.t('monitor.seconds', { n: s.toFixed(2) });
 const clock = t => new Date(t * 1000).toLocaleTimeString(BTI18N.tag, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const wall = r => r.wallclock_s ?? Date.now() / 1000 - r.started_at;
-const set = (el, html) => { if (el._h !== html) { el.innerHTML = html; el._h = html; } };
+const set = (el, html) => { if (el._h !== html) { keepFocus(el, () => { el.innerHTML = html; }); el._h = html; } };
 const headers = () => apiKey() ? { Authorization: `Bearer ${apiKey()}` } : {};
 const phone = () => matchMedia("(max-width: 760px)").matches;
 // several models loaded (the state stream then carries each one's run): each row names its model
@@ -264,7 +264,9 @@ async function refresh() {
 function select(id, open) {
   if (id !== selected) { selected = id; detail = null; drawDetail(); pull(id); }
   drawList();
-  $(`.mon-row[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
+  const row = $(`.mon-row[data-id="${id}"]`);
+  row?.scrollIntoView({ block: "nearest" });
+  if (document.activeElement?.closest?.("#rows")) row?.focus({ preventScroll: true });     // the keys move the focus with the selection
   if (open) { $("#read").classList.add("open"); $("#read").scrollTop = 0; }
 }
 function move(step) {

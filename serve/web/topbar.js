@@ -36,6 +36,17 @@ function bestRead(best, reqs) {
   return top ? { tok_s: readRate(top), id: top.id, read_tokens: readOf(top), time: top.time, recent: true } : null;
 }
 
+/* ---- a redraw that replaces elements: the focused control's successor, the one with the same key, takes the focus over. `scroll`:
+   it may be scrolled into view ---- */
+const FOCUS_KEYS = ["k", "t", "id", "open"];
+function keepFocus(el, write, scroll = false) {
+  const f = document.activeElement, key = f && el.contains(f) ? FOCUS_KEYS.find(k => f.dataset[k] != null) : null;
+  write();
+  if (!key || f.isConnected) return;
+  const next = el.querySelector(`[data-${key}="${CSS.escape(f.dataset[key])}"]`);
+  if (next && !next.disabled) next.focus({ preventScroll: !scroll });
+}
+
 /* ---- a streamed endpoint (server-sent state or logs): one connection, retried every 2 s, key in the headers, never in the URL ---- */
 function stream(path, receive, status, getKey) {
   let controller = null, retry = null, stopped = false, paused = false;
@@ -287,7 +298,7 @@ const BTBar = (function () {
     const menu = (k, label, svg, pop) => `<div class="dd"${open === k ? " data-open" : ""}>${icon(k, label, svg, `data-dd="${k}" aria-haspopup="menu" aria-expanded="${open === k}"`)}${open === k ? pop(v) : ""}</div>`;
     const chatOpen = typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen();
     return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></a>${verTag()}<span class="sep"></span>`
-      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a></nav>`
+      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console" data-k="nav:console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests" data-k="nav:requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a></nav>`
       + `<span class="grow"></span><div class="dd model"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="sep"></span>`
       + `<div class="tools">${icon("chat", t("topbar.chat"), ICO.chat, `data-act="chat" aria-expanded="${chatOpen}" aria-controls="chat"`)}${menu("share", t("topbar.share"), ICO.share, sharePop)}`
       + (restart ? icon("restart", t("topbar.restart"), ICO.restart, 'data-act="config" aria-haspopup="dialog"', Date.now() - restart < 500 ? " rs in" : " rs") : "")
@@ -299,9 +310,7 @@ const BTBar = (function () {
     const h = markup();
     if (h === last) return;
     last = h;
-    const was = document.activeElement && top.contains(document.activeElement) ? document.activeElement.dataset.k : null;
-    top.innerHTML = h;
-    if (was) { const el = top.querySelector(`[data-k="${CSS.escape(was)}"]`); if (el && !el.disabled) el.focus(); }
+    keepFocus(top, () => { top.innerHTML = h; }, true);
   }
   function closeAll() { if (open) { open = null; render(); } }
 

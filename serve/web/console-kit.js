@@ -11,7 +11,7 @@ const gib = n => num(n) ? (n / 1024 ** 3).toFixed(1) : "-";
 const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ESC[c]);
 const drawn = new WeakMap();
-const html = (el, h) => { if (drawn.get(el) !== h) { el.innerHTML = h; drawn.set(el, h); } };   // skip unchanged redraws
+const html = (el, h) => { if (drawn.get(el) !== h) { keepFocus(el, () => { el.innerHTML = h; }); drawn.set(el, h); } };   // skip unchanged redraws
 const text = (el, v) => { if (el.textContent !== v) el.textContent = v; };
 // a tooltip re-written with the same words still fires an attribute mutation every tick: only write what changed
 const title = (el, v) => { if (el.title !== v) el.title = v; };

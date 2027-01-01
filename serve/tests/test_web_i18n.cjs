@@ -371,6 +371,7 @@ for (const f of ["index.html"]) {
   ctx.BTBar.update({ live: { state: "idle", slots: {} }, engine: {}, models: [] });
   assert.ok(bar.innerHTML.includes(">Console<") && bar.innerHTML.includes(">Requests<"), bar.innerHTML);
   assert.ok(!bar.innerHTML.includes('class="ver'));
+  for (const k of ["nav:console", "nav:requests"]) assert.ok(bar.innerHTML.includes(`data-k="${k}"`), `${k}: a redraw finds the focused link by its key`);
   // the build tag: from the state's build, idle with no engine facts; the version, the commit beside it for the hover
   ctx.BTBar.update({ live: { state: "idle", slots: {} }, engine: {}, models: [], build: { version: "0.8.0", commit: "4503d9a78a" } });
   assert.ok(bar.innerHTML.includes('aria-label="v0.8.0 (4503d9a78a), Copy version and commit"'), bar.innerHTML);
