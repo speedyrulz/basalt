@@ -64,7 +64,7 @@ setups use (never above `maxContext`; a card that holds less takes less). An ent
 | [Mistral 5 Nano](mistral5.md) | yes; `[TOOL_CALLS]` tools | `low`, `high` (default), `max`; `none` is `low`; a number is refused | `--vision dynamic` only | no |
 | [Muse Glimmer 1.5](museglimmer.md) | yes; `<atem:function_calls>` tools | `low`, `medium`, `high`, `xhigh`; `max` is `xhigh`, `none` is `low`, a number the nearest | `--vision dynamic` only | yes, `--vision dynamic` |
 
-## KV cache, slots and cards
+## Slots, cards and cache
 
 | Model | `--kv` | Parallel slots | Cards by default | `gpu-mode peer` | `gpu-mode split` | `gpu-mode tensor` |
 | --- | --- | --- | --- | --- | --- | --- |
