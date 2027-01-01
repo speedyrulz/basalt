@@ -18,7 +18,8 @@ On Windows or Linux send `POST /pause` with `{"unload":true}`. New inference and
 Check `unload` even on HTTP 200. A `busy` value means previously admitted work may still use GPU resources.
 Wait for outstanding requests to drain and retry until `unloaded` or `not loaded`. Remain paused throughout
 external GPU use. Send `POST /wake` with `{}` to resume admission. Weights reload on demand.
-Unloading discards live engine state.
+Unloading discards live engine state. With [`--web-port`](#the-page-on-its-own-port---web-port), `/pause` and `/wake` are on the
+page's port, not the API's.
 
 ## Concurrent requests
 
@@ -244,12 +245,15 @@ no line when it parks (DeepSeek) shows them after its first restore, without evi
 ## The page on its own port: `--web-port`
 
 `--web-port N` puts the page on a listener of its own (`--web-host`, default `127.0.0.1`), so the APIs
-can be published (a tunnel, `--host 0.0.0.0`) while the page stays on this PC. The page's port serves the page, `/web/*`,
-the fonts, `/api-monitor`, `/status`, the page's data (`/api/state/stream`, `/api/logs`, `/api/monitor`, the chat's routes) and
-the model controls (`/load`, `/unload`, `/sleep`, `/wake`, `/v1/load`, `/v1/unload`, `/models/load`, `/models/unload`,
-`/v1/vram`, `/v1/trace`, `/v1/cache/clear`, `/api/pricing`, `/api/totals-reset`). `--port` serves everything else: `/v1/*`, the Anthropic
-paths, Kobold, the tokenizer routes, `/metrics`, `/props`, `/slots`. Each answers 404 for the other's routes;
-`/health` and `/api/health` answer on both. `--api-key` guards both as on one port: the page loads without it, its data
+can be published (a tunnel, `--host 0.0.0.0`) while the page stays on this PC. Each port answers 404 for the other's routes:
+
+| Answers on | Routes |
+| --- | --- |
+| the page's port only | the page, `/web/*`, the fonts, `/api-monitor`, `/status`; the page's data (`/api/state/stream`, `/api/logs`, `/api/logs/stream`, `/api/monitor`, `/api/monitor/clear`, `/api/pricing`, `/api/totals-reset`); the chat's routes (`/api/docs/*`, `/api/salty/*`) and the config editor's (`/api/config/*`); the model controls (`/load`, `/unload`, `/sleep`, `/wake`, `/pause`, `/v1/load`, `/v1/unload`, `/models/load`, `/models/unload`, `/v1/vram`, `/v1/trace`, `/v1/cache/clear`) |
+| `--port` only | everything else: the rest of `/v1/*`, the Anthropic paths, Kobold, the tokenizer routes, `/metrics`, `/props`, `/slots` |
+| both | `/health`, `/api/health`, `/openapi.json`, `/docs`, `/redoc` |
+
+`--api-key` guards both as on one port: the page loads without it, its data
 needs it. The chat, Salty and the Benchmark call `--port` at the host the browser opened the page by (or at `--host` when
 that is one address other than `--web-host`), and the API port lets the page in through CORS without a `--cors-origin`.
 `--open` opens the page's port. A port in use stops the start, naming its flag, and so do `--web-port` equal to `--port`
