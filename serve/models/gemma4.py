@@ -463,19 +463,28 @@ class Gemma4Parser:
         return out
 
 
+# The template looks ahead from every message for the next one that is no tool result, and goes on to the end of the
+# conversation after it found one. Ending both loops there keeps the text and the time linear in the messages.
+_LOOK_AHEAD = (("{%- if ns_tool_scan.stopped -%}", "{%- if ns_tool_scan.stopped -%}{%- break -%}"),
+               ("{%- if not next_nt.found -%}", "{%- if next_nt.found -%}{%- break -%}{%- else -%}"))
+
+
 class _Renderer:
-    """The model's template, with three things done for it.
+    """The model's template, with four things done for it.
     Each tool result is tied to its call: the template names a result after the call whose id it carries, and the server
     drops the ids after ordering a turn's results by their calls, so the n-th result of a run gets the id of the turn's
     n-th call (a call with no id gets one made up).
     The server hands the template each tool as its bare function object; this template reads the OpenAI wrapper around
     it, `{"type": "function", "function": {...}}`.
     Every image the template writes as `<|image|>` becomes the block the model reads, `<|image>` ... `<image|>`, which
-    the server expands to one pad per row."""
+    the server expands to one pad per row.
+    Its look-ahead loops end where they have their answer (_LOOK_AHEAD)."""
 
     def __init__(self, source: str):
-        self.inner = frontend.ChatTemplate(source)
         self.source = source
+        for loop, ending in _LOOK_AHEAD:
+            source = source.replace(loop, ending)
+        self.inner = frontend.ChatTemplate(source)
 
     def render(self, messages, tools=None, add_generation_prompt=True, **kwargs):
         out, calls, n = [], [], 0

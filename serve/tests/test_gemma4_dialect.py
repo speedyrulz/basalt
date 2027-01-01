@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.engine.mock import MockEngine
-from serve.frontend import openai_to_messages
+from serve.frontend import ChatTemplate, openai_to_messages
 from serve.models import dialect_for, gemma4
 from serve.models.gemma4 import (BOS, CALL, CALL_END, CHANNEL, CLOSE, END_TURN, EOS, HEAD, IMAGE, IMAGE_END, IMAGE_PAD,
                                  OWN_TOKENS, QUOTE, RESPONSE, Gemma4, Gemma4Parser)
@@ -93,6 +93,29 @@ class Reference(unittest.TestCase):
         self.assertEqual(render(msgs), THINK + "Be brief.<turn|>\n" + TURN_USER + "<|turn>model\n")
         self.assertEqual(render(msgs, enable_thinking=False),
                          BOS + "<|turn>system\nBe brief.<turn|>\n" + TURN_USER + "<|turn>model\n" + EMPTY)
+
+    def test_a_long_conversation_renders_in_linear_steps(self):
+        turn = [USER, {"role": "assistant", "content": "", "tool_calls": [
+                    {"function": {"name": "f", "arguments": {}}}, {"function": {"name": "f", "arguments": {"n": 1}}}]},
+                {"role": "tool", "content": "one"}, {"role": "tool", "content": "two"}, {"role": "assistant", "content": "ok"}]
+        written = ChatTemplate(OFFICIAL)
+        steps = []
+        for turns in (10, 20):
+            template, seen = Gemma4().template(OFFICIAL), []
+
+            def counted(*args):
+                for i in range(*args):
+                    seen.append(i)
+                    yield i
+            msgs, plain = turn * turns, Gemma4().template(OFFICIAL)
+            plain.inner = written
+            template.inner.template.globals["range"] = counted
+            for kwargs in ({}, {"enable_thinking": True}, {"preserve_thinking": True}):
+                for end in range(len(turn)):            # the conversation ending on each kind of message
+                    part = msgs[:len(msgs) - end]
+                    self.assertEqual(template.render(part, tools=TOOLS, **kwargs), plain.render(part, tools=TOOLS, **kwargs))
+            steps.append(len(seen))
+        self.assertLess(steps[1], 2.2 * steps[0])
 
     def test_a_conversation_drops_earlier_thinking(self):
         msgs = [USER, {"role": "assistant", "content": "Hello.", "reasoning_content": "old thoughts"},
