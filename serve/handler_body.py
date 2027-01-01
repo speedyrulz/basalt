@@ -54,10 +54,21 @@ def _checked_max_tokens(req: dict, *keys: str) -> int:
     return picked
 
 
+TOO_DEEP = "the request's JSON is nested too deeply"
+
+
+def _parsed_json(body: bytes):
+    """The JSON a client sent, or the ValueError that says what is wrong with it."""
+    try:
+        return json.loads(body)
+    except RecursionError:
+        raise ValueError(TOO_DEEP) from None
+
+
 def _json_object(body: bytes) -> dict:
     """A request body as a JSON object: the body's own JSON error (a ValueError, its message as it was) or
     "send a JSON object" for JSON that is not an object."""
-    req = json.loads(body)
+    req = _parsed_json(body)
     if not isinstance(req, dict):
         raise ValueError("send a JSON object")
     return req

@@ -27,7 +27,7 @@ from serve.startup import RETRY_AFTER_S
 from serve.service_core import QUEUE_BEAT_S
 from serve.service import Service
 from serve.util.ui_state import stream_state
-from serve.handler_body import HTTP_HEAD_S, BadBody, _json_object, body_reading
+from serve.handler_body import HTTP_HEAD_S, TOO_DEEP, BadBody, _json_object, body_reading
 from serve.handler_chat import ChatRoutes
 from serve.handler_pages import CONFIG_ROUTES, CONTROL_BODY_MAX, page_routes
 from serve.handler_raw import RawRoutes, stream_request
@@ -870,6 +870,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(400, {"error": {"type": "invalid_request_error", "message": e.anthropic_text()}})
                 else:
                     self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+            except RecursionError:                           # parsed, but too deep to check or to render
+                self._json(400, responses_error_body(TOO_DEEP) if path == "/v1/responses"
+                           else {"error": {"type": "invalid_request_error", "message": TOO_DEEP}})
             except ModelBusy as e:
                 self._json(409, {"error": {"type": "model_busy", "message": str(e)}})
             except ServerStarting as e:

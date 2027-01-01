@@ -43,7 +43,8 @@ class ClientShapes(unittest.TestCase):
         cls.httpd.server_close()
 
     def post(self, path, body):
-        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        req = urllib.request.Request(self.base + path, data=data,
                                      headers={"Content-Type": "application/json", "anthropic-version": "2023-06-01"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -54,6 +55,28 @@ class ClientShapes(unittest.TestCase):
 
     def prompt_text(self):
         return bytes(i for i in self.engine.last_ids if i < 256).decode("utf-8", "replace")
+
+    def test_json_nested_too_deeply_is_a_400(self):
+        deep = b"[" * 100_000 + b"]" * 100_000
+        schema = b'{"properties":{"a":' * 600 + b"{}" + b"}}" * 600              # parsed, then too deep to render
+        user = b'{"model":"basalt","max_tokens":20,"messages":[{"role":"user","content":"hi"}],"tools":['
+        for path, body in (("/v1/chat/completions", b'{"model":"basalt","messages":' + deep + b"}"),
+                           ("/v1/messages", b'{"model":"basalt","messages":' + deep + b"}"),
+                           ("/v1/responses", b'{"model":"basalt","input":' + deep + b"}"),
+                           ("/tokenize", b'{"content":' + deep + b"}"),
+                           ("/v1/chat/completions", user + b'{"type":"function","function":{"name":"f","parameters":'
+                            + schema + b"}}]}"),
+                           ("/v1/messages", user + b'{"name":"f","input_schema":' + schema + b"}]}")):
+            with self.subTest(path=path, size=len(body)):
+                status, b = self.post(path, body)
+                self.assertEqual((status, b["error"]["type"]), (400, "invalid_request_error"), b)
+                self.assertIn("nested too deeply", b["error"]["message"])
+
+    def test_a_past_call_nested_too_deeply_goes_in_as_written(self):
+        from serve.api.responses import input_messages
+        written = '{"a":' + "[" * 100_000
+        messages = input_messages({"input": [{"type": "function_call", "call_id": "c", "name": "f", "arguments": written}]})
+        self.assertEqual(messages[0]["tool_calls"][0]["function"]["arguments"], {"arguments": written})
 
     def test_query_string(self):
         body = {"model": "basalt", "max_tokens": 20, "messages": [{"role": "user", "content": "hi"}]}
