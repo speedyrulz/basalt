@@ -47,8 +47,8 @@ const int kMaxPatternDepth = 100;
 const int kMaxSchemaDepth = 512;
 
 // Bounds on an object with a choice of required properties: its states, and the rules for them in any order.
-const size_t kMaxRequiredStates = 16;
-const size_t kMaxRequiredRules = 128;
+const size_t kMaxRequiredStates = 32;
+const size_t kMaxRequiredRules = 256;
 
 /// One open schema; throws past kMaxSchemaDepth.
 struct SchemaDepth {

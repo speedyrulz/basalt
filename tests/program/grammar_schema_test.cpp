@@ -749,6 +749,9 @@ static void test_required_choices() {
         "anyOf":[{"required":["a","b"]},{"required":["c","d"]},{"required":["a","b","c"]}]})");
     CHECK(lists && ok(lists, R"({"a":1,"b":1})") && ok(lists, R"({"c":1,"d":1})") && ok(lists, R"({"a":1,"c":1,"d":1})") && ok(lists, R"({"a":1,"b":1,"d":1})"));
     CHECK(lists && !ok(lists, "{}") && !ok(lists, R"({"a":1})") && !ok(lists, R"({"a":1,"c":1})") && !ok(lists, R"({"b":1,"d":1})"));
+    auto three = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"},"d":{"type":"integer"},"e":{"type":"integer"},"f":{"type":"integer"}},
+        "anyOf":[{"required":["a","b"]},{"required":["c","d"]},{"required":["e","f"]}]})");
+    CHECK(three && ok(three, R"({"e":1,"f":1})") && ok(three, R"({"a":1,"c":1,"d":1})") && !ok(three, "{}") && !ok(three, R"({"a":1,"c":1,"e":1})"));
     auto all = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"}},"anyOf":[{"required":["c","b","a"]}]})");
     CHECK(all && ok(all, R"({"a":1,"b":1,"c":1})") && !ok(all, "{}") && !ok(all, R"({"a":1,"b":1})") && !pre(all, R"({"a":1,"c")") && !pre(all, R"({"b")"));
     // long lists beside many single ones cost no time of their own: the properties still hold

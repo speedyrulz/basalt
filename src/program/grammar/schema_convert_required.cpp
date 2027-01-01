@@ -1,5 +1,6 @@
 // src/program/grammar/schema_convert_required.cpp - objects completed by an anyOf of required lists, and the key order.
 #include "schema_convert_internal.hpp"
+#include "basalt/log.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -106,7 +107,9 @@ RequiredStates required_states(const std::vector<std::string>& properties, const
     std::map<State, size_t> ids{{State{}, 0}};
     // the alternatives are left to the client past the limit, the properties still hold
     size_t work = 1000000;
-    return number_states(start, limit, properties.size(), work, ids, states) ? states : nothing;
+    if (number_states(start, limit, properties.size(), work, ids, states)) return states;
+    basalt::log::warn("basalt grammar", "a JSON schema has too many combinations of required properties, leaving the choice out");
+    return nothing;
 }
 
 }  // namespace schema_convert_detail
