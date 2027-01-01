@@ -173,6 +173,8 @@ Flow Request::parse() {
     else if (!std::isfinite(req_dyna_exp) || req_dyna_exp < 0.0f) bad = "dyna_exp: a number >= 0";
     else if (!std::isfinite(req_smooth_factor) || req_smooth_factor < 0.0f) bad = "sm_f: a number >= 0";
     else if (!std::isfinite(req_smooth_curve)) bad = "sm_c: a number";
+    else if (!(req_relax >= 0.0f && req_relax <= 1.0f)) bad = "relax: 0..1";
+    else if (req_logprobs < -1 || req_logprobs > kMaxTopLogprobs) bad = "logprobs: 0 to 20 alternatives";
     else if (!runtime_.o.more_samplers &&
              ((req_tfs > 0.0f && req_tfs < 1.0f) || (req_typical > 0.0f && req_typical < 1.0f) || req_top_a > 0.0f ||
               req_xtc_prob > 0.0f || req_dyna_low != req_dyna_high || req_smooth_factor > 0.0f))
@@ -189,8 +191,6 @@ Flow Request::parse() {
         if (req_top_k <= 0 || req_top_k > basalt::kernels::kSamplerNarrowMax)
             bad = "dyna_lo/dyna_hi, sm_f: the dynamic temperature needs top_k 1..64";
     }
-    else if (!(req_relax >= 0.0f && req_relax <= 1.0f)) bad = "relax: 0..1";
-    else if (req_logprobs < -1 || req_logprobs > kMaxTopLogprobs) bad = "logprobs: 0 to 20 alternatives";
     if (bad != nullptr) {
         std::printf("ERR sampling %s\n", bad);
         return Flow::next;

@@ -1,5 +1,5 @@
 // tests/program/decode_stage_test.cpp - the stage a stall report names while a lone request runs (CPU only): the prompt
-// while it is read, then each decode window by its position.
+// while it is read, then each decode window by its position; and the sampling values that are refused before any of it.
 #include "session_runtime.hpp"
 
 #include <cstdio>
@@ -47,7 +47,7 @@ int main() {
     basalt::model::Started started;
     started.model = std::make_unique<FakeModel>();
     auto session = std::make_unique<FakeSession>();
-    const std::vector<std::string>& stages = session->stages;
+    std::vector<std::string>& stages = session->stages;
     started.sessions.push_back(std::move(session));
     SessionRuntime rt(opts, model_file, err, started);
     rt.policy.emplace(1, 0.03, false, false);
@@ -63,6 +63,19 @@ int main() {
         std::printf("FAIL: the stages were\n");
         for (const std::string& s : stages) std::printf("  %s\n", s.c_str());
         return 1;
+    }
+
+    // relax= and logprobs= keep their ranges beside the extra samplers
+    rt.o.more_samplers = true;
+    for (const char* sampler : {"", "tfs=0.5 top_k=10 ", "sm_f=0.2 top_k=10 "}) {
+        for (const char* value : {"logprobs=65", "logprobs=-2", "relax=1.5", "relax=nan"}) {
+            stages.clear();
+            rt.line = std::string("GEN 3 ") + sampler + value + " 1,2,3,4";
+            if (SessionRequest(rt).execute() != Flow::next || !stages.empty()) {
+                std::printf("FAIL: '%s' ran\n", rt.line.c_str());
+                return 1;
+            }
+        }
     }
     std::printf("decode_stage_test: ok\n");
     return 0;
