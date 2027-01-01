@@ -5,7 +5,7 @@ the process, so a restart loses them. This module keeps them in a small JSON fil
 read when the server starts and written when a request ends. Pricing turns those counts into a dollar
 figure: what an API would have charged for the same work.
 
-    python -m unittest serve.totals -v
+    python -m unittest serve.tests.test_totals_paths serve.tests.test_totals_uptime -v
 """
 from __future__ import annotations
 import json
@@ -129,7 +129,7 @@ def totals_cost(totals: dict, in_per_million=0, out_per_million=0,
 
 def totals_with_cost(totals: dict, in_per_million=0, out_per_million=0,
                      cache_write_per_million=None, cache_hit_per_million=None) -> dict:
-    """Add the prices and computed cost to a copy of totals for the /metrics response."""
+    """Add the prices and computed cost to totals for the /metrics response."""
     plain = in_per_million or 0
     totals["cost_input_per_million"] = plain
     totals["cost_output_per_million"] = out_per_million or 0
