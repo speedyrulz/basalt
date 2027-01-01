@@ -268,6 +268,6 @@ after each header change.
 ## Numerics across the two builds
 
 The CPU expert kernels are compiled by MSVC on Windows and GCC on Linux, AVX2 and AVX-512 on x86-64 and NEON on Arm64. On one
-commit, `expert_parity` and `pool_test` give 0 failures on both, and the pool output matches the serial run bit for bit.
+commit, `native_expert_parity` and `pool_native_test` give 0 failures on both, and the pool output matches the serial run bit for bit.
 
 Greedy tokens can differ across the builds. One build matches itself run to run, so the difference is the host compiler's CPU expert code. Quality of the Windows build has not been run ([quality](precision/quality-suite.md)).
