@@ -139,7 +139,6 @@ struct KvDiskCounters {
     uint64_t bytes_written = 0;
     uint64_t read_batches = 0;
     uint64_t write_batches = 0;
-    uint64_t ring_copies = 0;
     uint64_t prefetch_reads = 0;
     uint64_t prefetch_hits = 0;
     uint64_t prefetch_batches = 0;
@@ -243,9 +242,6 @@ public:
     KvDiskBytes actual_bytes() const;
     /// Test helper: truncates the open backing file handle (works with delete-on-close / unlinked files).
     bool truncate_backing_for_test(uint64_t bytes, std::string& err);
-
-    /// Internal: called by `kv_stream_resolve_disk` on ring-only copies if tracked, or test accounting.
-    void note_ring_copies(uint64_t n);
 
 private:
     struct LayerState {
