@@ -38,6 +38,13 @@ int main() {
     check("digits_5_right_aligned", "12345", {"12", "345"});
     check("digits_6_right_aligned", "123456", {"123", "456"});
     check("digits_7_right_aligned", "1234567", {"1", "234", "567"});
+    // superscripts, circled numbers and fractions are numbers but no decimal digits
+    check("digits_superscript", "100² km", {"100", "²", " km"});
+    check("digits_4_superscript", "1000² m", {"1", "000", "²", " m"});
+    check("digits_circled", "2024①②", {"2", "024", "①②"});
+    check("number_between_digits", "12½1234", {"12", "½", "1", "234"});
+    check("number_before_letters", "x²+y³a", {"x", "²", "+y", "³", "a"});
+    check("digits_arabic_indic", "١٢٣٤٥", {"١٢", "٣٤٥"});
     check("mixed_text_digits", "ERNIE 5.5 has 280000 params", {"ERNIE", " ", "5", ".", "5", " has", " ", "280", "000", " params"});
     check("cjk_isolated", "Hello世界12345!", {"Hello", "世界", "12", "345", "!"});
     check("punct_letter", "foo.bar", {"foo", ".bar"});
