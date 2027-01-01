@@ -39,6 +39,12 @@ def test_container_image_ships_every_release_tree():
     assert trees <= set(readable)
 
 
+def test_container_build_gets_no_local_build_output():
+    root = Path(__file__).parents[1]
+    ignored = {line.strip().strip("/") for line in (root / ".gitignore").read_text(encoding="utf-8").splitlines()}
+    assert {"build*", "bin"} <= ignored & set((root / ".dockerignore").read_text(encoding="utf-8").splitlines())
+
+
 def folder(tmp_path):
     a, meta = tmp_path / "a", tmp_path / "meta"
     a.mkdir(); meta.mkdir()
