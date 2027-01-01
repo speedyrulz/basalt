@@ -29,7 +29,14 @@ OWN_TOKENS = ("<|endoftext|>", "<|message_user|>", HEADER, "<|message_system|>",
 MARK0 = 0xF2400                         # the marks of the dialect's own tokens while a message is rendered
 MAX_EFFORT = 0.99
 _NAME = re.compile(r'\s*\{\s*"name"\s*:\s*("(?:[^"\\]|\\.)*")')   # a call object's own name, first key
-_ARGS = re.compile(r'"args"\s*:')
+# ... and up to its arguments, as its first key or right behind the name: the same key deeper in the object is another's
+_ARGS = re.compile(r'\s*\{\s*(?:"name"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"arg(?:ument)?s"\s*:')
+
+
+def _args_of(obj: dict):
+    """A call object's arguments, under either of the names the model gives them: none when it holds nothing but the call's
+    name, and None when what it holds beside the name is under neither, so the arguments cannot be told."""
+    return next((v for k, v in obj.items() if k in ("args", "arguments")), {} if obj.keys() <= {"name"} else None)
 
 
 class _Blocks:
@@ -158,7 +165,7 @@ class _Blocks:
     def _args_text(self) -> str | None:
         """The arguments' JSON text read so far, once the `{"name":...,"args":` prefix has passed."""
         if not self.head:
-            m = _ARGS.search(self.raw)
+            m = _ARGS.match(self.raw)
             if not m:
                 return None
             self.head = self.raw[:m.end()]
@@ -203,7 +210,7 @@ class _Blocks:
             obj = None
         name = obj.get("name") if isinstance(obj, dict) and isinstance(obj.get("name"), str) else ""
         name = name or self.call.name
-        args = obj.get("args", {}) if isinstance(obj, dict) else None if self.raw.strip() else {}
+        args = _args_of(obj) if isinstance(obj, dict) else None if self.raw.strip() else {}
         if not name or not isinstance(args, dict):
             # no name, or arguments that cannot be read: text. What was streamed of the arguments stays open
             out.append(Event("content", TOOL_JSON + self.raw))
@@ -225,7 +232,7 @@ class _Blocks:
             obj = frontend.FINITE_JSON.decode(self.raw)
         except (ValueError, RecursionError):
             return False
-        return isinstance(obj, dict) and isinstance(obj.get("args"), dict) \
+        return isinstance(obj, dict) and isinstance(_args_of(obj), dict) \
             and bool(obj.get("name") if isinstance(obj.get("name"), str) else self.call.name)
 
     # ------------------------------------------------------------------ interface

@@ -103,6 +103,27 @@ class Native(unittest.TestCase):
                     self.assertEqual("".join(e.text for e in events if e.kind == "content"),
                                      "On it." + TOOL_JSON + body + "Done.", (args, stream, cut))
 
+    def test_the_arguments_under_their_other_name(self):
+        for body, want in (('{"name":"edit_file","arguments":{"path":"b"}}', {"path": "b"}),
+                           ('{"arguments":{"path":"b"},"name":"edit_file"}', {"path": "b"}),
+                           ('{"name":"edit_file","arguments":{"args":{"path":"b"}}}', {"args": {"path": "b"}}),
+                           ('{"name":"edit_file","id":1,"args":{"path":"b"}}', {"path": "b"}), ('{"name":"edit_file"}', {})):
+            for end in (END, ""):
+                for stream in (True, False):
+                    for width in WIDTHS:
+                        events = run(HEADER + "edit_file" + TOOL_JSON + body + end, width, stream_tools=stream)
+                        self.assertEqual([e.call.arguments for e in events if e.kind == "tool_call"], [want], body)
+                        if stream:
+                            self.assertEqual(json.loads("".join(e.text for e in events if e.kind == "tool_args")), want, body)
+
+    def test_a_call_with_no_arguments_to_be_told_is_text(self):
+        for body in ('{"path":"b"}', '{"name":"edit_file","path":"b"}', '{"name":"edit_file","input":{"args":{"path":"b"}}}'):
+            for stream in (True, False):
+                for width in WIDTHS:
+                    events = run(HEADER + "edit_file" + TOOL_JSON + body + END, width, stream_tools=stream)
+                    self.assertFalse([e for e in events if e.kind in ("tool_call", "tool_args")], body)
+                    self.assertEqual("".join(e.text for e in events if e.kind == "content"), TOOL_JSON + body)
+
     def test_a_call_cut_off_inside_its_arguments_is_not_a_call(self):
         for reply in (HEADER + "edit_file" + TOOL_JSON + '{"name":"edit_file","args":{"path":"a', ENVELOPE[:-9]):
             for stream in (True, False):
