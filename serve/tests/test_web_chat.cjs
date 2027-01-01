@@ -387,12 +387,12 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
       querySelector: () => null,
     };
     const store = new Map([["basalt.chat", JSON.stringify({ msgs: initialMsgs, think: true, ctx: false, open: false, draft: "" })]]);
-    const rafs = [];
+    const rafs = [], timers = new Map(), clock = { now: 50 };
     let rafId = 0, parseCount = 0;
     const ctx = {
       document, console, TextDecoder, TextEncoder, AbortController,
-      performance: { now: () => 50 },
-      setTimeout: () => 1, clearTimeout() {},
+      performance: { now: () => clock.now },
+      setTimeout(fn, ms) { const id = timers.size + 1; timers.set(id, { fn, ms }); return id; }, clearTimeout(id) { timers.delete(id); },
       CSS: { escape: x => x },
       requestAnimationFrame(fn) { const id = ++rafId; rafs.push({ id, fn }); return id; },
       cancelAnimationFrame(id) { for (let i = rafs.length - 1; i >= 0; i--) if (rafs[i].id === id) rafs.splice(i, 1); },
@@ -424,7 +424,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     };
     return {
       ctx, aside, log: aside.querySelector(".clog"), ta: aside.querySelector("textarea"),
-      flushRaf, click,
+      flushRaf, click, clock, timers, pending: () => rafs.length,
       getParseCount: () => parseCount, resetParseCount: () => { parseCount = 0; },
       html: () => aside.querySelector(".clog").children.map(c => c._outerHTML),
     };
@@ -858,6 +858,37 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     h.ctx.BTChat.toggle();
     h.aside.contains = () => true; h.ctx.BTChat.toggle();
     assert.ok(chatButton.focused);
+  }
+
+  // a growing reply is drawn again only after three times as long as its last draw took; its end and a toggled row are drawn at once
+  {
+    const chunks = [], waiting = [], enc = new TextEncoder();
+    const push = s => { const v = { value: s === null ? undefined : enc.encode(s), done: s === null }; waiting.length ? waiting.shift()(v) : chunks.push(v); };
+    const h = bootChat({ onFetch: async (url, o) => (o && o.method === "POST" ? { ok: true, body: { getReader: () => ({ read: () => new Promise(r => chunks.length ? r(chunks.shift()) : waiting.push(r)) }) } }
+      : { ok: true, status: 200, json: async () => ({ results: [] }) }) });
+    const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); };
+    const word = async w => { push(`data: ${JSON.stringify({ choices: [{ delta: { content: w } }] })}\n\n`); await settle(); };
+    h.ctx.BTChat.toggle(); h.flushRaf(); h.timers.clear();
+    const update = h.ctx.BTBuddy.update;
+    h.ctx.BTBuddy.update = function (v) { h.clock.now += 20; update.call(this, v); };        // each draw takes 20 ms or more
+    h.ta.value = "q"; h.click(["data-send"]); await settle(); h.flushRaf();
+    await word("one ");
+    assert.equal(h.pending(), 0, "the page rests after a slow draw");
+    const { fn, ms } = [...h.timers.values()][0];
+    assert.ok(ms >= 60, `three times the draw, got ${ms}`);
+    h.click([], { th: "1" });
+    assert.equal(h.pending(), 1, "a row the reader toggles");
+    h.flushRaf();
+    await word("two ");
+    assert.equal(h.pending(), 0);
+    h.timers.clear(); h.clock.now += 1000; fn(); h.flushRaf();
+    assert.ok(h.html().join("").includes("one two"), "everything that came meanwhile");
+    await word("three");
+    assert.equal(h.pending(), 0);
+    push("data: [DONE]\n\n"); push(null); await settle();
+    assert.equal(h.pending(), 1, "the end of the reply");
+    h.flushRaf();
+    assert.ok(h.html().join("").includes("one two three"));
   }
 
   // Escape shuts one layer at a time: a dialog or a top bar menu over the chat leaves the chat open

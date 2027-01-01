@@ -574,9 +574,17 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     wasTop = log.scrollTop;
     atEnd = left() <= 1 || !up && (atEnd || left() < 60);
   }
+  // the whole reply is drawn again at every step, so a growing one waits three times as long as its last draw took: the page keeps
+  // most of its time however long the reply is
+  let wait = 0, cost = 0, drawnAt = 0;
   function draw(follow = true) {
+    clearTimeout(wait);
+    const rest = streaming && follow ? drawnAt + 3 * cost - performance.now() : 0;
+    if (rest > 0) { if (!frame) wait = setTimeout(draw, rest); return; }
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
+      const from = performance.now();
+      frame = 0;
       const loc = S.msgs.length ? localeSig() : "";
       if (left() <= 1) atEnd = true;
       keepFocus(log, () => patch(S.msgs.length ? turns().map(g => msgHtml(g, loc)) : [`<p class="nil">${chatEsc(t("chat.empty"))}</p>`]));
@@ -584,6 +592,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       else if (atEnd) log.scrollTop = log.scrollHeight;
       buddy(); usage();
       if (typeof BTConfig !== "undefined") BTConfig.cards();
+      drawnAt = performance.now(); cost = drawnAt - from;
     });
   }
   const key = () => (typeof BTLock !== "undefined" && BTLock ? BTLock.key() : get("basalt.key")) || "";
@@ -789,7 +798,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     sending = model;
     S.msgs.push({ role: "user", content: text }); ended = false;
     ta.value = ""; S.draft = ""; resize();
-    streaming = true; ctl = new AbortController();
+    streaming = true; cost = 0; ctl = new AbortController();
     const signal = ctl.signal, salty = on();
     streamingSalty = salty;
     chrome(); draw();
@@ -808,7 +817,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     if (typeof BTBar !== "undefined") BTBar.refresh();
     if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); } else { buddy(); if (held) document.querySelector('#top [data-k="chat"]')?.focus(); }
   }
-  function newChat() { ctl?.abort(); ended = false; S.msgs = []; S.draft = ""; ta.value = ""; resize(); save(); chrome(); draw(); ta.focus(); }
+  function newChat() { ctl?.abort(); ended = false; S.msgs = []; S.draft = ""; ta.value = ""; cost = 0; resize(); save(); chrome(); draw(); ta.focus(); }
 
   function build() {
     root = document.createElement("aside");
