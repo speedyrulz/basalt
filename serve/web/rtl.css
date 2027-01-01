@@ -6,7 +6,7 @@ html[dir="rtl"] {
   --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Segoe UI", "SF Arabic", "Noto Sans Arabic", monospace;
 }
 html[dir="rtl"] :not(.wordmark) { letter-spacing: 0 !important; text-transform: none; }
-html[dir="rtl"] .ch, html[dir="rtl"] .cx-chart, html[dir="rtl"] .strip, html[dir="rtl"] .map, html[dir="rtl"] .lb,
+html[dir="rtl"] .ch, html[dir="rtl"] .cx-chart, html[dir="rtl"] .strip, html[dir="rtl"] .map, html[dir="rtl"] .lbar,
 html[dir="rtl"] pre, html[dir="rtl"] code, html[dir="rtl"] .shr { direction: ltr; }
 html[dir="rtl"] pre, html[dir="rtl"] code { text-align: left; unicode-bidi: isolate; }
 html[dir="rtl"] .price-in { direction: ltr; }   /* a price reads $0, with the sign before the figure */
@@ -20,7 +20,7 @@ html[dir="rtl"] .pp .mi, html[dir="rtl"] .pp .mi.md button.tx { text-align: righ
 html[dir="rtl"] .pp .mi.lng { padding-left: 8px; padding-right: 34px; }
 html[dir="rtl"] .pp .mi.md .fxw .fx.cp { left: auto; right: 0; }
 html[dir="rtl"] .pp .mi.md .fx > span + span { margin-left: 0; margin-right: 8px; padding-left: 0; padding-right: 8px; border-left: 0; border-right: 1px solid var(--line); }
-html[dir="rtl"] .k span, html[dir="rtl"] .v small { margin-left: 0; margin-right: 10px; }
+html[dir="rtl"] .k span, html[dir="rtl"] .v:not(.big) small { margin-left: 0; margin-right: 10px; }
 html[dir="rtl"] .v small .sw, html[dir="rtl"] .sdown .scard.idle .xl small, html[dir="rtl"] .scard.quarter .xl small, html[dir="rtl"] .sb-row .num .u { margin-left: 0; margin-right: 4px; }
 html[dir="rtl"] .scard .xl small { margin-left: 0; margin-right: 8px; }
 html[dir="rtl"] .scard.half .xl small { margin-left: 0; margin-right: 5px; }

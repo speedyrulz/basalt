@@ -349,6 +349,15 @@ for (const f of ["index.html"]) {
   assert.equal(ctx.document.documentElement.lang, "fr");
 }
 
+// What reads left to right on a right-to-left page does so whole: a bar with the labels under it, a figure with its unit after it.
+{
+  const css = fs.readFileSync(path.join(webDir, "rtl.css"), "utf8"), rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)];
+  const ltr = rules.filter(r => /direction:\s*ltr/.test(r[2])).map(r => r[1]).join(",").split(",").map(s => s.trim());
+  for (const s of [".lbar", ".big"]) assert.ok(ltr.includes(`html[dir="rtl"] ${s}`), s);
+  const unit = rules.find(r => /\.v[^\s,]* small\s*$/.test(r[1]) && /margin-right: 10px/.test(r[2]));
+  assert.ok(unit[1].includes(".v:not(.big) small"), "the space stays between the figure and its unit");
+}
+
 // A right-to-left language switches <html dir> in place, and a left-to-right one switches it back.
 {
   const ctx = loadLoader({ language: "en-US" });
