@@ -6,6 +6,7 @@
 
 #include "basalt/platform/file.hpp"
 
+#include "drop_capability.hpp"
 #include "memory_test_fixture.hpp"
 
 #include <cstdio>
@@ -439,6 +440,7 @@ uint64_t lock_test_bytes(bool& reduced) {
 #if !defined(_WIN32)
 // A child process with the given locked-memory limits locks 64 MiB: a soft limit below a hard one that holds the
 // region is raised and the lock completes; a hard limit below the region stops it with the limit and the fix named.
+// The kernel ignores both for a process with CAP_IPC_LOCK (root), so the child gives it up.
 int memlock_limit_cases() {
     int fail = 0;
     struct Case { const char* name; uint64_t soft, hard; bool want_ok; };
@@ -451,6 +453,9 @@ int memlock_limit_cases() {
             struct rlimit rl {};
             rl.rlim_cur = c.soft == ~0ull ? RLIM_INFINITY : (rlim_t) c.soft;
             rl.rlim_max = c.hard == ~0ull ? RLIM_INFINITY : (rlim_t) c.hard;
+#if defined(__linux__)
+            set_effective_capability(CAP_IPC_LOCK, false);
+#endif
             if (setrlimit(RLIMIT_MEMLOCK, &rl) != 0) _exit(3);   // the parent's own hard limit is below the case
             const uint64_t bytes = 64 * MiB;
             void* p = std::malloc(bytes);
