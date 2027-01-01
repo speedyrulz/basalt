@@ -210,7 +210,8 @@ function side(d) {
     + row(esc(BTI18N.t('monitor.detail.request')), esc(d.id));
 }
 
-function copyable(d) { return view === "input" ? d.input : view === "response" ? d.response : d.output || d.reasoning; }
+// what Copy takes: the open tab's content, the answer where that is a request without tools; nothing to take, no Copy
+function copyable(d) { return view === "tools" && d.tools?.length ? JSON.stringify(d.tools, null, 2) : view === "input" ? d.input : view === "response" ? d.response : d.output || d.reasoning; }
 
 function drawDetail() {
   const d = detail;
@@ -219,6 +220,7 @@ function drawDetail() {
   set($("#d-kick"), [`<b>POST ${esc(d.path)}</b>`, esc(d.model), `${new Date(d.started_at * 1000).toLocaleDateString(BTI18N.tag, { day: "numeric", month: "short" })} ${clock(d.started_at)}`,
     `<span class="state" data-s="${esc(d.state)}">${esc(BTI18N.stateLabel(d.state))}</span>`].map(s => `<span>${s}</span>`).join(""));
   set($("#mtabs"), VIEWS().map(([k, label]) => `<button type="button" role="tab" data-t="${k}" aria-selected="${k === view}">${esc(label)}${k === "tools" && d.tools?.length ? ` (${d.tools.length})` : ""}</button>`).join(""));
+  $("#copy").hidden = !copyable(d);
   set($("#d-body"), view === "read" ? readView(d) : view === "tools" ? toolsView(d) : rawView(d));
   set($("#d-colo"), esc(colophon(d)));
   set($("#d-side"), side(d));
@@ -299,7 +301,7 @@ $("#mfilter").addEventListener("click", e => {
   drawList();
 });
 $("#search").addEventListener("input", drawList);
-$("#copy").addEventListener("click", e => { if (detail) copy(e.currentTarget, copyable(detail) || ""); });
+$("#copy").addEventListener("click", e => { if (detail) copy(e.currentTarget, copyable(detail)); });
 $("#clear").addEventListener("click", async () => {
   try {
     const r = await fetch("api/monitor/clear", { method: "POST", headers: { ...headers(), "Content-Type": "application/json" }, body: "{}" });
@@ -321,7 +323,7 @@ const onKey = e => {
   if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); move(1); }
   else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); move(-1); }
   else if (/^[1-4]$/.test(e.key)) { view = VIEWS()[+e.key - 1][0]; drawDetail(); }
-  else if (e.key === "c" && detail) copy($("#copy"), copyable(detail) || "");
+  else if (e.key === "c" && detail && copyable(detail)) copy($("#copy"), copyable(detail));
   else if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
   else if (e.key === "Escape") $("#read").classList.remove("open");
 };

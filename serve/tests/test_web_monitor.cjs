@@ -493,5 +493,27 @@ const reqRecord = (id, extra = {}) => ({
     m.view.stop();
   }
 
+  /* ---- 6. Copy takes what the open tab shows; with nothing to take it is hidden and its key leaves the clipboard alone ---- */
+  {
+    const tools = [{ name: "f", params: [] }];
+    const recs = { bad: reqRecord("bad", { state: "error", output: "", response: null, error: { message: "no" } }), ok: reqRecord("ok", { tools, response: null }) };
+    const m = bootMonitor({ fetchImpl: async url => okJson(url === "api/monitor" ? { requests: [recs.bad, recs.ok], capacity: 50, in_flight: 0 } : recs[url.split("=")[1]]) });
+    m.view.start();
+    await flush();
+    const press = async () => { m.resetCopied(); m.fireKey("c", { closest: () => null }); await flush(); return [m.getEl("#copy").hidden, m.getCopied()]; };
+    assert.deepEqual(await press(), [true, null], "a failed request has no answer");
+    m.clickTab("tools");
+    assert.deepEqual(await press(), [true, null], "nor tools");
+    m.clickTab("input");
+    assert.deepEqual(await press(), [false, recs.bad.input]);
+    m.clickRow("ok");
+    await flush();
+    m.clickTab("tools");
+    assert.deepEqual(await press(), [false, JSON.stringify(tools, null, 2)], "the tools, not the answer");
+    m.clickTab("response");
+    assert.deepEqual(await press(), [true, null], "a streamed reply has no body");
+    m.view.stop();
+  }
+
   console.log("Web monitor: passed");
 })().catch(e => { console.error(e); process.exit(1); });
