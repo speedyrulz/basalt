@@ -267,6 +267,8 @@ window.BASALT_LOCALES.ru = {
   "chat.pickModel": "Модель для чата",
   "chat.copyCode": "Копировать код",
   "chat.stopped": "Остановлено",
+  "chat.cutLength": "Ответ обрезан: достигнут лимит токенов.",
+  "chat.cutEnded": "Соединение прервалось до завершения ответа.",
   "chat.failed": "Запрос не удался: {error}",
   "chat.tvConfig": "Предложить изменение",
   "chat.tpConfig": "Подготовка изменения",

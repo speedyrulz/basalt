@@ -267,6 +267,8 @@ window.BASALT_LOCALES.tr = {
   "chat.pickModel": "Sohbet edilecek model",
   "chat.copyCode": "Kodu kopyala",
   "chat.stopped": "Durduruldu",
+  "chat.cutLength": "Yanıt kesildi: token sınırına ulaştı.",
+  "chat.cutEnded": "Yanıt tamamlanmadan bağlantı sona erdi.",
   "chat.failed": "İstek başarısız: {error}",
   "chat.tvConfig": "Değişiklik öner",
   "chat.tpConfig": "Değişiklik hazırlanıyor",

@@ -515,7 +515,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
         }
       }
       if (m.error) h += `<p class="er">${chatEsc(m.error)}</p>`;
-      else if (m.stopped && !live) h += `<p class="mu">${chatEsc(t("chat.stopped"))}</p>`;
+      else if ((m.stopped || m.cut) && !live) h += `<p class="mu">${chatEsc(t(m.stopped ? "chat.stopped" : m.cut))}</p>`;
     }
     // the config changes this turn proposed: a card each, under the answer's words
     const cards = g.filter(i => S.msgs[i].card).map(i => chatCard(S.msgs[i].card, i, t)).join("");
@@ -745,7 +745,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     if (tools) body.tools = tools;
     if (!S.think) body.reasoning_effort = "none";
     const t0 = performance.now(), acc = [];
-    let first = 0, chunks = 0, usage = null, timings = null, end = 0, finish = null;
+    let first = 0, chunks = 0, usage = null, timings = null, end = 0, finish = null, ended = false;
     try {
       const r = await fetch((typeof window !== "undefined" && window.BT_API_ORIGIN || "") + "v1/chat/completions", { method: "POST", signal,
         headers: { "Content-Type": "application/json", ...auth() }, body: JSON.stringify(body) });
@@ -755,7 +755,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       }
       const reader = r.body.getReader(), dec = new TextDecoder();
       const feed = chatFrames(d => {
-        if (!d) return;
+        if (!d) { ended = true; return; }
         if (d.error) throw new Error(d.error.message);       // a failure after the headers: the status was already 200
         if (d.usage) usage = d.usage;
         if (d.timings) timings = d.timings;
@@ -777,6 +777,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
         if (done) break;
         feed(dec.decode(value, { stream: true }));
       }
+      if (finish === "length") m.cut = "chat.cutLength"; else if (!finish && !ended) m.cut = "chat.cutEnded";
     } finally {
       const n = usage && usage.completion_tokens != null ? usage.completion_tokens : chunks;
       const s = {};

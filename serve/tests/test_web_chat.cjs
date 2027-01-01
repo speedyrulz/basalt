@@ -891,6 +891,27 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     assert.ok(h.html().join("").includes("one two three"));
   }
 
+  // a reply cut short says so under what came: at its token limit, or by a connection that ended without the stream's own end
+  {
+    const reply = async (...frames) => {
+      const h = bootChat({ onFetch: async (url, o) => (o && o.method === "POST"
+        ? { ok: true, body: { getReader: () => ({ read: async () => frames.length ? { value: new TextEncoder().encode(`data: ${frames.shift()}\n\n`), done: false } : { done: true } }) } }
+        : { ok: true, status: 200, json: async () => ({ results: [] }) }) });
+      h.ctx.BTChat.toggle();
+      h.ta.value = "q"; h.click(["data-send"]);
+      for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+      h.flushRaf();
+      const m = h.ctx.BTChat.state().msgs[1];
+      assert.deepEqual(chatMessages([m], false), [{ role: "assistant", content: "half" }], "the note is not the model's text");
+      return (/<p class="mu">([^<]*)<\/p>/.exec(h.html().join("")) || [])[1];
+    };
+    const half = JSON.stringify({ choices: [{ delta: { content: "half" } }] }), end = r => JSON.stringify({ choices: [{ delta: {}, finish_reason: r }] });
+    assert.equal(await reply(half, end("length"), "[DONE]"), "Cut off: the reply reached its token limit.");
+    assert.equal(await reply(half), "The connection ended before the reply was complete.");
+    assert.equal(await reply(half, end("stop"), "[DONE]"), undefined);
+    assert.equal(await reply(half, "[DONE]"), undefined);
+  }
+
   // Escape shuts one layer at a time: a dialog or a top bar menu over the chat leaves the chat open
   {
     const h = bootChat();

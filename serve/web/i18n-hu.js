@@ -267,6 +267,8 @@ window.BASALT_LOCALES.hu = {
   "chat.pickModel": "Modell a csevegéshez",
   "chat.copyCode": "Kód másolása",
   "chat.stopped": "Leállítva",
+  "chat.cutLength": "Félbeszakadt: a válasz elérte a tokenkorlátot.",
+  "chat.cutEnded": "A kapcsolat megszakadt, mielőtt a válasz elkészült.",
   "chat.failed": "A kérés sikertelen: {error}",
   "chat.tvConfig": "Módosítás javaslata",
   "chat.tpConfig": "Módosítás előkészítése",

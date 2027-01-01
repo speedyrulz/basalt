@@ -42,7 +42,8 @@ fresh.
   Salty on, his prompt and tools.
 - **Several models loaded:** the header is a menu of them. The chat talks to the one picked while it stays loaded, else the
   first one loaded and awake; an asleep model wakes for the request, and a model parked in RAM is not offered.
-- Each reply ends with its tokens, decode rate and time to first token.
+- Each reply ends with its tokens, decode rate and time to first token. One cut off at its token limit, or by a connection
+  that ended early, says so under its text.
 
 ## Salty
 

@@ -267,6 +267,8 @@ window.BASALT_LOCALES.ar = {
   "chat.pickModel": "النموذج المستخدم في المحادثة",
   "chat.copyCode": "نسخ الكود",
   "chat.stopped": "تم الإيقاف",
+  "chat.cutLength": "انقطع الرد: بلغ الحد الأقصى من التوكنات.",
+  "chat.cutEnded": "انتهى الاتصال قبل اكتمال الرد.",
   "chat.failed": "فشل الطلب: {error}",
   "chat.tvConfig": "اقتراح تغيير",
   "chat.tpConfig": "جارٍ تجهيز التغيير",

@@ -267,6 +267,8 @@ window.BASALT_LOCALES.it = {
   "chat.pickModel": "Modello con cui chattare",
   "chat.copyCode": "Copia codice",
   "chat.stopped": "Fermato",
+  "chat.cutLength": "Risposta troncata: ha raggiunto il limite di token.",
+  "chat.cutEnded": "La connessione è terminata prima che la risposta fosse completa.",
   "chat.failed": "Richiesta fallita: {error}",
   "chat.tvConfig": "Suggerisci una modifica",
   "chat.tpConfig": "Preparazione della modifica",
