@@ -66,7 +66,7 @@ const BTBench = (typeof document === "undefined") ? null : (function () {
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const KEY = "basalt.bench";
   const ICON_CLOSE = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>`;
-  let host = null, getRig = null, run = null, returnTo = null, tick = 0;
+  let host = null, getRig = null, run = null, returnTo = null, uncover = null, tick = 0;
 
   const key = () => { if (typeof BTLock !== "undefined" && BTLock) return BTLock.key() || ""; try { return sessionStorage.getItem("basalt.key") || ""; } catch (_) { return ""; } };
   const saved = () => { try { return JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch (_) { return null; } };
@@ -112,7 +112,7 @@ const BTBench = (typeof document === "undefined") ? null : (function () {
   function close() {
     if (!host) return;
     cancel(true);
-    clearInterval(tick); host.remove(); host = null;
+    clearInterval(tick); host.remove(); host = null; uncover();
     document.removeEventListener("keydown", onKey, true);
     if (returnTo && document.contains(returnTo)) returnTo.focus();
   }
@@ -162,8 +162,7 @@ const BTBench = (typeof document === "undefined") ? null : (function () {
     show(result);
   }
   function show(result) {
-    clearInterval(tick); host && host.remove(); host = null;
-    document.removeEventListener("keydown", onKey, true);
+    close();
     BTShare.open({ bench: result, model: result.model, gpu: result.gpu, cpu: result.cpu, build: result.build, again: () => open(getRig, true) });
   }
   function open(rigFn, fresh) {
@@ -174,7 +173,7 @@ const BTBench = (typeof document === "undefined") ? null : (function () {
     returnTo = document.activeElement;
     run = null;
     host = document.createElement("div"); host.className = "scrim";
-    document.body.append(host);
+    document.body.append(host); uncover = coverPage(host);
     host.addEventListener("mousedown", e => { if (e.target === host) close(); });
     document.addEventListener("keydown", onKey, true);
     draw();

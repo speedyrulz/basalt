@@ -197,6 +197,13 @@ function drawSalty(c, d, k, frame) {
 // how wide the card may be: 62% of the window on a wide one, with room above and below for the close button, the buttons and the note
 const shareWidth = (w, h) => Math.min(900, w > 900 ? .65 * w : w - 20, (h - (w > 900 ? 130 : 180)) * 1200 / 630);
 
+// puts the page behind a modal dialog out of reach of the keyboard; the returned function gives it back
+function coverPage(host) {
+  const behind = [...document.body.children].filter(el => el !== host && !el.inert);
+  behind.forEach(el => { el.inert = true; });
+  return () => behind.forEach(el => { el.inert = false; });
+}
+
 const BTShare = (function () {
   const t = (k, p) => BTI18N.t(k, p);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -207,7 +214,7 @@ const BTShare = (function () {
     down: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.5"/><path d="M4.8 7.2L8 10.4l3.2-3.2"/><path d="M3 13.5h10"/></svg>`,
     swap: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.5h10l-2.5-2.5"/><path d="M13.5 10.5h-10l2.5 2.5"/></svg>`,
   };
-  let host = null, blob = null, timer = 0, moving = 0, resize = null, returnTo = null, lastPose = "", art = null;
+  let host = null, blob = null, timer = 0, moving = 0, resize = null, returnTo = null, uncover = null, lastPose = "", art = null;
 
   // the mark without its tile, cropped to the columns
   async function markImage() {
@@ -246,7 +253,7 @@ const BTShare = (function () {
   function close() {
     if (!host) return;
     clearTimeout(timer); clearTimeout(moving); removeEventListener("resize", resize);
-    clearDownload(); host.remove(); host = null;
+    clearDownload(); host.remove(); host = null; uncover();
     document.removeEventListener("keydown", onKey, true);
     if (returnTo && document.contains(returnTo)) returnTo.focus();
   }
@@ -262,7 +269,7 @@ const BTShare = (function () {
       + `<div class="bs">${d.again?`<button type="button" class="btn q" id="sh-again" data-i18n="bench.again"></button>`:""}<button type="button" class="btn q" id="sh-style">${ICON.swap}<span data-i18n="topbar.switchStyle"></span></button><button type="button" class="btn" id="sh-copy">${ICON.copy}<span data-i18n="topbar.copyImage"></span></button>`
       + `<a class="btn q" id="sh-dl" aria-disabled="true" download="basalt-card.png">${ICON.down}<span data-i18n="topbar.download"></span></a></div></div><p class="note" id="sh-note" role="status"></p></div>`;
     BTI18N.apply(host);
-    document.body.append(host);
+    document.body.append(host); uncover = coverPage(host);
     host.addEventListener("mousedown", e => { if (e.target === host) close(); });
     host.querySelector("#sh-close").onclick = close;
     host.querySelector("#sh-copy").onclick = copyImage;

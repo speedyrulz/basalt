@@ -62,7 +62,8 @@ assert.equal(benchTimings({}, 1000), null);
 const vm = require("node:vm");
 (async () => {
   const benchSrc = fs.readFileSync(path.join(__dirname, "../web/bench.js"), "utf8");
-  async function runBenchAuth({ btLock, sessionStorage, window, urls = [] }) {
+  const coverSrc = /function coverPage[\s\S]*?\n}\r?\n/.exec(fs.readFileSync(path.join(__dirname, "../web/share.js"), "utf8"))[0];
+  async function runBenchAuth({ btLock, sessionStorage, window, urls = [], page = [], trigger = null, shared = () => {} }) {
     const authHeaders = [];
     const hostChildren = [];
     const makeNode = (tag = "div") => {
@@ -98,14 +99,14 @@ const vm = require("node:vm");
       AbortController,
       sessionStorage,
       BTI18N: { t: k => k, onChange() {}, apply() {} },
-      BTShare: { open() {} },
+      BTShare: { open: shared },
       document: {
-        activeElement: null,
-        body: { append(x) { hostChildren.push(x); } },
+        activeElement: trigger,
+        body: { append(x) { hostChildren.push(x); }, get children() { return [...page, ...hostChildren]; } },
         createElement: makeNode,
         addEventListener() {},
         removeEventListener() {},
-        contains: () => false,
+        contains: el => el === trigger,
       },
       fetch: async (url, opts) => {
         urls.push(url);
@@ -119,7 +120,7 @@ const vm = require("node:vm");
     };
     if (btLock !== undefined) ctx.BTLock = btLock;
     if (window !== undefined) ctx.window = window;
-    vm.runInNewContext(benchSrc + "\nglobalThis.BTBench = BTBench;", ctx);
+    vm.runInNewContext(coverSrc + benchSrc + "\nglobalThis.BTBench = BTBench;", ctx);
     ctx.BTBench.open(() => ({ ready: true, busy: false, model: "m", gpu: "g", cpu: "c", build: "b" }), true);
     const host = hostChildren.at(-1);
     host.querySelector("#bn-run").onclick();
@@ -147,6 +148,17 @@ const vm = require("node:vm");
   await runBenchAuth({ btLock: { key: () => "k" }, sessionStorage: throwingStorage, window: { BT_API_ORIGIN: "http://box.lan:9080/" }, urls });
   assert.equal(urls.length, 4);
   assert.ok(urls.every(u => u === "http://box.lan:9080/v1/chat/completions"), urls.join(","));
+
+  // the page behind the panel is inert while it is open, what was inert before stays so, and the result card opens with the
+  // page back in reach and the focus on what opened the panel, so that closing the card returns it there
+  {
+    const page = [{ inert: false }, { inert: true }], trigger = { focused: 0, focus() { this.focused++; } };
+    let during = null, atCard = null;
+    await runBenchAuth({ btLock: { key: () => { during ??= page.map(x => x.inert); return ""; } }, sessionStorage: throwingStorage, page, trigger,
+      shared: () => { atCard = [page.map(x => x.inert), trigger.focused]; } });
+    assert.deepEqual(during, [true, true]);
+    assert.deepEqual(atCard, [[false, true], 1]);
+  }
 
   console.log("test_web_bench: ok");
 })().catch(e => { console.error(e); process.exit(1); });

@@ -316,6 +316,8 @@ const BTBar = (function () {
     keepFocus(top, () => { top.innerHTML = h; }, true);
   }
   function closeAll() { if (open) { open = null; render(); } }
+  // shuts the open menu and gives the focus back to its button
+  function shut() { const k = open; closeAll(); if (k) top.querySelector(`[data-dd="${k}"]`)?.focus(); }
 
   function copyText(text) {
     return (async () => {
@@ -355,11 +357,11 @@ const BTBar = (function () {
     else if (a === "buddy") { BTBuddy.hide(!BTBuddy.hidden()); open = null; render(); }
     else if (a === "chat") { open = null; render(); BTChat.toggle(); }
     else if (a === "config") { open = null; render(); BTConfig.open(); }
-    else if (a === "best") { const d = shareData(); if (d) { open = null; render(); BTShare.open(d); } }
-    else if (a === "bench") { open = null; render(); BTBench.open(rig); }
+    else if (a === "best") { const d = shareData(); if (d) { shut(); BTShare.open(d); } }
+    else if (a === "bench") { shut(); BTBench.open(rig); }
   }
   function onKey(e) {
-    if (e.key === "Escape") { if (open) { const k = open; closeAll(); const b = top.querySelector(`[data-dd="${k}"]`); if (b) b.focus(); } return; }
+    if (e.key === "Escape") { shut(); return; }
     if ((e.key === "ArrowDown" || e.key === "ArrowUp") && open) {
       // the menu's items and the model rows' icons, in order; an icon that can't act keeps its place so its reason is read
       const items = [...top.querySelectorAll(".pp button.mi:not(:disabled), .pp .mi.md button.tx, .pp .ib")], i = items.indexOf(document.activeElement);

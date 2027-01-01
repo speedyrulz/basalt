@@ -72,8 +72,9 @@ async function checkStyle() {
       setAttribute(k, v) { this[k] = v; },
       removeAttribute(k) { this[k] = ""; }, toBlob(fn) { pngs.push(fn); } };
   }
+  const page = [{ inert: false }, { inert: true }], inert = () => page.map(el => el.inert);
   const ctx = {
-    document: { fonts: { load() {} }, createElement: element, body: { append(h) { host = h; } },
+    document: { fonts: { load() {} }, createElement: element, body: { append(h) { host = h; }, get children() { return [...page, host]; } },
       addEventListener() {}, removeEventListener() {} },
     window: {}, innerWidth: 1200, innerHeight: 900, performance, matchMedia: () => ({ matches: true }),
     BTI18N: { onChange() {}, apply() {} }, addEventListener() {}, removeEventListener() {},
@@ -84,6 +85,7 @@ async function checkStyle() {
   vm.runInNewContext(fs.readFileSync(web("share.js"), "utf8") +
     "\nglobalThis.card = BTShare; drawBest = drawSalty = () => {};", ctx);
   await ctx.card.open({ model: "model" });
+  assert.deepEqual([...inert(), !!host.inert], [true, true, false], "the page behind the card is out of reach");
   const style = host.querySelector("#sh-style").onclick, link = host.querySelector("#sh-dl");
   assert.equal(link["aria-disabled"], "true");
   const failed = style();
@@ -107,6 +109,7 @@ async function checkStyle() {
   pngs.shift()(null);
   assert.deepEqual([link.href, link["aria-disabled"]], ["", "true"]);
   ctx.card.close();
+  assert.deepEqual(inert(), [false, true], "and given back as it was");
   assert.deepEqual(revoked, ["blob:plain", "blob:new"]);
 }
 checkStyle().catch(e => { console.error(e); process.exitCode = 1; });
