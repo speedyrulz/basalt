@@ -2,10 +2,20 @@
 from __future__ import annotations
 
 import codecs
+import json
 import re
 
 
 IM_END = "<|im_end|>"
+
+# A lone surrogate (half an emoji, cut from its other half) is legal in JSON and has no UTF-8 form. It goes out as
+# U+FFFD, as from any UTF-8 encoder.
+codecs.register_error("basalt.fffd", lambda e: ("\ufffd".encode() * (e.end - e.start), e.end))
+
+
+def json_utf8(obj) -> bytes:
+    """`obj` as JSON in UTF-8."""
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8", "basalt.fffd")
 
 
 THINK_CLOSE_MAX = (1 << 31) - 1   # the engine stores the closing token IDs as int32_t

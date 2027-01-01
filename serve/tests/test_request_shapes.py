@@ -78,6 +78,34 @@ class ClientShapes(unittest.TestCase):
         messages = input_messages({"input": [{"type": "function_call", "call_id": "c", "name": "f", "arguments": written}]})
         self.assertEqual(messages[0]["tool_calls"][0]["function"]["arguments"], {"arguments": written})
 
+    def test_half_an_emoji_in_a_reply_goes_out_as_the_replacement_character(self):
+        call = '</think>\n\n<tool_call>\n<function=f>\n<parameter=o>\n{"re": "[\\ud800-\\udfff] \\ud83d\\ude00"}\n</parameter>\n' \
+               '</function>\n</tool_call>'
+        schema = {"type": "object", "properties": {"o": {"type": "object"}}}
+        want = {"o": {"re": "[\ufffd-\ufffd] \U0001f600"}}
+        user = [{"role": "user", "content": "hi"}]
+        chat = {"messages": user, "tools": [{"type": "function", "function": {"name": "f", "parameters": schema}}]}
+        anthropic = {"messages": user, "tools": [{"name": "f", "input_schema": schema}]}
+        responses = {"input": "hi", "tools": [{"type": "function", "name": "f", "parameters": schema}]}
+        scripted = MockEngine(self.svc.tok, call)
+        with mock.patch.multiple(self.engine, script=scripted.script, scripts=scripted.scripts):
+            b = self.post("/v1/chat/completions", chat)[1]
+            self.assertEqual(json.loads(b["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]), want)
+            b = self.post("/v1/messages", {**anthropic, "max_tokens": 500})[1]
+            self.assertEqual([c["input"] for c in b["content"] if c["type"] == "tool_use"], [want])
+            b = self.post("/v1/responses", responses)[1]
+            self.assertEqual([json.loads(i["arguments"]) for i in b["output"] if i["type"] == "function_call"], [want])
+            for path, body, end in (("/v1/chat/completions", chat, "data: [DONE]"),
+                                    ("/v1/messages", {**anthropic, "max_tokens": 500}, "event: message_stop"),
+                                    ("/v1/responses", responses, "event: response.completed")):
+                with self.subTest(path=path):
+                    req = urllib.request.Request(self.base + path, headers={"Content-Type": "application/json"},
+                                                 data=json.dumps({**body, "stream": True}).encode())
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        events = r.read().decode()
+                    self.assertIn(end, events)
+                    self.assertIn("[\ufffd-\ufffd]", events)
+
     def test_query_string(self):
         body = {"model": "basalt", "max_tokens": 20, "messages": [{"role": "user", "content": "hi"}]}
         for path in ("/v1/messages?beta=true", "/v1/chat/completions?api-version=1", "/v1/messages/?beta=true"):
