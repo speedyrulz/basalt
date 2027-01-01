@@ -1,7 +1,7 @@
 // include/basalt/models/qwen4exp/decode/phase_sampler.hpp - per-phase sampling for the verify window's head.
 //
 // A request may run its thinking block at one temperature and its answer at another (`thinking_temperature`,
-// serve/configuration/sampling.md).  The closing tag arrives either as one added special token or as the
+// docs/configuration/sampling.md).  The closing tag arrives either as one added special token or as the
 // ordinary tokens that spell it (`</`, `think`, `>`), so the engine takes both forms.  While the reply is inside
 // its thinking block the head samples at the thinking temperature; the tag ends that block and `temperature`
 // applies from then on.  The state is per reply: reset() takes a request's settings, observe() sees each
