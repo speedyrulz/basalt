@@ -1,12 +1,15 @@
 """Parity and edge-case tests for StopMatcher, CodeTracker and ToolMarkupHold/dead_markup_tail."""
 from __future__ import annotations
 
+import json
 import random
 import re
 import unittest
 
 from serve.frontend import CALL_END, CALL_START, FUNC_END, FUNC_START, Event, OutputParser, ends_in_a_quote
 from serve.markup import ToolMarkupHold, _line_start, dead_markup_tail
+from serve.models.qwen import Qwen
+from serve.models.qwen4 import Qwen4
 from serve.output_parser import CodeTracker
 from serve.util.text import StopMatcher
 
@@ -228,6 +231,36 @@ class CodeTrackerParity(unittest.TestCase):
         self.assertEqual("".join(e.text for e in evs if e.kind == "content"), ref_content)
         self.assertEqual([(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"], ref_calls)
         self.assertEqual(chunked._snap(), ref_parser._snap())
+
+
+class StreamedArgumentsParity(unittest.TestCase):
+    """The argument pieces of a streamed call join into the arguments of the whole call, wherever the text is cut."""
+
+    TOOLS = [{"name": "w", "parameters": {"properties": {"s": {"type": "string"}, "n": {"type": "integer"}}}}]
+
+    def check(self, body: str, want: dict) -> None:
+        for dialect in (Qwen(), Qwen4()):
+            text = f"{CALL_START}\n{body}\n{CALL_END}"
+            for tag in dialect.marked_controls:
+                text = text.replace(tag, dialect.control_mark(tag))
+            for pieces in [[text[:at], text[at:]] for at in range(len(text) + 1)] + [list(text)]:
+                for stream in (True, False):
+                    parser = dialect.parser(False, self.TOOLS, stream_tools=stream)
+                    events = [e for piece in pieces for e in parser.feed(piece)] + parser.finish()
+                    at = (dialect.name, pieces, stream)
+                    self.assertEqual([e.call.arguments for e in events if e.kind == "tool_call"], [want], at)
+                    if stream:
+                        self.assertEqual(json.loads("".join(e.text for e in events if e.kind == "tool_args")), want, at)
+
+    def test_stray_text_before_a_parameter(self):
+        for stray in ("<parameters>\n", "\\n", ">", "<param", "a < b\n\n"):
+            self.check(f"<function=w>\n{stray}<parameter=s>\nrm x\n</parameter>\n<parameter=n>\n3\n</parameter>\n</function>",
+                       {"s": "rm x", "n": 3})
+            self.check(f"<function=w>{stray}</function>", {})
+
+    def test_a_parameter_left_open_behind_stray_text(self):
+        for name in ("s", "n"):
+            self.check(f"<function=w>\n-\n<parameter={name}>\nabc\n</function>", {name: "abc\n</function>"})
 
 
 class MarkupParity(unittest.TestCase):
