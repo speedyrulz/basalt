@@ -409,6 +409,15 @@ def body_reading(shared):
             finally:
                 self.rfile.raw.deadline = None
 
+        def _awaits_continue(self) -> bool:
+            """The client holds its body back until it is asked for (curl does, with a large one)."""
+            return (self.headers.get("Expect") or "").strip().lower() == "100-continue" and self.request_version == "HTTP/1.1"
+
+        def _ask_for_body(self) -> None:
+            """Tell a client that holds its body back to send it. Before this, a refusal spares it the sending."""
+            if self._awaits_continue():
+                self.wfile.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+
         def _read(self, n: int) -> bytes:
             """rfile.read with the stalled client named: the handler's timeout (HTTP_BODY_S) turns a connection that
             stopped arriving into a 408 and gives the thread back, instead of holding it for the life of the server."""
@@ -469,6 +478,7 @@ def body_reading(shared):
                                                        # point has nothing left to read
             limit = shared.max_payload if limit is None else min(limit, shared.max_payload)
             if self._chunked():
+                self._ask_for_body()
                 return self._read_chunked(limit)
             try:
                 length = int(self.headers.get("Content-Length", 0))
@@ -479,6 +489,7 @@ def body_reading(shared):
             if length > limit:
                 self.close_connection = True
                 raise BadBody(413, f"the request body is larger than {_size_text(limit)}")
+            self._ask_for_body()
             body = self._read(length)
             if len(body) != length:
                 raise BadBody(400, "the request body ended before Content-Length bytes arrived")
@@ -499,6 +510,7 @@ def body_reading(shared):
             def pieces():
                 nonlocal seen
                 if self._chunked():
+                    self._ask_for_body()
                     while True:
                         line = self._readline(1025)
                         if not line.endswith(b"\n"):
@@ -540,6 +552,7 @@ def body_reading(shared):
                     if length > limit:
                         self.close_connection = True
                         raise BadBody(413, f"the request body is larger than {_size_text(limit)}")
+                    self._ask_for_body()
                     left = length
                     while left > 0:
                         piece = self._read(min(left, 1 << 20))

@@ -137,6 +137,7 @@ def page_routes(router, shared):
             timeout = self.connection.gettimeout()
             try:
                 self.connection.settimeout(2.0)
+                self._ask_for_body()
                 if chunked:
                     self._read_chunked(CONTROL_BODY_MAX, keep=False)
                     complete = True

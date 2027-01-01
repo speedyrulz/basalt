@@ -426,9 +426,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             """Read and drop a body this route will not read, up to the control-body cap: a connection closed
             with unread bytes in its receive buffer is reset on Windows, and the client can lose the answer
             owed to it; a body above the cap is left unread rather than held. A body already read is not read
-            again, and a body that stops arriving, or drips, holds the refusal for the control-body deadline in all,
-            not the socket's."""
-            if getattr(self, "_body_read", False):
+            again, one the client still holds back is not asked for, and a body that stops arriving, or drips, holds the
+            refusal for the control-body deadline in all, not the socket's."""
+            if getattr(self, "_body_read", False) or self._awaits_continue():
                 return
             timeout = self.connection.gettimeout()
             self.connection.settimeout(DRAIN_BODY_S)
