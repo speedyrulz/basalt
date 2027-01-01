@@ -92,6 +92,22 @@ def _special_info(tok):
     return pat, max_len
 
 
+def special_cuts(tok, prompt: str, plain) -> list[int]:
+    """Where the prompt's special tokens start, those spelled inside a `plain` span aside. The tokenizer splits the text
+    there in any case, so cutting at them leaves the ids as they are."""
+    pat, _ = _special_info(tok)
+    if pat is None:
+        return []
+    spans, j, out = _norm_plain(plain, len(prompt)), 0, []
+    for m in pat.finditer(prompt):
+        at = m.start()
+        while j < len(spans) and spans[j][1] <= at:
+            j += 1
+        if at and not (j < len(spans) and spans[j][0] <= at):
+            out.append(at)
+    return out
+
+
 def _no_special_at(pat, max_len: int, prompt: str, c: int) -> bool:
     if pat is None or max_len < 2:
         return True

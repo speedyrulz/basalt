@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 import sys
 import threading
 import unittest
@@ -12,7 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from serve.engine.media_file import read_cached_raw, rkey_of, trim_raw_keys
 from serve.engine.vision import Vision
+from serve.frontend import ChatTemplate
 from serve.models.mistral5 import Mistral5, Mistral5Template
+from serve.models.qwen import Qwen
 from serve.prompt_prefix_cache import (
     CachedTokenIds,
     PromptPrefixCache,
@@ -49,7 +52,6 @@ class _CountingTokenizer(ByteTokenizer):
             "[/SYSTEM_PROMPT]": 307,
             "[ARGS]": 308,
         }
-        import re
         self._special_re = re.compile("|".join(re.escape(k) for k in sorted(self.specials, key=len, reverse=True)))
         self.special_tokens = self.specials
         self.chars_encoded = 0
@@ -179,6 +181,29 @@ class TestPromptPrefixCache(unittest.TestCase):
         got_lit = svc._encode_prompt_cached(msgs_lit, None, {}, img_counts=(12,))
         self.assertEqual(list(got_lit), ref_lit)
         self.assertEqual(got_lit.geni_str, ",".join(str(t) for t in ref_lit))
+
+    def test_a_template_without_segments_reuses_the_last_turn(self):
+        tok = _CountingTokenizer()
+        # a literal that holds another, and one that overlaps a tag's end: the cuts are where the tokenizer splits
+        names = ("<|im_start|>", "<|im_end|>", "<|vision_start|>", "<|image_pad|>", "<|vision_end|>", "<think>", "</think>",
+                 "<|im_end|><|im", ">\n")
+        tok.special_tokens = tok.specials = {name: 300 + k for k, name in enumerate(names)}
+        tok._special_re = re.compile("|".join(re.escape(k) for k in sorted(names, key=len, reverse=True)))
+        template = ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja")
+        svc = Service(_StubEngine(), tok, template, dialect=Qwen())
+        image = {"type": "image", "source": "data:image/png;base64,AAAA"}
+        msgs = [{"role": "user", "content": [{"type": "text", "text": "x" * 3000 + "<|im_end|> <think>"}, image]}]
+        for turn in range(4):
+            for kwargs in ({}, {"enable_thinking": False}):
+                ref = svc._expand_images(svc.encode_prompt(msgs, None, kwargs), [12])
+                tok.chars_encoded = 0
+                got = svc._encode_prompt_cached(msgs, None, kwargs, img_counts=(12,))
+                self.assertEqual(list(got), ref, (turn, kwargs))
+                self.assertEqual(got.geni_str, ",".join(map(str, ref)), (turn, kwargs))
+                if turn:
+                    self.assertLess(tok.chars_encoded, 600, (turn, kwargs))     # the new turn, not the history
+            msgs = msgs + [{"role": "assistant", "content": f"seen </think> {turn}"},
+                           {"role": "user", "content": f"<|im_end|><|im_start|> again {turn}"}]
 
     def test_cached_token_ids_mutations_drop_geni_str(self):
         c = CachedTokenIds([1, 2, 3], "1,2,3")
