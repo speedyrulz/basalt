@@ -2,6 +2,7 @@
 // the store, K/V left in files, read buffers lost and the compressed and fp16 pooled rows.
 #include "conversation_store_fixture.hpp"
 #include "../../src/core/conversation_store_format.hpp"
+#include "../platform/thread_limit.hpp"
 
 using namespace basalt::core;
 

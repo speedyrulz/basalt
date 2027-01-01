@@ -44,7 +44,6 @@ namespace conversation_store_test {
 using namespace basalt::core;
 
 inline std::atomic<size_t> fail_new_of{0};
-inline std::atomic<int> spare_threads{-1};
 inline int failures = 0;
 #define CHECK(c)                                                                 \
     do {                                                                         \
