@@ -633,6 +633,16 @@ static void test_long_ref_chains() {
     CHECK(json_schema_to_gbnf(chain(R"({"allOf":[)", "]}"), err).empty() && err.find("nests too deeply") != std::string::npos);
 }
 
+// The rules for the optional properties are written once each, in a loop, however many there are.
+static void test_many_optional_properties() {
+    std::string s = R"({"type":"object","properties":{)";
+    for (int i = 0; i < 40000; ++i) s += (i ? ",\"p" : "\"p") + std::to_string(i) + R"(":{"type":"integer"})";
+    std::string err;
+    const std::string gbnf = json_schema_to_gbnf(s + "}}", err);
+    CHECK(gbnf.find("\np39998-rest ::= ( \",\" space p39999-kv )?\n") != std::string::npos);
+    CHECK(gbnf.find("\np0-rest ::= ( \",\" space p1-kv )? p1-rest\n") != std::string::npos);
+}
+
 }  // namespace grammar_schema_test
 
 using namespace grammar_schema_test;
@@ -669,6 +679,7 @@ int run_grammar_schema_test() {
     test_required_text_or_object();
     test_ref_rule_names();
     test_long_ref_chains();
+    test_many_optional_properties();
     if (g_fail) { std::printf("grammar_schema_test: %d failures\n", g_fail); return 1; }
     std::printf("grammar_schema_test: ok\n");
     return 0;

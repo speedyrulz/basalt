@@ -132,26 +132,20 @@ std::string SchemaConverter::Impl::build_object_rule(const std::vector<std::pair
         rule += " (";
         if (!required_kv_rules.empty()) rule += " \",\" space ( ";
 
-        std::function<std::string(size_t, bool)> get_recursive_refs = [&](size_t idx, bool first_is_optional) {
-            std::string res;
-            if (idx >= optional_props.size()) return res;
-            const OptProp& p = optional_props[idx];
-            std::string comma_ref = "( \",\" space " + p.kv_rule + " )";
-            if (first_is_optional) {
-                res = comma_ref + (p.is_additional ? "*" : "?");
-            } else {
-                res = p.kv_rule + (p.is_additional ? " " + comma_ref + "*" : "");
-            }
-            if (idx + 1 < optional_props.size()) {
-                res += " " + add_rule(name + (name.empty() ? "" : "-") + p.name + "-rest",
-                                      get_recursive_refs(idx + 1, true));
-            }
-            return res;
+        // rest[i]: the rule for the keys after key i. Each refers to the next, so they are written last key first.
+        const std::string pre = name + (name.empty() ? "" : "-");
+        const size_t n = optional_props.size();
+        std::vector<std::string> rest(n);
+        const auto with_rest = [&](size_t i, const std::string& keys) { return i + 1 < n ? keys + " " + rest[i] : keys; };
+        const auto after_comma = [&](size_t i) {
+            return "( \",\" space " + optional_props[i].kv_rule + " )" + (optional_props[i].is_additional ? "*" : "?");
         };
-
-        for (size_t i = 0; i < optional_props.size(); i++) {
+        for (size_t i = n - 1; i-- > 0;)
+            rest[i] = add_rule(pre + optional_props[i].name + "-rest", with_rest(i + 1, after_comma(i + 1)));
+        for (size_t i = 0; i < n; i++) {
             if (i > 0) rule += " | ";
-            rule += get_recursive_refs(i, false);
+            const OptProp& p = optional_props[i];
+            rule += with_rest(i, p.is_additional ? p.kv_rule + " " + after_comma(i) : p.kv_rule);
         }
         if (!required_kv_rules.empty()) rule += " )";
         rule += " )?";
