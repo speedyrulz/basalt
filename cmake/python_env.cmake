@@ -10,12 +10,12 @@
 
 option(BASALT_PYTHON_ENV "Make the server's Python environment (.venv in the source tree) with uv as part of the build" ON)
 
-set(_basalt_uv_version 0.12.19)
+set(_basalt_uv_version 0.13.17)
 # SHA256 of each release archive, from the release's own .sha256 files.
-set(_basalt_uv_x86_64-unknown-linux-gnu  23bf5552d220e0842b65c862097b2ebaeba0064b74eda5e565e77fd25969d8c8)
-set(_basalt_uv_aarch64-unknown-linux-gnu 0804e9b164c64b6914182d5920c08551958a095986f10a3731056df701126436)
-set(_basalt_uv_x86_64-pc-windows-msvc    6dbb02d79e419522f1c500f0adb1cddcff0cda7d59b0d66ea7f5e3b4a1b2f5f0)
-set(_basalt_uv_aarch64-pc-windows-msvc   115b54cb823bc48260670f5782001add6067ac8d98d18c8263a833704e287de9)
+set(_basalt_uv_x86_64-unknown-linux-gnu  aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c)
+set(_basalt_uv_aarch64-unknown-linux-gnu 2eefc2d3869caf3d37b709ac7c06b5edf41fedae286a0c0d98f62ee20f8980b4)
+set(_basalt_uv_x86_64-pc-windows-msvc    36f0b1614657755db8782842a627bc56f293a6275cfc5d14fa2d62b215646a55)
+set(_basalt_uv_aarch64-pc-windows-msvc   7f95115162af9e345304e9b4e3c7a24e0d0e1601220103b4fbffb7c1dd6adfe9)
 
 # BASALT_UV: the uv on PATH, else the pinned release fetched into <build>/uv.
 function(_basalt_find_uv)
