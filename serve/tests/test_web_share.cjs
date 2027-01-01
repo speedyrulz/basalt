@@ -73,10 +73,11 @@ async function checkStyle() {
       removeAttribute(k) { this[k] = ""; }, toBlob(fn) { pngs.push(fn); } };
   }
   const page = [{ inert: false }, { inert: true }], inert = () => page.map(el => el.inert);
+  const button = () => ({ dataset: { k: "share" }, isConnected: true, focused: 0, focus() { this.focused++; } }), opener = button(), redrawn = button();
   const ctx = {
     document: { fonts: { load() {} }, createElement: element, body: { append(h) { host = h; }, get children() { return [...page, host]; } },
-      addEventListener() {}, removeEventListener() {} },
-    window: {}, innerWidth: 1200, innerHeight: 900, performance, matchMedia: () => ({ matches: true }),
+      addEventListener() {}, removeEventListener() {}, activeElement: opener, querySelector: q => q === '#top [data-k="share"]' ? redrawn : null },
+    CSS: { escape: x => x }, window: {}, innerWidth: 1200, innerHeight: 900, performance, matchMedia: () => ({ matches: true }),
     BTI18N: { onChange() {}, apply() {}, t: k => k }, addEventListener() {}, removeEventListener() {},
     URL: { createObjectURL: b => "blob:" + b, revokeObjectURL: u => revoked.push(u) },
     Image: class { decode() { return new Promise((resolve, reject) => images.push({ resolve, reject })); } },
@@ -110,6 +111,9 @@ async function checkStyle() {
   assert.deepEqual([link.href, link["aria-disabled"]], ["", "true"]);
   ctx.card.close();
   assert.deepEqual(inert(), [false, true], "and given back as it was");
+  assert.deepEqual([opener.focused, redrawn.focused], [1, 0], "the focus is back on what opened the card");
+  ctx.card.open({ model: "model" }); opener.isConnected = false; ctx.card.close();
+  assert.deepEqual([opener.focused, redrawn.focused], [1, 1], "or on the button that took its place");
   assert.deepEqual(revoked, ["blob:plain", "blob:new"]);
   // a Bench with a rate taken from the wall clock says so under the card; a message about Copy takes the line over
   const noteOf = async est => { ctx.card.open({ model: "m", bench: { rows: { conv: { tps: 1, n: 1, est: false }, prose: { tps: 1, n: 1, est } } } }); await null; return host.querySelector("#sh-note").textContent; };

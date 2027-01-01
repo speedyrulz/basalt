@@ -66,7 +66,7 @@ const BTBench = (typeof document === "undefined") ? null : (function () {
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const KEY = "basalt.bench";
   const ICON_CLOSE = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>`;
-  let host = null, getRig = null, run = null, returnTo = null, uncover = null, tick = 0;
+  let host = null, getRig = null, run = null, uncover = null, tick = 0;
 
   const key = () => { if (typeof BTLock !== "undefined" && BTLock) return BTLock.key() || ""; try { return sessionStorage.getItem("basalt.key") || ""; } catch (_) { return ""; } };
   const saved = () => { try { return JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch (_) { return null; } };
@@ -114,7 +114,6 @@ const BTBench = (typeof document === "undefined") ? null : (function () {
     cancel(true);
     clearInterval(tick); host.remove(); host = null; uncover();
     document.removeEventListener("keydown", onKey, true);
-    if (returnTo && document.contains(returnTo)) returnTo.focus();
   }
   function onKey(e) { if (e.key === "Escape" && host) { e.stopPropagation(); close(); } }
   function cancel(quiet) {
@@ -170,7 +169,6 @@ const BTBench = (typeof document === "undefined") ? null : (function () {
     getRig = rigFn;
     const prev = saved();
     if (prev && !fresh) { show(prev); return; }
-    returnTo = document.activeElement;
     run = null;
     host = document.createElement("div"); host.className = "scrim";
     document.body.append(host); uncover = coverPage(host);

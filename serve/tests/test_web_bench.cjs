@@ -63,7 +63,7 @@ const vm = require("node:vm");
 (async () => {
   const benchSrc = fs.readFileSync(path.join(__dirname, "../web/bench.js"), "utf8");
   const coverSrc = /function coverPage[\s\S]*?\n}\r?\n/.exec(fs.readFileSync(path.join(__dirname, "../web/share.js"), "utf8"))[0];
-  async function runBenchAuth({ btLock, sessionStorage, window, urls = [], page = [], trigger = null, shared = () => {} }) {
+  async function runBenchAuth({ btLock, sessionStorage, window, urls = [], page = [], trigger = null, find = () => null, shared = () => {} }) {
     const authHeaders = [];
     const hostChildren = [];
     const makeNode = (tag = "div") => {
@@ -106,8 +106,9 @@ const vm = require("node:vm");
         createElement: makeNode,
         addEventListener() {},
         removeEventListener() {},
-        contains: el => el === trigger,
+        querySelector: find,
       },
+      CSS: { escape: x => x },
       fetch: async (url, opts) => {
         urls.push(url);
         authHeaders.push(opts.headers.Authorization || null);
@@ -152,12 +153,17 @@ const vm = require("node:vm");
   // the page behind the panel is inert while it is open, what was inert before stays so, and the result card opens with the
   // page back in reach and the focus on what opened the panel, so that closing the card returns it there
   {
-    const page = [{ inert: false }, { inert: true }], trigger = { focused: 0, focus() { this.focused++; } };
+    const page = [{ inert: false }, { inert: true }], button = () => ({ dataset: { k: "share" }, isConnected: true, focused: 0, focus() { this.focused++; } }), trigger = button();
     let during = null, atCard = null;
     await runBenchAuth({ btLock: { key: () => { during ??= page.map(x => x.inert); return ""; } }, sessionStorage: throwingStorage, page, trigger,
       shared: () => { atCard = [page.map(x => x.inert), trigger.focused]; } });
     assert.deepEqual(during, [true, true]);
     assert.deepEqual(atCard, [[false, true], 1]);
+    // a top bar that redrew during the run has a new button in the old one's place: that one takes the focus
+    const old = button(), now = button();
+    await runBenchAuth({ btLock: { key: () => { old.isConnected = false; return ""; } }, sessionStorage: throwingStorage, trigger: old,
+      find: q => q === '#top [data-k="share"]' ? now : null, shared: () => { atCard = [old.focused, now.focused]; } });
+    assert.deepEqual(atCard, [0, 1]);
   }
 
   console.log("test_web_bench: ok");
