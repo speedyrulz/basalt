@@ -44,6 +44,7 @@ MAX_PART_BYTES = 64 << 20           # one XML part of an Office file, unpacked
 MAX_OFFICE_BYTES = 64 << 20         # all XML parts read from one Office file together, unpacked
 MAX_OFFICE_ENTRIES = 10000          # archive entries allowed in one Office zip file
 MAX_OFFICE_PARTS = 1000             # XML parts read from one Office file (guards repeated refs)
+MAX_OFFICE_NODES = 4_000_000        # XML elements and attributes read from one Office file: in memory each is an object
 _TEXT_TYPES = ("application/json", "application/xml", "application/x-yaml", "application/yaml", "application/csv",
                "application/javascript", "application/x-sh")
 
@@ -578,7 +579,7 @@ def _read_office(data: bytes, name: str) -> tuple:
     try:
         with _archive(data) as z:
             names = {i.filename for i in z.infolist()}
-            state = [0, 0]   # [cumulative unpacked bytes read, XML parts read]
+            state = [0, 0, 0]   # [cumulative unpacked bytes read, XML parts read, elements and attributes in them]
             part = lambda path: _xml(z, path, state)   # noqa: E731
             if kind == "docx":
                 return _docx(part("word/document.xml")), ""
@@ -602,15 +603,14 @@ def _read_office(data: bytes, name: str) -> tuple:
         raise ValueError(f"document {name!r} could not be read as a {kind} file: {e}") from None
 
 
-def _xml(z: zipfile.ZipFile, path: str, state: list[int] | None = None):
-    if state is not None:
-        state[1] += 1
-        if state[1] > MAX_OFFICE_PARTS:
-            raise ValueError(f"an Office file has more than {MAX_OFFICE_PARTS} XML parts")
+def _xml(z: zipfile.ZipFile, path: str, state: list[int]):
+    state[1] += 1
+    if state[1] > MAX_OFFICE_PARTS:
+        raise ValueError(f"an Office file has more than {MAX_OFFICE_PARTS} XML parts")
     info = z.getinfo(path)
     if info.file_size > MAX_PART_BYTES:
         raise ValueError(f"an Office part is larger than {MAX_PART_BYTES >> 20} MiB unpacked")
-    remaining = MAX_OFFICE_BYTES - state[0] if state is not None else MAX_PART_BYTES
+    remaining = MAX_OFFICE_BYTES - state[0]
     if info.file_size > remaining:
         raise ValueError(f"an Office file is larger than {MAX_OFFICE_BYTES >> 20} MiB unpacked")
     cap = min(MAX_PART_BYTES, remaining)
@@ -620,8 +620,13 @@ def _xml(z: zipfile.ZipFile, path: str, state: list[int] | None = None):
         raise ValueError(f"an Office part is larger than {MAX_PART_BYTES >> 20} MiB unpacked")
     if len(raw) > remaining:
         raise ValueError(f"an Office file is larger than {MAX_OFFICE_BYTES >> 20} MiB unpacked")
-    if state is not None:
-        state[0] += len(raw)
+    state[0] += len(raw)
+    # counted in the bytes, before any object is made; a DTD could add elements that are not in them
+    if b"<!DOCTYPE" in raw.replace(b"\0", b""):          # UTF-16 has a zero byte beside each letter
+        raise ValueError("an Office file's XML has a DTD, which the format does not allow")
+    state[2] += raw.count(b"<") - raw.count(b"</") + raw.count(b"=")
+    if state[2] > MAX_OFFICE_NODES:
+        raise ValueError(f"an Office file has more than {MAX_OFFICE_NODES} XML elements and attributes")
     return ElementTree.fromstring(raw)
 
 

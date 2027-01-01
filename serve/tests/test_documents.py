@@ -768,6 +768,22 @@ class OfficeFiles(unittest.TestCase):
                 self.read(multi_slide, name="entries.pptx")
             self.assertIn("too many entries", str(e.exception))
 
+    def test_the_element_cap_holds_before_the_tree_is_built(self):
+        def word(body: str, head: str = "", encoding: str = "utf-8") -> bytes:
+            return office({"word/document.xml": f"{head}<w:document {W}><w:body>{body}</w:body></w:document>".encode(encoding)})
+        dtd = '<!DOCTYPE d [<!ENTITY e "<a/><a/>">]>'
+        declared = '<?xml version="1.0" encoding="UTF-16"?>'
+        with mock.patch.object(documents, "MAX_OFFICE_NODES", 100):
+            self.assertIn("kept", self.read(word("<w:p><w:r><w:t>kept</w:t></w:r></w:p>" + "<a/>" * 80)))
+            with mock.patch.object(documents.ElementTree, "fromstring", side_effect=AssertionError("parsed")):
+                for data, words in ((word("<a/>" * 100), "more than 100 XML elements"),
+                                    (word("<a b='' c=''/>" * 40), "more than 100 XML elements"),
+                                    (word("&e;", dtd), "has a DTD"),
+                                    (word("&e;", declared + dtd, "utf-16"), "has a DTD")):
+                    with self.subTest(words), self.assertRaises(ValueError) as e:
+                        self.read(data)
+                    self.assertIn(words, str(e.exception))
+
     def test_the_entry_cap_holds_before_the_central_directory_is_read(self):
         # A central directory of 12000 records whose end record claims one: the cap is on what is in the
         # directory, and no entry object is made for an archive that is over it.

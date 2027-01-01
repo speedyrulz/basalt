@@ -46,7 +46,8 @@ its cached prefix and parses it once. The server keeps the 32 documents used las
 ## Refusals
 
 Each is a 400 that names the document: a password-protected or unreadable PDF, more than 600 pages read, a page past the end, `pages`
-on a document other than a PDF, more than 64 MiB, a media type
+on a document other than a PDF, more than 64 MiB, an Office file with more than 64 MiB of XML unpacked or more than 4,000,000
+XML elements and attributes, a media type
 other than PDF, Word, PowerPoint, Excel or text, text that is not UTF-8, a URL or path the image rules refuse. The server keeps no files: a `file_id` or a
 `file` source is refused with the field to send instead. Citations are not produced.
 
