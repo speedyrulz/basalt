@@ -24,12 +24,10 @@ Several models share one server. A request's `model` field picks one, and one is
 - `engine`: applies to every model that takes it. An entry's own value wins. Here both models have a 32 GiB disk
   budget. Flash Next inherits the 16 GiB [write queue](../running.md#conversations-on-disk---conversation-cache-disk-mib)
   limit and DeepSeek overrides it with 4 GiB.
-- `server`: shared by the whole server: `host`, `port`, `listen-fd`, `web-host`, `web-port`, `allowed-host`, `cors-origin`,
-  `image-url-host`, `image-dir`, `image-remote-only`, `max-payload-mib`, `model-cache-mib`, `max-loaded-models`, `max-queue`,
-  `queue-timeout`, `lazy`, `open`, `debug`, `request-lines`.
-- An entry takes engine flags and these server options: `gpu`, `vision`, `max-running`, `kv-pool`, `idle-sleep`,
-  `idle-unload`, `min-free-vram-mib`, `fit-max-tokens`, `grammar`, `video-max-tokens`, the reasoning settings and the sampling
-  defaults.
+- `server`: shared by the whole server, such as its addresses, its queue limits and `max-loaded-models`.
+- An entry takes engine flags and the server options that can differ by model, such as `gpu`, `vision`, `max-running`, the reasoning
+  settings and the sampling defaults.
+- Which of the three places a setting goes in is the **Where** column of the [configuration reference](index.md#server).
 - `version` is `2`. A file in the old shape (no `models`) is refused.
 - The command line wins for every model.
 
