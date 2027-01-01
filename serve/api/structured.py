@@ -21,8 +21,8 @@ def check_format(response_format) -> bool:
         raise ValueError("response_format.json_schema needs a schema object")
     if not isinstance(spec.get("name"), str) or not spec["name"]:
         raise ValueError("response_format.json_schema needs a name")
-    if "strict" in spec and not isinstance(spec["strict"], bool):
-        raise ValueError("response_format.json_schema.strict must be boolean")
+    if spec.get("strict") is not None and not isinstance(spec["strict"], bool):
+        raise ValueError("response_format.json_schema.strict must be boolean or null")
     if spec["schema"].get("type") != "object":
         raise ValueError("response_format schema must have type object at its root")
 
