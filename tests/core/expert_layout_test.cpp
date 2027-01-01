@@ -191,6 +191,10 @@ void per_expert() {
     const std::string repl = "0 " + std::to_string(t40) + " " + std::to_string(t40) + " 0 " + std::to_string(f40.bytes + 16);
     bad_max.replace(bad_max.find(needle), needle.size(), repl);
     check(!load(bad_max, 2, 3, err), "v8 layer max_blob mismatch is refused");
+    // a later header that lowers the expert count under a line already read
+    err.clear();
+    check(!load(os.str() + "# packed (n_expert 2)\n", 2, 3, err) && err.find("out of range") != std::string::npos,
+          "a per-expert line past a later header's count is refused");
 
     // Qwen4-35B-A3B geometry (2048 x 512) v8 per-expert PAIR1 layout + Exl3ExpertDesc parity across all 25 rates
     err.clear();
