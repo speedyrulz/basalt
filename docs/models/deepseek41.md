@@ -111,7 +111,7 @@ slots beside them adapt. The engine logs which at the start; no flag.
 - **Context:** `--max-context` from 1,024 up to the pack's 1,048,576, default 8,192. Caches grow with position (a short chat maps
   a few MiB, a 1M context about 0.97 GiB) into the memory the tier leaves free. A value past the maximum, or whose caches need more
   than half the free memory, is refused; a quarter or more gives a warning.
-- **VRAM:** the tier is sized once, at the start, and its size does not change while serving: a prompt borrows slots inside that total and gives the same number back. `--expert-cache` is a count per all layers (divided by the layer count): honoured exactly, or the start is refused with one line (what fits, the free VRAM, the reserve); `auto` takes what fits. `--vram-reserve-mib` or `POST /v1/vram` sets what stays free and plans the size again once, from the free memory then.
+- **VRAM:** the tier is sized once, at the start, and its size does not change while serving: a prompt borrows slots inside that total and gives the same number back. `--expert-cache` is a count per all layers (divided by the layer count): honoured exactly, or the start is refused with one line (what fits, the free VRAM, the reserve); `auto` takes what fits. `--vram-reserve-mib` or `POST /v1/vram` sets what stays free and plans the size again once, from the free memory then. The slots that remain are filled again before the call answers.
 
   <details><summary>What borrows the slots: caches, pictures and the verify head</summary>
 
