@@ -832,7 +832,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
 
   function build() {
     root = document.createElement("aside");
-    root.id = "chat"; root.inert = true; root.setAttribute("data-i18n-aria-label", "chat.title");
+    root.id = "chat"; root.inert = true; root.tabIndex = -1; root.setAttribute("data-i18n-aria-label", "chat.title");
     root.innerHTML = `<div class="chd"><span class="mw"><span class="mdl"></span><span class="pk" hidden></span><span class="cx" hidden></span></span><span class="grow"></span>`
       + `<button type="button" class="x nw" data-new data-i18n-aria-label="chat.newChat" data-i18n-title="chat.newChat"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>`
       + `<button type="button" class="x" data-close data-i18n-aria-label="chat.close" data-i18n-title="chat.close"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`
