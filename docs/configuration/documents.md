@@ -40,14 +40,14 @@ pages 40-55 of a long manual without parsing it.
   a blank cell an empty place between its neighbours.
 - A text document (`text/*`, JSON, YAML, XML) is its text. A `content` document (Anthropic) is its own text and image blocks.
 
-The same bytes give the same text every time, and a parsed PDF is kept, so a conversation that resends its document on every turn keeps
+The same bytes give the same text every time, and a parsed PDF or Office file is kept, so a conversation that resends its document on every turn keeps
 its cached prefix and parses it once. The server keeps the 32 documents used last, up to 128 MiB of them.
 
 ## Refusals
 
 Each is a 400 that names the document: a password-protected or unreadable PDF, more than 600 pages read, a page past the end, `pages`
-on a text document, more than 64 MiB, a media type
-other than PDF or text, text that is not UTF-8, a URL or path the image rules refuse. The server keeps no files: a `file_id` or a
+on a document other than a PDF, more than 64 MiB, a media type
+other than PDF, Word, PowerPoint, Excel or text, text that is not UTF-8, a URL or path the image rules refuse. The server keeps no files: a `file_id` or a
 `file` source is refused with the field to send instead. Citations are not produced.
 
 ## Example

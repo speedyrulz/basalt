@@ -9,6 +9,8 @@ import json
 import os
 import struct
 import tempfile
+import threading
+import time
 import tracemalloc
 import unittest
 import zipfile
@@ -598,6 +600,37 @@ class OfficeFiles(unittest.TestCase):
     def test_word(self):
         self.assertEqual(self.read(DOCX, name="spec.docx"),
                          '<document name="spec.docx">\nSpec\nPort 9473\tfixed\nkey | value\nworkers | 6\n</document>')
+
+    def test_a_resent_file_is_parsed_once(self):
+        documents._cache.clear()
+        for data, name in ((DOCX, "a.docx"), (PPTX, "a.pptx"), (XLSX, "a.xlsx")):
+            with self.subTest(name), mock.patch.object(documents, "_archive", wraps=documents._archive) as opened:
+                first, opens = self.read(data, name=name), opened.call_count
+                again = self.read(data, name="b")
+                self.assertEqual((opened.call_count, again), (opens, first.replace(f'"{name}"', '"b"')))
+
+    def test_files_are_parsed_two_at_a_time(self):
+        together, most, lock, real = 0, 0, threading.Lock(), documents._docx
+
+        def slow(root):
+            nonlocal together, most
+            with lock:
+                together += 1
+                most = max(most, together)
+            time.sleep(0.1)
+            with lock:
+                together -= 1
+            return real(root)
+
+        files = [office({"word/document.xml": f"<w:document {W}><w:body><w:p/></w:body></w:document>", "n": str(n)})
+                 for n in range(5)]
+        with mock.patch.object(documents, "_docx", slow):
+            readers = [threading.Thread(target=self.read, args=(data,)) for data in files]
+            for t in readers:
+                t.start()
+            for t in readers:
+                t.join(20)
+        self.assertEqual(most, 2)
 
     def test_word_text_arrives_once_and_in_place(self):
         def p(text: str) -> str:

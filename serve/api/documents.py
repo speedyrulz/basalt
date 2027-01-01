@@ -36,7 +36,7 @@ _CACHE_BYTES = 128 << 20            # what the parsed documents kept may take to
 _cache: OrderedDict[str, tuple[tuple, int]] = OrderedDict()    # key -> (what the parse gave, its bytes)
 _cache_lock = threading.Lock()
 _request = threading.local()                # the image-source policy of the request this thread serves
-_parses = threading.Semaphore(2)            # PDFs are parsed outside the request turn: this bounds the CPU and memory
+_parses = threading.Semaphore(2)            # documents are parsed outside the request turn: this bounds the CPU and memory
 _OFFICE_TYPES = {"application/vnd.openxmlformats-officedocument.wordprocessingml.document": "Word (.docx)",
                  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "PowerPoint (.pptx)",
                  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "Excel (.xlsx)"}
@@ -224,10 +224,11 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
         return _framed(name, pages, read, context, items)
     if want is not None:
         raise ValueError(f"document {name!r}: pages are named in PDF documents only")
-    office = _office_kind(data) if media in _OFFICE_TYPES or media in ("", "application/octet-stream") else None
-    if office:
-        body, count = _read_office(data, name, office)
-        return (_text_item(_wrap(name, None, context, body, count)),)
+    if data.startswith(_ZIP) and (media in _OFFICE_TYPES or media in ("", "application/octet-stream")):
+        office = _parsed(f"office:{hashlib.sha256(data).hexdigest()}", lambda: _read_office(data, name))
+        if office:
+            body, count = office
+            return (_text_item(_wrap(name, None, context, body, count)),)
     if media in _OFFICE_TYPES:
         raise ValueError(f"document {name!r} is not a {_OFFICE_TYPES[media]} file")
     if media.startswith("text/") or media in _TEXT_TYPES or (media in ("", "application/octet-stream") and not pdf):
@@ -543,6 +544,7 @@ _S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _PR = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_ZIP = b"PK\x03\x04"                # what every Office file starts with
 
 
 def _archive(data: bytes) -> zipfile.ZipFile:
@@ -555,8 +557,6 @@ def _archive(data: bytes) -> zipfile.ZipFile:
 
 
 def _office_kind(data: bytes) -> str | None:
-    if not data.startswith(b"PK\x03\x04"):
-        return None
     try:
         with _archive(data) as z:
             names = {i.filename for i in z.infolist()}
@@ -570,8 +570,11 @@ def _office_kind(data: bytes) -> str | None:
     return None
 
 
-def _read_office(data: bytes, name: str, kind: str) -> tuple[str, str]:
-    """(text, the frame's count attribute) of a Word, PowerPoint or Excel file."""
+def _read_office(data: bytes, name: str) -> tuple:
+    """(text, the frame's count attribute) of a Word, PowerPoint or Excel file, () for another archive."""
+    kind = _office_kind(data)
+    if kind is None:
+        return ()
     try:
         with _archive(data) as z:
             names = {i.filename for i in z.infolist()}
