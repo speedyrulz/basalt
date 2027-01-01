@@ -229,6 +229,13 @@ function checkPayloads() {
   assert.equal(said, "Answered in 1.50 s. The first token came after 20 ms. Then 20 tokens at 200 tok/s. Streamed, HTTP 200.");
   assert.equal(api.colophon({ state: "error", http_status: 500, wallclock_s: 0.1 }), "Refused with HTTP 500 after 100 ms.");
 
+  // a time rounds before it is split into units
+  const took = (wallclock_s, first_token_s) => api.colophon({ state: "completed", http_status: 200, wallclock_s, first_token_s }).replace(" Sent as one JSON body, HTTP 200.", "");
+  assert.equal(took(119.7, .9996), "Answered in 2 m 00 s. The first token came after 1.00 s.");
+  assert.equal(took(59.999, .9994), "Answered in 1 m 00 s. The first token came after 999 ms.");
+  assert.equal(took(59.99, 1.5), "Answered in 59.99 s. The first token came after 1.50 s.");
+  assert.equal(took(61.2, 1.5), "Answered in 1 m 01 s. The first token came after 1.50 s.");
+
   // the side figures read the same counts
   const figures = api.side({ ...request, first_token_s: 0.02, wallclock_s: 1.5,
     usage: { prompt_tokens: 100, completion_tokens: 20 }, timings: { predicted_per_second: 200 } });

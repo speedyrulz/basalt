@@ -21,8 +21,9 @@ const roleLabel = role => (ROLE_KEYS[role] ? BTI18N.t(ROLE_KEYS[role]) : role);
 const live = r => r.state === "queued" || r.state === "generating";
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const int = n => typeof n === "number" ? BTI18N.num(Math.round(n)) : null;
-const sec = s => typeof s !== "number" ? null : s < 60 ? BTI18N.t('monitor.seconds', { n: s.toFixed(2) }) : BTI18N.t('monitor.minutesSeconds', { m: Math.floor(s / 60), s: String(Math.round(s % 60)).padStart(2, "0") });
-const ms = s => typeof s !== "number" ? null : s < 1 ? BTI18N.t('monitor.milliseconds', { n: Math.round(s * 1000) }) : BTI18N.t('monitor.seconds', { n: s.toFixed(2) });
+// each limit is where the rounded figure would reach the next unit
+const sec = s => typeof s !== "number" ? null : s < 59.995 ? BTI18N.t('monitor.seconds', { n: s.toFixed(2) }) : BTI18N.t('monitor.minutesSeconds', { m: Math.floor(Math.round(s) / 60), s: String(Math.round(s) % 60).padStart(2, "0") });
+const ms = s => typeof s !== "number" ? null : s < .9995 ? BTI18N.t('monitor.milliseconds', { n: Math.round(s * 1000) }) : BTI18N.t('monitor.seconds', { n: s.toFixed(2) });
 const clock = t => new Date(t * 1000).toLocaleTimeString(BTI18N.tag, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const wall = r => r.wallclock_s ?? Date.now() / 1000 - r.started_at;
 const set = (el, html) => { if (el._h !== html) { keepFocus(el, () => { el.innerHTML = html; }); el._h = html; } };
