@@ -186,7 +186,7 @@ body.locked .top { background: #090B0D; border-bottom-color: var(--line-soft); }
 .lock .field { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; row-gap: 14px; }
 .lock .inp { flex: 1 1 260px; min-width: 0; display: flex; align-items: center; height: 60px; padding: 0 8px 0 18px; background: #0C0F12; border: 1px solid #1A2026; border-radius: 6px; }
 .lock .inp:focus-within { border-color: var(--accent-line); }
-.lock .inp.bad { border-color: rgba(217, 58, 91, .6); }
+.lock .inp.bad { border-color: rgba(224, 80, 110, .6); }
 .lock .inp input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: 0; font: 20px var(--font-mono); letter-spacing: .08em; color: var(--fg); }
 .lock .inp input::placeholder { color: var(--fg-3); letter-spacing: 0; }
 .lock .inp button { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 4px; color: var(--fg-3); }
