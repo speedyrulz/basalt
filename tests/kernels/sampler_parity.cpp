@@ -219,6 +219,7 @@ int main(int argc, char** argv) {
 
     bad += probe_parity();
     bad += split_parity(false);
+    bad += masked_parity();
     bad += top_prob_parity();
 
     std::printf("\nsampler: %d failures\n", bad);

@@ -118,7 +118,10 @@ int mirror_pick(const SelList& sel, int k, const basalt::kernels::SamplerParams&
 SelList mirror_sorted(const float* l, int nv, const std::vector<int>& window, const basalt::kernels::SamplerParams& p);
 int mirror_pick_any(const SelList& sel, int k, const basalt::kernels::SamplerParams& p, int row);
 double mirror_prob_any(const SelList& sel, int k, const basalt::kernels::SamplerParams& p, int q);
+std::vector<double> filtered_reference(SelList& list, const basalt::kernels::SamplerParams& p);
+float host_philox_uniform(uint64_t seed, uint64_t counter);
 int probe_parity();
+int masked_parity();
 void bench_sampled();
 int split_parity(bool bench);
 int dist_loop();

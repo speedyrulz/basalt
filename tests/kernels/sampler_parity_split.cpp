@@ -486,6 +486,138 @@ int split_parity(bool bench) {
     return bad;
 }
 
+// A mask or -inf biases that leave fewer tokens than top_k: the list ends in sentinels, and every narrow kernel must give
+// the distribution of the live tokens alone.  Each list filter and temperature transform against the double reference:
+// the kept list, each live token's probability, and the pick (its share of the reference's cumulative mass holds the
+// draw); a row alone gives the same bits as in the window.  257 rows take the one-block kernel.
+int masked_parity() {
+    using namespace basalt::kernels;
+    struct Filter { const char* name; void (*set)(SamplerParams&); };
+    const Filter filters[] = {
+        {"none", [](SamplerParams&) {}},
+        {"smoothing 0.2", [](SamplerParams& p) { p.smooth_factor = 0.2f; }},
+        {"smoothing 0.4, curve 2", [](SamplerParams& p) { p.smooth_factor = 0.4f; p.smooth_curve = 2.0f; }},
+        {"dynatemp 0.5..1.5", [](SamplerParams& p) { p.dyna_low = 0.5f; p.dyna_high = 1.5f; }},
+        {"typical 0.3", [](SamplerParams& p) { p.typical_p = 0.3f; }},
+        {"typical 0.9", [](SamplerParams& p) { p.typical_p = 0.9f; }},
+        {"tfs 0.5", [](SamplerParams& p) { p.tfs_z = 0.5f; }},
+        {"top_a 0.2", [](SamplerParams& p) { p.top_a = 0.2f; }},
+        {"all of them", [](SamplerParams& p) {
+             p.smooth_factor = 0.2f; p.dyna_low = 0.5f; p.dyna_high = 1.5f; p.typical_p = 0.9f; p.tfs_z = 0.95f;
+             p.top_a = 0.05f; p.top_p = 0.95f; p.min_p = 0.02f;
+         }}};
+    constexpr int kFilters = (int) (sizeof(filters) / sizeof(filters[0])), NTOP = 32, kMaxRows = 257;
+    constexpr double kTol = 2e-5;
+    const float inf = std::numeric_limits<float>::infinity();
+    int wrong[kFilters] = {}, launches = 0, bad = 0;
+    double max_abs[kFilters] = {}, max_rel[kFilters] = {};
+    std::mt19937 rng(611);
+    std::normal_distribution<float> g(0.0f, 1.5f);
+    struct Geom { int nv, rows; };
+    for (const Geom& geo : {Geom{248320, 4}, Geom{300, kMaxRows}}) {
+        const int nv = geo.nv, T = geo.rows;
+        std::vector<float> l((size_t) T * nv);
+        for (float& v : l) v = g(rng);
+        float *d_l = nullptr, *d_b = nullptr, *d_p = nullptr;
+        uint32_t* d_m = nullptr;
+        int *d_o = nullptr, *d_q = nullptr, *d_top = nullptr;
+        check(cudaMalloc(&d_l, l.size() * sizeof(float)), "masked logits");
+        check(cudaMalloc(&d_b, (size_t) nv * sizeof(float)), "masked bias");
+        check(cudaMalloc(&d_m, (size_t) (nv + 31) / 32 * sizeof(uint32_t)), "masked mask");
+        check(cudaMalloc(&d_p, (size_t) T * sizeof(float)), "masked probs");
+        check(cudaMalloc(&d_o, (size_t) T * sizeof(int)), "masked out");
+        check(cudaMalloc(&d_q, (size_t) T * sizeof(int)), "masked query");
+        check(cudaMalloc(&d_top, (size_t) T * NTOP * sizeof(int)), "masked kept lists");
+        check(cudaMemcpy(d_l, l.data(), l.size() * sizeof(float), cudaMemcpyHostToDevice), "masked copy");
+        for (const int live : {1, 2, 3, 8}) {
+            std::vector<int> ids;   // never id 0, the sentinel's
+            while ((int) ids.size() < live) {
+                const int v = 1 + (int) (rng() % (unsigned) (nv - 1));
+                if (std::find(ids.begin(), ids.end(), v) == ids.end()) ids.push_back(v);
+            }
+            std::vector<uint32_t> mask((size_t) (nv + 31) / 32, 0u);
+            std::vector<float> bias((size_t) nv, -inf);
+            for (int v : ids) { mask[(size_t) v >> 5] |= 1u << (v & 31); bias[(size_t) v] = 0.0f; }
+            check(cudaMemcpy(d_m, mask.data(), mask.size() * sizeof(uint32_t), cudaMemcpyHostToDevice), "masked copy");
+            check(cudaMemcpy(d_b, bias.data(), bias.size() * sizeof(float), cudaMemcpyHostToDevice), "masked copy");
+            for (int f = 0; f < kFilters; ++f) for (const int top_k : {20, 40, 64}) {
+                SamplerParams p;
+                p.top_k = top_k; p.top_p = 1.0f; p.min_p = 0.0f; p.temperature = 0.8f; p.seed = 31;
+                filters[f].set(p);
+                std::vector<SelList> lists((size_t) T);
+                std::vector<std::vector<double>> want((size_t) T);
+                for (int t = 0; t < T; ++t) {
+                    const float* row = l.data() + (size_t) t * nv;
+                    SelList& sl = lists[(size_t) t];
+                    sl.ids = ids;
+                    std::sort(sl.ids.begin(), sl.ids.end(), [&](int a, int b) { return row[a] != row[b] ? row[a] > row[b] : a < b; });
+                    for (int v : sl.ids) sl.logit.push_back(row[v]);
+                    want[(size_t) t] = filtered_reference(sl, p);
+                }
+                for (const bool by_mask : {true, false}) for (const int split : {0, 1, 2}) for (int draw = 0; draw < live; ++draw) {
+                    if (T == kMaxRows && split != 2) continue;   // every split falls back to the same kernel
+                    p.allow_mask = by_mask ? d_m : nullptr;
+                    p.logit_bias = by_mask ? nullptr : d_b;
+                    p.counter = (uint64_t) draw * kMaxRows;
+                    p.top_ids = d_top; p.n_top = NTOP;
+                    std::vector<int> q((size_t) T), o((size_t) T), top((size_t) T * NTOP);
+                    std::vector<float> pr((size_t) T);
+                    for (int t = 0; t < T; ++t) q[(size_t) t] = ids[(size_t) ((t + draw) % live)];
+                    check(cudaMemcpy(d_q, q.data(), q.size() * sizeof(int), cudaMemcpyHostToDevice), "masked query copy");
+                    check(cudaMemset(d_o, 0xFF, o.size() * sizeof(int)), "masked fill");
+                    check(cudaMemset(d_p, 0xFF, pr.size() * sizeof(float)), "masked fill");
+                    check(cudaMemset(d_top, 0x7F, top.size() * sizeof(int)), "masked fill");
+                    sample_tokens_split(split, d_l, T, nv, nullptr, 0, p, d_o, d_q, T, d_p, nullptr);
+                    check(cudaMemcpy(o.data(), d_o, o.size() * sizeof(int), cudaMemcpyDeviceToHost), "masked back");
+                    check(cudaMemcpy(pr.data(), d_p, pr.size() * sizeof(float), cudaMemcpyDeviceToHost), "masked back");
+                    check(cudaMemcpy(top.data(), d_top, top.size() * sizeof(int), cudaMemcpyDeviceToHost), "masked back");
+                    ++launches;
+                    for (int t = 0; t < T; ++t) {
+                        const std::vector<int>& kept = lists[(size_t) t].ids;
+                        const std::vector<double>& w = want[(size_t) t];
+                        bool ok = true;
+                        double ref = 0.0, cum = 0.0;
+                        const double u = (double) host_philox_uniform(p.seed, p.counter + (uint64_t) t);
+                        bool drawn = false;
+                        for (size_t i = 0; i < kept.size(); ++i) {
+                            if (kept[i] == q[(size_t) t]) ref = w[i];
+                            if (kept[i] == o[(size_t) t]) drawn = u >= cum - kTol && u < cum + w[i] + kTol;
+                            cum += w[i];
+                        }
+                        for (int i = 0; i < NTOP; ++i)
+                            ok = ok && top[(size_t) t * NTOP + i] == (i < (int) kept.size() ? kept[(size_t) i] : -1);
+                        const double d = std::fabs((double) pr[(size_t) t] - ref);
+                        // a NaN shows as inf; a probability below a float's range has no relative error
+                        max_abs[f] = std::max(max_abs[f], std::isfinite(d) ? d : (double) inf);
+                        if (ref > 1e-30) max_rel[f] = std::max(max_rel[f], std::isfinite(d) ? d / ref : (double) inf);
+                        if (!ok || !drawn || !(d <= kTol)) ++wrong[f];
+                    }
+                    if (draw > 0) continue;
+                    for (int t = 0; t < std::min(T, 4); ++t) {   // width and position
+                        SamplerParams p1 = p;
+                        p1.counter = p.counter + (uint64_t) t;
+                        p1.top_ids = nullptr; p1.n_top = 0;
+                        float one = 0.0f;
+                        int pick = -1;
+                        sample_tokens_split(split, d_l + (size_t) t * nv, 1, nv, nullptr, 0, p1, d_o, d_q + t, 1, d_p, nullptr);
+                        check(cudaMemcpy(&one, d_p, sizeof one, cudaMemcpyDeviceToHost), "masked width back");
+                        check(cudaMemcpy(&pick, d_o, sizeof pick, cudaMemcpyDeviceToHost), "masked width back");
+                        if (pick != o[(size_t) t] || std::memcmp(&one, &pr[(size_t) t], sizeof one) != 0) ++wrong[f];
+                    }
+                }
+            }
+        }
+        cudaFree(d_l); cudaFree(d_b); cudaFree(d_m); cudaFree(d_p); cudaFree(d_o); cudaFree(d_q); cudaFree(d_top);
+    }
+    for (int f = 0; f < kFilters; ++f) {
+        std::printf("  masked below top_k, %-24s vs double max abs %.2e rel %.2e, %d wrong rows%s\n", filters[f].name,
+                    max_abs[f], max_rel[f], wrong[f], wrong[f] ? "  *** WRONG ***" : "");
+        bad += wrong[f] ? 1 : 0;
+    }
+    std::printf("masked parity: %d launches, %d filters wrong\n", launches, bad);
+    return bad;
+}
+
 // ---- `--dist`: the engine's final distribution of one logit row, for a reference outside this file.
 // tools/koboldcpp_sampler_reference.py writes a case as two lines - the parameters, then the logits - and reads
 // back the probability of every token under the chain's last step (0 outside the survivors).  The row is repeated

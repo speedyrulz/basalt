@@ -518,4 +518,78 @@ double mirror_prob_any(const SelList& sel, int k, const basalt::kernels::Sampler
     return k > 64 ? mirror_prob_wide(sel, k, p, q) : mirror_prob(sel, k, p, q);
 }
 
+// The narrow chain's final distribution over a list in selection order (no sentinels), in double: top_a, tfs, typical,
+// top_p, min_p, the temperature (or dynatemp) and the smoothing, as sampler.hpp states them, min_keep 1 and no xtc.
+// `list` is cut to the survivors, in list order; the result holds their probabilities.
+std::vector<double> filtered_reference(SelList& list, const basalt::kernels::SamplerParams& p) {
+    std::vector<int>& ids = list.ids;
+    std::vector<double> x(list.logit.begin(), list.logit.end());
+    const auto softmax = [&] {
+        std::vector<double> q(x.size());
+        const double mx = *std::max_element(x.begin(), x.end());
+        double sum = 0.0;
+        for (size_t i = 0; i < x.size(); ++i) sum += q[i] = std::exp(x[i] - mx);
+        for (double& v : q) v /= sum;
+        return q;
+    };
+    const auto cut = [&](size_t n) { x.resize(n); ids.resize(n); };
+    if (p.top_a > 0.0f && x.size() > 1) {
+        const std::vector<double> q = softmax();
+        size_t n = 1;
+        while (n < q.size() && q[n] >= (double) p.top_a * q[0] * q[0]) ++n;
+        cut(n);
+    }
+    if (p.tfs_z > 0.0f && p.tfs_z < 1.0f && x.size() > 2) {
+        const std::vector<double> q = softmax();
+        const auto second = [&](size_t i) { return std::fabs((q[i] - q[i + 1]) - (q[i + 1] - q[i + 2])); };
+        double sum = 0.0, cum = 0.0;
+        for (size_t i = 0; i + 2 < q.size(); ++i) sum += second(i);
+        for (size_t i = 0; sum > 1e-6 && i + 2 < q.size(); ++i) {
+            cum += second(i) / sum;
+            if (cum > (double) p.tfs_z && i >= 1) { cut(i); break; }
+        }
+    }
+    if (p.typical_p > 0.0f && p.typical_p < 1.0f && x.size() > 1) {
+        const std::vector<double> q = softmax();
+        double entropy = 0.0, cum = 0.0;
+        for (double v : q) entropy -= v * std::log(v);
+        std::vector<size_t> order(q.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        const auto score = [&](size_t i) { return std::fabs(-std::log(q[i]) - entropy); };
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return score(a) < score(b); });
+        size_t n = 0;
+        while (n < order.size() && cum <= (double) p.typical_p) cum += q[order[n++]];
+        order.resize(n);
+        std::sort(order.begin(), order.end());
+        for (size_t i = 0; i < n; ++i) { x[i] = x[order[i]]; ids[i] = ids[order[i]]; }
+        cut(n);
+    }
+    if (p.top_p < 1.0f) {
+        const std::vector<double> q = softmax();
+        double cum = 0.0;
+        for (size_t i = 0; i < q.size(); ++i)
+            if ((cum += q[i]) >= (double) p.top_p) { cut(i + 1); break; }
+    }
+    if (p.min_p > 0.0f) {
+        size_t n = 1;
+        while (n < x.size() && x[n] >= x[0] + std::log((double) p.min_p)) ++n;
+        cut(n);
+    }
+    if (x.size() > 1) {
+        double temp = p.temperature;
+        if (p.dyna_low != p.dyna_high) {
+            double entropy = 0.0;
+            for (double v : softmax()) entropy -= v * std::log(v);
+            temp = p.dyna_low + ((double) p.dyna_high - p.dyna_low) *
+                                    std::pow(entropy / std::log((double) x.size()), (double) p.dyna_exp);
+        }
+        for (double& v : x) v /= temp;
+        if (p.smooth_factor > 0.0f) {
+            const double h = x[0], f = p.smooth_factor, kq = (3.0 - p.smooth_curve) / 2.0, sq = (p.smooth_curve - 1.0) / 2.0;
+            for (double& v : x) v = -(kq * f * (v - h) * (v - h)) + sq * f * (v - h) * (v - h) * (v - h) + h;
+        }
+    }
+    return softmax();
+}
+
 }  // namespace sampler_parity_test
