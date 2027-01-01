@@ -758,6 +758,13 @@ target_link_libraries(ple_reader_test PRIVATE model_qwen4exp_kernels kernels cor
 basalt_embed_manifest(ple_reader_test)
 basalt_gpu_test(NAME ple_reader_selftest COMMAND ple_reader_test --selftest)
 
+# the DFlash 2 head's draft vocabulary: the lists accepted and refused, and the context rows' uploads (host only)
+add_executable(qwen4exp_dflash2_vocab_test tests/models/qwen4exp/dflash2_vocab_test.cpp src/models/qwen4exp/decode/dflash2_vocab.cpp)
+target_include_directories(qwen4exp_dflash2_vocab_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(qwen4exp_dflash2_vocab_test PRIVATE model_file artifact warnings)
+basalt_embed_manifest(qwen4exp_dflash2_vocab_test)
+basalt_cpu_test(NAME qwen4exp_dflash2_vocab_test COMMAND qwen4exp_dflash2_vocab_test)
+
 add_executable(kv_arena_cow_test tests/models/qwen4exp/kv_arena_cow_test.cpp src/models/qwen4exp/decode/kv_arena.cpp)
 target_include_directories(kv_arena_cow_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
 target_link_libraries(kv_arena_cow_test PRIVATE tiers core ${_gpu_runtime_target})
