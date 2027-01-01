@@ -185,7 +185,7 @@ def _scalar(s: str, i: int):
     if raw in _WORDS:
         return _WORDS[raw], min(ends)
     if _NUMBER.fullmatch(raw):
-        return (float(raw) if any(c in raw for c in ".eE") else int(raw)), min(ends)
+        return (frontend.finite_number(raw) if any(c in raw for c in ".eE") else int(raw)), min(ends)
     raise ValueError(f"{raw!r} is no value")
 
 

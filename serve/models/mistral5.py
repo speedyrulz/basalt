@@ -17,7 +17,6 @@ tokenizer orders them.
 from __future__ import annotations
 
 import json
-import math
 import re
 
 from serve import frontend
@@ -201,13 +200,6 @@ class Mistral5Template:
         return "".join(texts), plain, cuts[:-1]
 
 
-def _finite_number(raw: str) -> float:
-    value = float(raw)
-    if not math.isfinite(value):
-        raise ValueError("non-finite tool argument")
-    return value
-
-
 def _unique_object(pairs: list) -> dict:
     # A duplicate key at any depth makes the object ambiguous: reject it rather than silently keep the last value.
     obj = dict(pairs)
@@ -277,7 +269,7 @@ class Mistral5Parser:
         marked = "".join(self._args).strip()
         raw = _unmark(marked)
         try:
-            args = json.loads(raw, parse_float=_finite_number, parse_constant=_finite_number,
+            args = json.loads(raw, parse_float=frontend.finite_number, parse_constant=frontend.finite_number,
                               object_pairs_hook=_unique_object)
         except ValueError:
             args = None

@@ -75,7 +75,7 @@ def _value(text: str, is_string: bool):
     if is_string:
         return text
     try:
-        return json.loads(text)
+        return frontend.FINITE_JSON.decode(text)
     except ValueError:
         return text
 

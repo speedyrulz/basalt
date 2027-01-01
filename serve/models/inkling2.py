@@ -198,7 +198,7 @@ class _Blocks:
 
     def _end_call(self, out: list) -> None:
         try:
-            obj = json.loads(self.raw)
+            obj = frontend.FINITE_JSON.decode(self.raw)
         except ValueError:
             obj = None
         name = obj.get("name") if isinstance(obj, dict) and isinstance(obj.get("name"), str) else ""
@@ -222,7 +222,7 @@ class _Blocks:
     def _whole(self) -> bool:
         """The call's JSON parses whole: a name and an object of arguments."""
         try:
-            obj = json.loads(self.raw)
+            obj = frontend.FINITE_JSON.decode(self.raw)
         except ValueError:
             return False
         return isinstance(obj, dict) and isinstance(obj.get("args"), dict) \
@@ -333,7 +333,7 @@ def _json_whole(s: str, scan: _JsonScan):
     # a first look is the decoder's, which stops where the object ends: what follows a whole one is not read
     if fresh or scan.closed:
         try:
-            return json.JSONDecoder().raw_decode(s)
+            return frontend.FINITE_JSON.raw_decode(s)
         except ValueError:
             pass
     if s[1:].strip() and not frontend._starts_json_object(s):    # a brace of prose, LaTeX or code
@@ -489,7 +489,7 @@ class _XmlCalls(frontend.CodeTracker):
                     args[key] = text
                 elif flag == "false":
                     try:
-                        args[key] = json.loads(text)
+                        args[key] = frontend.FINITE_JSON.decode(text)
                     except ValueError:
                         args[key] = text
                 else:

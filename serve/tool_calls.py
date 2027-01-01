@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -307,6 +308,17 @@ def _text_kinds(schema) -> tuple[bool, bool]:
     return text, null
 
 
+def finite_number(raw: str) -> float:
+    """A number or NaN/Infinity as a float; one JSON cannot write back is a ValueError."""
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("non-finite tool argument")
+    return value
+
+
+FINITE_JSON = json.JSONDecoder(parse_float=finite_number, parse_constant=finite_number)   # a call's values
+
+
 def _decode_param(value: str, schema) -> object:
     """A parameter's raw text as its declared value: kept as text when the schema allows a string (`null` is None only
     where null is a type), else JSON-decoded when it parses (text when it does not)."""
@@ -314,7 +326,7 @@ def _decode_param(value: str, schema) -> object:
     if text:
         return None if null and value.strip() == "null" else value
     try:
-        decoded = json.loads(value)
+        decoded = FINITE_JSON.decode(value)
     except ValueError:
         return value
     if _string_object_union(schema) and not isinstance(decoded, (dict, str)):
