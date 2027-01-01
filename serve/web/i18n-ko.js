@@ -429,6 +429,7 @@ window.BASALT_LOCALES.ko = {
   "hero.slotsIdle": "슬롯 {total}개 · 대기",
   "logs.parkedLine": "캐시: 토큰 {tokens}개 저장 · {cached} 캐시됨 · {gib}",
   "logs.restoredLine": "캐시: 토큰 {tokens}개 {ms}ms에 복원",
+  "logs.noWarnings": "이 로그 줄에는 경고나 오류가 없습니다.",
   "monitor.detail.answeredLine": "{time} 만에 응답했습니다.",
   "monitor.detail.cachedTokens": "캐시 {n}",
   "monitor.detail.firstTokenCachedLine": "첫 토큰까지 {first} · 캐시에서 {cached} 토큰.",

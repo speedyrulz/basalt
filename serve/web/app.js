@@ -702,13 +702,17 @@ function lineEl(e) {
   d.append(t, s, m); d.title = e.msg;
   return d;
 }
+// Warnings with no such line says so, where the log would only be blank
+function logNone() {
+  $("#log-none").hidden = !logEl.classList.contains("warnonly") || !logRaw.length || logRaw.some(l => l.lvl === "warn" || l.lvl === "err");
+}
 function append(lines) {
   if (!lines || !lines.length) return;
   logEl.querySelector(".empty")?.remove();
   logEl.append(...lines.map(lineEl));
   logRaw.push(...lines);
   while (logEl.childElementCount > MAXLOG) { logEl.firstChild.remove(); logRaw.shift(); }
-  logNote = null;
+  logNote = null; logNone();
   logCount += lines.length; warnCount += lines.filter(l => l.lvl === "warn" || l.lvl === "err").length;
   const z = lines[lines.length - 1];
   lastLogLine = z; drawTicker();
@@ -721,7 +725,7 @@ $("#jump").onclick = () => { follow = true; logEl.scrollTop = logEl.scrollHeight
 $("#lfilter").addEventListener("click", e => {
   const b = e.target.closest("button[data-f]"); if (!b) return;
   $("#lfilter").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
-  logEl.classList.toggle("warnonly", b.dataset.f === "warn");
+  logEl.classList.toggle("warnonly", b.dataset.f === "warn"); logNone();
   if (follow) logEl.scrollTop = logEl.scrollHeight;
 });
 // the footer's newest line, and the log itself: the entries, or the note that stands in for them
@@ -732,7 +736,7 @@ function drawLogNote() {
 }
 function clearLog(noteKey) {
   logCount = 0; warnCount = 0; logRaw = []; logNote = noteKey; lastLogLine = null;
-  drawLogNote(); drawTicker();
+  drawLogNote(); drawTicker(); logNone();
   $("#ticker").dataset.lvl = "";
 }
 

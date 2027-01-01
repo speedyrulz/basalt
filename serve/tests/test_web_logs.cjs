@@ -97,6 +97,22 @@ vm.runInNewContext(page() + `
 assert.deepEqual(JSON.parse(JSON.stringify(ctx.emptyState)), { logCount: 0, warnCount: 0, placeholder: ["No log lines yet."] });
 assert.deepEqual(JSON.parse(JSON.stringify(ctx.loadedState)), { logCount: 3, warnCount: 2, classes: ["", "warn", "err"], tickerLvl: "err" });
 
+// The Warnings filter over a log without any says so, until such a line arrives or the filter is lifted.
+{
+  const filterCtx = { ...ctx }, filter = getEl("#lfilter"), none = getEl("#log-none"), on = {};
+  filter.addEventListener = (type, fn) => { on[type] = fn; };
+  vm.runInNewContext(page() + "\nglobalThis.append = append; globalThis.clearLog = clearLog;", filterCtx);
+  const pick = f => { on.click({ target: { closest: () => ({ dataset: { f } }) } }); return none.hidden; };
+  const add = lvl => { filterCtx.append([{ id: 1, t: 1, src: "srv", lvl, msg: "m" }]); return none.hidden; };
+  filterCtx.clearLog("No log lines yet.");
+  assert.equal(pick("warn"), true, "an empty log has its own note");
+  assert.equal(add("info"), false);
+  assert.equal(pick("all"), true);
+  assert.equal(pick("warn"), false);
+  assert.equal(add("err"), true);
+  pick("all");
+}
+
 // A redraw of the tabs hands the focus to the new button with the same key.
 {
   const asked = [], focusCtx = { ...ctx, makeEl, CSS: { escape: x => x } };

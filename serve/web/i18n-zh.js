@@ -429,6 +429,7 @@ window.BASALT_LOCALES.zh = {
   "hero.slotsIdle": "{total} 个槽位 · 空闲",
   "logs.parkedLine": "缓存：暂存 {tokens} token · {cached} 已缓存 · {gib}",
   "logs.restoredLine": "缓存：恢复 {tokens} token，用时 {ms} ms",
+  "logs.noWarnings": "这些日志行中没有警告或错误。",
   "monitor.detail.answeredLine": "耗时 {time} 完成回复。",
   "monitor.detail.cachedTokens": "{n} 已缓存",
   "monitor.detail.firstTokenCachedLine": "首 token 耗时 {first}，其中 {cached} token 来自缓存。",

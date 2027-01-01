@@ -429,6 +429,7 @@ window.BASALT_LOCALES.ar = {
   "hero.slotsIdle": "الخانات: {total} · كلها خاملة",
   "logs.parkedLine": "الكاش: حُفظ {tokens} توكن · المحفوظ: {cached} · {gib}",
   "logs.restoredLine": "الكاش: استُرجع {tokens} توكن في {ms} ms",
+  "logs.noWarnings": "لا توجد تحذيرات أو أخطاء في سطور السجل هذه.",
   "monitor.detail.answeredLine": "اكتمل الرد في {time}.",
   "monitor.detail.cachedTokens": "{n} من الكاش",
   "monitor.detail.firstTokenCachedLine": "ظهر أول توكن بعد {first}، مع {cached} توكن من الكاش.",

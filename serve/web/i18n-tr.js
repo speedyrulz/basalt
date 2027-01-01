@@ -429,6 +429,7 @@ window.BASALT_LOCALES.tr = {
   "hero.slotsIdle": "{total} slot · boşta",
   "logs.parkedLine": "önbellek: {tokens} token park edildi · {cached} önbellekte · {gib}",
   "logs.restoredLine": "önbellek: {tokens} token {ms} ms'de geri yüklendi",
+  "logs.noWarnings": "Bu günlük satırlarında uyarı veya hata yok.",
   "monitor.detail.answeredLine": "{time} içinde yanıtlandı.",
   "monitor.detail.cachedTokens": "{n} önbellekte",
   "monitor.detail.firstTokenCachedLine": "İlk token {first} sonra geldi; {cached} token önbellekten.",

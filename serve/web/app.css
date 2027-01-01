@@ -543,6 +543,7 @@ table.mini td { padding: 4px 8px 4px 0; line-height: 16px; border-top: 1px solid
 #log.warnonly > div:not(.warn):not(.err):not(.empty) { display: none; }
 #log > div:last-child:not(.warn):not(.err):not(.empty) span { color: var(--fg); }
 #log .empty { display: block; color: var(--fg-3); }
+.lnone { margin: 12px 4px 0; font: 400 var(--fs-body)/1.7 var(--font-mono); color: var(--fg-3); }
 
 /* ---------- the footer: the newest log line, totals ---------- */
 .tail { flex: none; position: relative; z-index: 20; display: flex; align-items: center; gap: 24px; height: var(--foot); padding: 0 var(--gut);

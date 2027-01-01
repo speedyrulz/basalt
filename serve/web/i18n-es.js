@@ -429,6 +429,7 @@ window.BASALT_LOCALES.es = {
   "hero.slotsIdle": "{total} ranuras · libres",
   "logs.parkedLine": "caché: guardados {tokens} tokens · {cached} en caché · {gib}",
   "logs.restoredLine": "caché: restaurados {tokens} tokens en {ms} ms",
+  "logs.noWarnings": "No hay avisos ni errores en estas líneas del registro.",
   "monitor.detail.answeredLine": "Respondida en {time}.",
   "monitor.detail.cachedTokens": "{n} en caché",
   "monitor.detail.firstTokenCachedLine": "El primer token llegó en {first}, con {cached} tokens desde caché.",

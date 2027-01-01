@@ -429,6 +429,7 @@ window.BASALT_LOCALES.it = {
   "hero.slotsIdle": "{total} slot · inattivi",
   "logs.parkedLine": "cache: salvati {tokens} token · {cached} in cache · {gib}",
   "logs.restoredLine": "cache: ripristinati {tokens} token in {ms} ms",
+  "logs.noWarnings": "Nessun avviso o errore in queste righe del log.",
   "monitor.detail.answeredLine": "Risposta in {time}.",
   "monitor.detail.cachedTokens": "{n} in cache",
   "monitor.detail.firstTokenCachedLine": "Il primo token è arrivato in {first}, con {cached} token dalla cache.",

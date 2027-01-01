@@ -429,6 +429,7 @@ window.BASALT_LOCALES.hu = {
   "hero.slotsIdle": "{total} slot · tétlen",
   "logs.parkedLine": "gyorsítótár: félretett {tokens} token · {cached} gyorsítótárazva · {gib}",
   "logs.restoredLine": "gyorsítótár: {tokens} token visszaállítva {ms} ms alatt",
+  "logs.noWarnings": "Nincs figyelmeztetés vagy hiba ezekben a naplósorokban.",
   "monitor.detail.answeredLine": "Válasz {time} alatt.",
   "monitor.detail.cachedTokens": "{n} gyorsítótárazva",
   "monitor.detail.firstTokenCachedLine": "Az első token {first} után érkezett, {cached} tokennel a gyorsítótárból.",

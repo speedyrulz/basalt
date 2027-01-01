@@ -426,6 +426,7 @@ window.BASALT_LOCALES.ru = {
   "hero.slotsIdle": "{total} слот. · простой",
   "logs.parkedLine": "кеш: припарковано {tokens} токенов · в кеше {cached} · {gib}",
   "logs.restoredLine": "кеш: восстановлено {tokens} токенов за {ms} мс",
+  "logs.noWarnings": "В этих строках журнала нет предупреждений и ошибок.",
   "monitor.detail.answeredLine": "Ответ за {time}.",
   "monitor.detail.cachedTokens": "{n} из кеша",
   "monitor.detail.firstTokenCachedLine": "Первый токен пришёл через {first}, из кеша — {cached} токенов.",
