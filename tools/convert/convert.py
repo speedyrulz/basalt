@@ -193,7 +193,7 @@ import arch as A  # noqa: E402
 import model_sections as S  # noqa: E402
 import qwen4moe_spec as Q4  # noqa: E402
 import tiktoken_tokenizer as TT  # noqa: E402
-from model_file import TENSOR_ALIGN, ModelFile  # noqa: E402
+from model_file import TENSOR_ALIGN, ModelFile, parts_beside  # noqa: E402
 from convert_args import checkpoint_model_type, parse_args  # noqa: E402
 from convert_job import (DryWriter, Job, MTP_LAYER_SECTIONS, die, fingerprint, mtp_lost_matrices,  # noqa: E402
                          mtp_lost_note, source_record)
@@ -582,7 +582,9 @@ def warn_unofficial():
 def main():
     global _PART_CUT
     ap, a = parse_args(__doc__)
-    _PART_CUT = (a.out, int(a.max_part_gb * 1e9)) if a.out and not (a.into or a.dry_run or a.verify) else None
+    _PART_CUT = (a.out, int(a.max_part_gb * 1e9), a.force) if a.out and not (a.into or a.dry_run or a.verify) else None
+    if _PART_CUT and not a.force and (old := parts_beside(a.out)):
+        die(f"{old[0]} exists (use --force to overwrite)")
     if a.mtp:
         if not a.splice or not a.checkpoint or not a.out or a.one_copy or a.ple_q or a.head_i8 or a.hc_fp8 or a.drafter \
                 or a.dense_i8 or a.into or a.undo_dir or a.roll_back or a.dspark or a.dfly or a.gguf or a.sections_from:
@@ -817,15 +819,18 @@ def main():
     convert(a)
 
 
-_PART_CUT: tuple[str, int] | None = None
+_PART_CUT: tuple[str, int, bool] | None = None      # --out, the largest part in bytes, --force
 
 
 def cut_into_parts() -> list[str]:
-    """After a conversion: a pack over --max-part-gb is cut where it lies into NAME-01.basalt, NAME-02.basalt, ..."""
+    """After a conversion: a pack over --max-part-gb is cut where it lies into NAME-01.basalt, NAME-02.basalt, ...
+    With --force it replaces the parts of an earlier conversion."""
     if _PART_CUT is None or not Path(_PART_CUT[0]).is_file() or Path(_PART_CUT[0]).stat().st_size <= _PART_CUT[1]:
         return []
     import model_file as M
     try:
+        if _PART_CUT[2]:
+            M.remove_parts(_PART_CUT[0])
         files = M.split_in_place(_PART_CUT[0], _PART_CUT[1])
         M.ModelFile(files[0])
     except (ValueError, OSError) as e:

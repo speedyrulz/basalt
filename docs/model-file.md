@@ -24,7 +24,8 @@ that fits in one file stays a plain `NAME.basalt`; the engine reads it as a pack
   of this one. A missing part fails with `NAME-02.basalt: missing`, a part of another pack with `NAME-02.basalt: not this pack`,
   a short one with `NAME-02.basalt: truncated`. The layout is in [model_format.hpp](../include/basalt/core/model_format.hpp).
 - **Convert.** `tools/convert/convert.py --max-part-gb N` (default 480, in GB of 10^9 bytes) cuts a pack larger than N at section
-  boundaries into parts, filling each part in section order. One section larger than N is an error naming it.
+  boundaries into parts, filling each part in section order. One section larger than N is an error naming it. Parts of an
+  earlier conversion to the same `--out` are refused before anything is converted; `--force` replaces them.
 - **Re-split an existing pack** without reconverting; every section arrives byte for byte and is checked against its hash:
 
 ```sh
