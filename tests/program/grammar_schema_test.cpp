@@ -717,7 +717,8 @@ static void test_required_choices() {
             auto g = build("{" + std::string(type) + R"("properties":{"c":{"type":"boolean"},"a":{"type":"integer"},"b":{"type":"array","items":{"type":"string"}}},"required":["c"],")" +
                            key + R"(":[{"required":["a"]},{"required":["b"],"title":"B"}]})");
             CHECK(g && ok(g, R"({"c":true,"a":1})") && ok(g, R"({"c":true,"b":["x"]})") && ok(g, R"({"c":true,"a":1,"b":[]})"));
-            CHECK(g && !ok(g, R"({"c":true})") && !pre(g, R"({"c":true,"a":"no)") && !pre(g, R"({"c":1)") && !pre(g, "5") && !pre(g, "\"x") && !pre(g, "{}"));
+            CHECK(g && !ok(g, R"({"c":true})") && !pre(g, R"({"c":true,"a":"no)") && !pre(g, R"({"c":1)") && !pre(g, "5") && !pre(g, "{}"));
+            CHECK(g && !pre(g, "\"x"));
             CHECK(g && ok(g, "null") == (std::string(type).find("null") != std::string::npos));
         }
     }
