@@ -38,7 +38,7 @@ STQ-Trellis (`PAIR1`, `experts.layout` v8) packs apply Hadamard-rotated trellis 
 | `Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt` | 2.50 | 9.52 GiB | 24.68 GiB | 8 GB |
 | `Qwen4-35B-A3B-STQ-2.000bpw-6GB-8GB.basalt` | 2.00 | 7.65 GiB | 22.80 GiB | 6–8 GB |
 
-Fixed non-expert VRAM overhead is about 4.5 GiB with DFlash 2 or 4.0 GiB with `--drafter mtp` before KV cache; experts that do not fit on the card stay in host RAM. With `--ple-io direct` (the default), the `10.73 GiB` n-gram table stays on NVMe (`0 GiB` extra RAM/VRAM); `--ple-io ram` locks it in host RAM.
+Fixed non-expert VRAM overhead is about 4.5 GiB with DFlash 2 or 4.0 GiB with `--drafter mtp` before KV cache; experts that do not fit on the card stay in host RAM. With `--ple-io direct` (the default on a discrete card), the `10.73 GiB` n-gram table stays on NVMe (`0 GiB` extra RAM/VRAM); `--ple-io ram` locks it in host RAM.
 
 EXL3/STQ packs run on one GPU or with `--gpu-mode peer`: a peer holds experts and computes their rows in every decode window (uniform-rate layers on the device-planned tail through the peer's persistent kernel; mixed-rate layers and windows wider than that tail's table run their share through the host-planned path, then the CPU pool); during prompts the peer's experts are computed on the main card from their blobs (no peer prompt share yet). `split` is refused at start (see [precision](../precision/qwen4-35b-a3b.md#stq-packs) for fp16-scored quality numbers vs. int8 serving examples). On one GPU:
 
@@ -114,7 +114,7 @@ Given on the command line or in a config file ([configuration](../configuration/
 
 | Setting | What it does here |
 | --- | --- |
-| `--ple-io direct` or `ram` | `direct` (the default) reads the n-gram table's rows from the SSD, so it takes no RAM of its own; `ram` locks the table in RAM at start and reads its rows faster. A rotational disk needs `ram`. |
+| `--ple-io direct` or `ram` | `direct` (the default, except on an [integrated GPU](../arm64.md#memory) with room for the table, where `ram` is) reads the n-gram table's rows from the SSD, so it takes no RAM of its own; `ram` locks the table in RAM at start and reads its rows faster. A rotational disk needs `ram`. |
 | `--kv` | `fp16` (default), `int8` (recommended) or `nvfp4` (7.0 KB a token against int8's 11.8; opt-in, [KV cache](#kv-cache-formats)). `k8v4` and `k8v5` are accepted as on Flash-Next and are not measured on this model. |
 | `--max-context` | Default 8,192, up to 1,048,576. |
 | `--drafter`, `--spec` | `dmtp` when the pack has DMTP and MTP on one card or beside a peer, otherwise `dflash2` if present, then `mtp`. `--spec` defaults to 8 and `0` turns drafting off ([drafting](#drafting)). |
