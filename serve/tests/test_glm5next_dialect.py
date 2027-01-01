@@ -219,6 +219,18 @@ class Parser(unittest.TestCase):
                      f"{CALL}x<b>y"):
             self.agree(text, ("", text, []))
 
+    def test_an_answer_that_ends_on_an_opener_keeps_it(self):
+        for text in (f"The tag is {CALL}", f"Write {CALL}\n", f"Calls open with\n\n{CALL}"):
+            self.agree(text, ("", text, []))
+            parser = GlmParser(thinking=False, tools=TOOLS)
+            events = parser.feed(text) + parser.finish(capped=True)      # the cap cut a call off at its opener
+            self.assertEqual("".join(e.text for e in events), text[:text.index(CALL)].rstrip("\n"))
+        self.assertTrue(dialect_for("glm5next").capped_finish)
+
+    def test_an_offered_call_cut_inside_a_tag_is_dropped(self):
+        for cut in ("", "<", KEY[:-2], CALL_END[:-3]):
+            self.agree(f"ok\n{CALL}get_weather{cut}", ("", "ok", []))
+
     def test_a_call_after_a_named_opener_is_the_call(self):
         self.agree(f"Use {CALL} to call.\nNow:\n" + call("get_weather", city="Paris"),
                    ("", f"Use {CALL} to call.\nNow:", [("get_weather", {"city": "Paris"})]))

@@ -282,14 +282,16 @@ class GlmParser:
             if not moved:
                 return out
 
-    def finish(self) -> list:
+    def finish(self, capped: bool = False) -> list:
         """End of generation: flush what is held. A call cut off mid-way is dropped rather than reported and the arguments
-        it streamed stay open, so an incomplete argument never reaches the client as a call."""
+        it streamed stay open, so an incomplete argument never reaches the client as a call. `capped`: the token cap ended
+        the output, so an opener with nothing behind it is a cut call too, else a tag the answer names."""
         out: list = []
         while self.state == "call" and self._call(out):
             pass
         if self.state == "call":
-            if self.call is None and not self._offered(self.buf.strip()):
+            name = self.buf.partition("<")[0].strip()       # without the tag that was still arriving behind it
+            if self.call is None and not (self._offered(name) if name else capped):
                 out.append(Event("content", self.gap + CALL + self.buf))      # the answer ended on a tag it names
             self.call, self.args, self.key, self.schema, self._raw_parts, self.first = None, {}, "", None, [], True
             self.buf = ""
@@ -320,6 +322,7 @@ class Glm5Next(Dialect):
     stop_texts = ("<|endoftext|>", "<|user|>", "<|observation|>")
     reasoning_close = "</think>"                              # closes a <think> the model left open
     call_newlines = 1                             # one newline between the answer and the first call, none inside
+    capped_finish = True
     image_pad = "<|image|>"                       # the pad the template's emit_image() writes, between its own pair
     image_start = "<|begin_of_image|>"
     video_pad = "<|video|>"
