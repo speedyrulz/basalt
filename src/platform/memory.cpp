@@ -460,6 +460,16 @@ static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& n
 
         const bool fresh = st.st_size == 0;
         if (fresh) {
+            // sizing the file takes no room: on a volume too small for it, a later write into the mapping would be fatal
+            struct statvfs vol{};
+            if (fstatvfs(fd, &vol) == 0 && vol.f_blocks != 0 && (uint64_t) vol.f_bavail < file_bytes / vol.f_frsize + 1) {
+                close(fd);
+                char b[128];
+                std::snprintf(b, sizeof b, ": it needs %.2f GiB and its volume has %.2f GiB free", (double) file_bytes / 1073741824.0,
+                              (double) vol.f_bavail * (double) vol.f_frsize / 1073741824.0);
+                note = "cannot size shared arena " + shared_file + b;
+                return nullptr;
+            }
             while (ftruncate(fd, (off_t) file_bytes) != 0) {
                 if (errno == EINTR) continue;
                 const int e = errno;

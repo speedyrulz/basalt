@@ -1,5 +1,6 @@
 // tests/platform/region_test.cpp - platform::alloc_region and free_region. CPU only. Large pages are not assumed: the
 // region has to come back usable whichever backing it got, and the note has to say which.
+#include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 
 #include <cstdint>
@@ -92,6 +93,16 @@ int main() {
                   "the next mapping sees the bytes and the mark");
             if (tp != nullptr) free_region(tb, tn);
         }
+        std::remove(file.c_str());
+
+        // one larger than its volume has room for is refused before the file is sized
+        const uint64_t room = disk_free_bytes("/tmp");
+        check(room > 0, "the volume says what it has free");
+        sp = (uint8_t*) alloc_region(room + (1ull << 30), backing, snote, file, 0x1234, sb, sn);
+        check(sp == nullptr && snote.find("GiB free") != std::string::npos, "a shared arena its volume cannot hold is refused");
+        if (sp != nullptr) free_region(sb, sn);
+        uint64_t left = 1;
+        check(file_size(file, left) && left == 0, "and no sized file is left behind");
         std::remove(file.c_str());
     }
 #endif
