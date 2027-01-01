@@ -480,6 +480,37 @@ std::string SchemaConverter::Impl::not_strings(const std::vector<std::string>& s
     return out.str();
 }
 
+namespace {
+
+// Whether an allOf of this node merges objects into one.
+bool merges_object(const SchemaNode& node, int follow) {
+    if (follow == 0) return false;
+    if (node.kind == SchemaNode::Ref) return node.target && merges_object(*node.target, follow - 1);
+    if (node.kind == SchemaNode::AllOf) {
+        const auto merges = [&](const SchemaPtr& child) { return merges_object(*child, follow - 1); };
+        return std::any_of(node.children.begin(), node.children.end(), [&](const SchemaPtr& child) {
+            return child->kind == SchemaNode::AnyOf ? std::any_of(child->children.begin(), child->children.end(), merges)
+                                                    : merges(child);
+        });
+    }
+    return node.kind == SchemaNode::Object;
+}
+
+// Whether visit() always stores this node's rule under the name it is given. A primitive keeps its shared name.
+bool takes_rule_name(const SchemaNode& node) {
+    switch (node.kind) {
+        case SchemaNode::Ref:
+        case SchemaNode::AnyOf:
+        case SchemaNode::Tuple:
+        case SchemaNode::Object: return true;
+        case SchemaNode::Array: return node.items->kind != SchemaNode::Any || node.min_items > 0 || node.max_items >= 0;
+        case SchemaNode::AllOf: return merges_object(node, 8);
+        default: return false;
+    }
+}
+
+}  // namespace
+
 std::string SchemaConverter::Impl::resolve_ref(const SchemaNode& schema) {
     if (!schema.target) {
         errors.push_back("Unresolved $ref " + schema.ref);
@@ -502,6 +533,10 @@ std::string SchemaConverter::Impl::resolve_ref(const SchemaNode& schema) {
     }
     ref_rule_names[schema.target] = chosen;
     reserved_ref_names.insert(chosen);
+    if (takes_rule_name(*schema.target)) {   // the name is settled, so its rule is written after this one: no stack
+        queued_refs.emplace_back(schema.target, chosen);
+        return chosen;
+    }
     std::string actual = visit_ref_target(*schema.target, chosen);
     ref_rule_names[schema.target] = actual;
     if (actual != chosen) reserved_ref_names.erase(chosen);

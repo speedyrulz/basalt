@@ -43,6 +43,20 @@ struct BuiltinRule {
 };
 
 const int kMaxPatternDepth = 100;
+// Schemas open at once: more than the JSON reader's nesting limit gives, for an allOf that reaches others through $refs.
+const int kMaxSchemaDepth = 512;
+
+/// One open schema; throws past kMaxSchemaDepth.
+struct SchemaDepth {
+    int& depth;
+    explicit SchemaDepth(int& d) : depth(d) {
+        if (depth >= kMaxSchemaDepth) throw std::runtime_error("the schema nests too deeply");
+        ++depth;
+    }
+    SchemaDepth(const SchemaDepth&) = delete;
+    SchemaDepth& operator=(const SchemaDepth&) = delete;
+    ~SchemaDepth() { --depth; }
+};
 
 // A trie over the code points of a set of strings.
 struct Trie {
@@ -121,6 +135,8 @@ struct SchemaConverter::Impl {
     std::unordered_set<std::string> reserved_ref_names;
     std::string open_ref;   // the reserved name whose own schema is being visited: only its rule may take it
     std::set<std::pair<const SchemaNode*, size_t>> open_all_of;   // with the number of named $refs on entry
+    std::vector<std::pair<const SchemaNode*, std::string>> queued_refs;   // named, their rules still to write
+    int depth = 0;
     std::vector<std::string> errors;
     bool skipped_pattern = false;
     size_t max_permute = 1;

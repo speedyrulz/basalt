@@ -215,9 +215,16 @@ std::string SchemaConverter::add_schema(const std::string& name, const SchemaNod
         ~ScopeClear() {
             impl.ref_rule_names.clear();
             impl.reserved_ref_names.clear();
+            impl.queued_refs.clear();
         }
     } scope(*impl_);
-    return impl_->visit(schema, name == "root" ? "" : name);
+    const std::string rule = impl_->visit(schema, name == "root" ? "" : name);
+    while (!impl_->queued_refs.empty()) {
+        const auto [target, ref_name] = std::move(impl_->queued_refs.back());
+        impl_->queued_refs.pop_back();
+        impl_->visit_ref_target(*target, ref_name);
+    }
+    return rule;
 }
 
 void SchemaConverter::set_excluded_string_tag(const std::string& tag) {

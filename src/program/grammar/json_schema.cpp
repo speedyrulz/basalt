@@ -22,6 +22,8 @@ class Builder {
     std::map<std::string, SchemaPtr> refs_;
     // ref nodes get their target once every $ref is built, a cycle would otherwise need it too early
     std::vector<SchemaNode*> pending_;
+    // the $ref targets still to build, one after the other: a chain of definitions takes no stack
+    std::vector<std::pair<std::string, const JsonValue*>> queue_;
 
     [[noreturn]] static void fail(const std::string& path, const std::string& msg) {
         throw std::runtime_error("JSON schema error at " + path + ": " + msg);
@@ -140,9 +142,8 @@ class Builder {
             fail(path, "unsupported $ref " + ref + ", only references into the same document are supported");
         }
         if (refs_.find(ref) == refs_.end()) {
-            // reserve the key first, so that a cycle back to this $ref stops here
+            queue_.emplace_back(ref, &resolve_ref(ref, path));
             refs_[ref] = nullptr;
-            refs_[ref] = build_node(resolve_ref(ref, path), ref);
         }
         auto node = std::make_unique<SchemaNode>();
         node->kind = SchemaNode::Ref;
@@ -390,6 +391,11 @@ public:
 
     SchemaPtr build(const JsonValue& node) {
         auto out = build_node(node, "#");
+        while (!queue_.empty()) {
+            const auto [ref, target] = std::move(queue_.back());
+            queue_.pop_back();
+            refs_[ref] = build_node(*target, ref);
+        }
         for (auto& entry : refs_) doc_.refs[entry.first] = std::move(entry.second);
         for (auto* ref : pending_) ref->target = doc_.refs.at(ref->ref).get();
         return out;

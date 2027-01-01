@@ -615,6 +615,24 @@ static void test_ref_rule_names() {
     CHECK(g && !pre(g, head + R"({"x")") && !pre(g, R"({"r":{"x")"));
 }
 
+// a0 -> a1 -> ... -> an integer. The chain is as long as the client likes, and no stack is spent on it; one that has to
+// be followed in place is refused.
+static void test_long_ref_chains() {
+    const int n = 20000;
+    const auto chain = [&](const std::string& before, const std::string& after) {
+        std::string s = R"({"$ref":"#/$defs/a0","$defs":{)";
+        for (int i = 0; i < n; ++i)
+            s += "\"a" + std::to_string(i) + "\":" + before + R"({"$ref":"#/$defs/a)" + std::to_string(i + 1) + "\"}" + after + ",";
+        return s + "\"a" + std::to_string(n) + R"(":{"type":"integer"}}})";
+    };
+    auto objects = build(chain(R"({"type":"object","properties":{"p":)", "}}"));
+    CHECK(objects && ok(objects, R"({"p":{"p":{}}})") && !pre(objects, R"({"p":1)") && !pre(objects, R"({"q")"));
+    auto unions = build(chain(R"({"anyOf":[{"type":"null"},{"type":"array","items":)", "}]}"));
+    CHECK(unions && ok(unions, "[[null],[[null]]]") && !pre(unions, "1"));
+    std::string err;
+    CHECK(json_schema_to_gbnf(chain(R"({"allOf":[)", "]}"), err).empty() && err.find("nests too deeply") != std::string::npos);
+}
+
 }  // namespace grammar_schema_test
 
 using namespace grammar_schema_test;
@@ -650,6 +668,7 @@ int run_grammar_schema_test() {
     test_strict_keeps_required_enum();
     test_required_text_or_object();
     test_ref_rule_names();
+    test_long_ref_chains();
     if (g_fail) { std::printf("grammar_schema_test: %d failures\n", g_fail); return 1; }
     std::printf("grammar_schema_test: ok\n");
     return 0;

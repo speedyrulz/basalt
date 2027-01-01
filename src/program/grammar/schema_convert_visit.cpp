@@ -211,6 +211,7 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
     std::vector<const SchemaNode*> other_branches;
 
     std::function<void(const SchemaNode&, bool)> add_component = [&](const SchemaNode& comp, bool is_required) {
+        const SchemaDepth level(depth);
         if (!active.insert(&comp).second) {
             errors.push_back("Cyclic $ref in allOf");
             saw_cycle = true;
@@ -370,6 +371,7 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
 }
 
 std::string SchemaConverter::Impl::visit(const SchemaNode& schema, const std::string& name) {
+    const SchemaDepth level(depth);
     std::string rule_name = is_reserved_name(sanitize(name)) ? name + "-" : name.empty() ? "root" : name;
     std::string sub_name = name + (name.empty() ? "" : "-");
 
