@@ -32,7 +32,7 @@ private:
     rlimit was_{};
 };
 
-/// While it lives, this thread cannot open `path`, as root neither.
+/// While it lives, this thread and those it starts cannot open `path`, as root neither; then it opens again.
 class ClosedFile {
 public:
     explicit ClosedFile(std::string path)

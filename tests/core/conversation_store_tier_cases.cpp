@@ -361,14 +361,15 @@ void unopened_files_stay(const std::string& dir, uint64_t id) {
     // stored by another process since this one looked: its blocks are not this one's to remove
     const std::string shared = dir + "-shared";
     {
+        const ClosedFile before(dir + "/" + name);   // ahead of the store: its writer thread cannot open it either
         Store st;
         CHECK(st.open(shared, id, 1ull << 30, err));
         for (const auto& f : listed)
             if (f.name.ends_with(".bcs")) CHECK(basalt::platform::rename_replace(dir + "/" + f.name, shared + "/" + f.name));
-        const ClosedFile closed(shared + "/" + name);
         std::vector<int32_t> other_ids;
         CHECK(st.put(shaped(kShapes[1], other_ids), 1ull << 30));
         st.flush();
+        const ClosedFile moved(shared + "/" + name);   // opens again after this
     }
     {
         Store st;
