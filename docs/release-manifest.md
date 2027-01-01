@@ -21,7 +21,8 @@ against the manifest second, so a file that was swapped on the release page or i
 ```
 
 - `schema` is the version of this format; a reader refuses a number it does not know.
-- `version`, `tag` and `commit` name the release; `commit` is the commit the tag points to.
+- `version`, `tag` and `commit` name the release; `commit` is the commit the tag points to. A test build's tag has a suffix
+  (`v0.7.4-test1`), which `version` keeps (`0.7.4-test1`).
 - `min_driver` is the lowest NVIDIA driver release (the major number, as in 580.xx) the archives run on; it is the number in `data/min-driver.txt`.
 - `assets` has one entry per archive attached to the release, the manifest and signature excluded. `size` is in bytes. `cuda_version` is the CUDA toolkit that archive was built with, written by its build job from the build matrix.
 
@@ -30,8 +31,8 @@ against the manifest second, so a file that was swapped on the release page or i
 ## Signature
 
 The signature is made in the release workflow with the secret `BASALT_SIGN_KEY`, the contents of a minisign secret key file
-(made with `minisign -G`, without a password). Without that secret a `v*` tag fails the workflow's manifest step, so no release is
-published unsigned; any other ref skips signing and attaches no manifest.
+(made with `minisign -G`, without a password). Without that secret a `v*` tag fails the workflow before anything is built, so no
+release is published unsigned; any other ref skips signing and attaches no manifest.
 
 Verify with the public key:
 

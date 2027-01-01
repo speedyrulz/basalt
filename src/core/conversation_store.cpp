@@ -115,7 +115,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
         std::string why;
         bool stopped = false;
         auto e = index_file(f, why, stopped);
-        if (stopped) {   // no read buffer: the files stay, for an open that has one
+        if (stopped) {   // no read buffer or descriptor: the files stay, for an open that has one
             error = "conversation store: cannot index " + dir + " (" + why + ")";
             reset_index();
             return false;
@@ -164,6 +164,11 @@ std::unique_ptr<ConversationStore::Entry> ConversationStore::index_file(const ba
     e->mine = name_kind(f.name, hex16(identity_) + "-") == NameKind::kConversation;
     if (!e->mine) return e;   // another identity's: counted for the budget only
     ReadFd rf(dir_ + "/" + f.name);
+    if (uint64_t there = 0; rf.fd < 0 && basalt::platform::file_size(dir_ + "/" + f.name, there)) {
+        why = "cannot open " + f.name;   // it failed no check
+        stopped = true;
+        return nullptr;
+    }
     std::vector<uint64_t> hashes;
     bool ok = rf.fd >= 0 && read_index(rf.fd, f.bytes, e->head, e->table, hashes, why) &&
               e->head.identity == identity_ && e->head.file_kind == kConversationFile;
@@ -226,10 +231,11 @@ std::unique_ptr<ConversationStore::Entry> ConversationStore::index_file(const ba
     return e;
 }
 
-void ConversationStore::refresh_locked() {
+bool ConversationStore::refresh_locked() {
     refreshed_at_ = basalt::platform::file_time_now();
     std::vector<basalt::platform::DirFile> files;
-    if (!basalt::platform::list_files(dir_, files)) return;
+    if (!basalt::platform::list_files(dir_, files)) return false;
+    bool all_read = true;
     const std::string prefix = hex16(identity_) + "-";
     std::map<std::string, const basalt::platform::DirFile*> on_disk;
     for (const auto& f : files) {
@@ -275,6 +281,7 @@ void ConversationStore::refresh_locked() {
         std::string why;
         bool stopped = false;
         auto e = index_file(*f, why, stopped);
+        all_read = all_read && !stopped;
         if (!e) continue;
         bool whole = true;
         for (const auto& r : e->refs) whole = whole && parts_.count(r) != 0;
@@ -287,6 +294,7 @@ void ConversationStore::refresh_locked() {
         if (it->second.refs == 0 && !on_disk.count(it->first) && !reading_.count(it->first)) it = parts_.erase(it);
         else ++it;
     }
+    return all_read;
 }
 
 // ------------------------------------------------------------------------------------------------ matching
@@ -474,7 +482,7 @@ void ConversationStore::gc_locked(int64_t min_age) {
     // another process from placing or removing files meanwhile
     DirLock dl(*this);
     if (!dl.held()) return;   // unguarded removal is worse than a skipped pass
-    refresh_locked();
+    if (!refresh_locked()) return;   // a conversation that could not be read may use what nothing here refers to
     if (another_writes_locked()) return;   // the files it takes up again are not told apart: that process's next pass
     const int64_t now = basalt::platform::file_time_now();
     for (auto it = parts_.begin(); it != parts_.end();) {

@@ -422,7 +422,7 @@ function setTab(t) {
 }
 $("#tabs").addEventListener("click", e => { const b = e.target.closest("button[data-t]"); if (b) setTab(b.dataset.t); });
 const onKey = e => {
-  if (e.target.closest("input, textarea, .top") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target.closest(OWN_KEYS) || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
   if (k >= "1" && k <= "5") setTab(TABS[+k - 1]);
   else if (k === "l") setTab("logs");
@@ -567,7 +567,7 @@ function drawHw(hw, st, hist, eng) {
   const ram = R ? labelledBar([[esc(BTI18N.t('hardware.experts')), "var(--t-cpu)", R.experts], [esc(BTI18N.t('hardware.other')), "var(--raised)", R.other],
     [esc(BTI18N.t('hardware.available')), "var(--basalt-800)", T - hw.ram_used]], T, 340) : bar(num(hw.ram_total) ? hw.ram_used / T : 0);
   const disk = dh ? `<div class="dsk">${spark(tail(dh), nice(Math.max(10, ...dh.filter(num))))}</div>` : "<span></span>";
-  const held = num(eng.expert_slots) && num(eng.expert_total) && eng.expert_total > 0 ? `${fmt(Math.min(eng.expert_slots, eng.expert_total))} <span class="u">of ${fmt(eng.expert_total)}</span>` : null;
+  const held = num(eng.expert_slots) && num(eng.expert_total) && eng.expert_total > 0 ? `${fmt(Math.min(eng.expert_slots, eng.expert_total))} <span class="u">${esc(BTI18N.t('tabs.activeOf', { active: "", total: fmt(eng.expert_total) }).trim())}</span>` : null;
   // four blocks spread over the column's height, so a block without its pending rows leaves no hole
   const sys = `<div class="blk"><h4 title="${esc(st.cpu_name || "")}">${esc(shortCpu(st.cpu_name) || "CPU")} <span>${num(hw.cpu) ? `${Math.round(hw.cpu)}%` : ""}</span></h4>${ccd}</div>`
     + `<div class="blk"><h4>RAM <span>${gib(hw.ram_used)} / ${gib(hw.ram_total)} GiB</span></h4>${ram}</div>`
@@ -702,13 +702,17 @@ function lineEl(e) {
   d.append(t, s, m); d.title = e.msg;
   return d;
 }
+// Warnings with no such line says so, where the log would only be blank
+function logNone() {
+  $("#log-none").hidden = !logEl.classList.contains("warnonly") || !logRaw.length || logRaw.some(l => l.lvl === "warn" || l.lvl === "err");
+}
 function append(lines) {
   if (!lines || !lines.length) return;
   logEl.querySelector(".empty")?.remove();
   logEl.append(...lines.map(lineEl));
   logRaw.push(...lines);
   while (logEl.childElementCount > MAXLOG) { logEl.firstChild.remove(); logRaw.shift(); }
-  logNote = null;
+  logNote = null; logNone();
   logCount += lines.length; warnCount += lines.filter(l => l.lvl === "warn" || l.lvl === "err").length;
   const z = lines[lines.length - 1];
   lastLogLine = z; drawTicker();
@@ -721,7 +725,7 @@ $("#jump").onclick = () => { follow = true; logEl.scrollTop = logEl.scrollHeight
 $("#lfilter").addEventListener("click", e => {
   const b = e.target.closest("button[data-f]"); if (!b) return;
   $("#lfilter").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
-  logEl.classList.toggle("warnonly", b.dataset.f === "warn");
+  logEl.classList.toggle("warnonly", b.dataset.f === "warn"); logNone();
   if (follow) logEl.scrollTop = logEl.scrollHeight;
 });
 // the footer's newest line, and the log itself: the entries, or the note that stands in for them
@@ -732,7 +736,7 @@ function drawLogNote() {
 }
 function clearLog(noteKey) {
   logCount = 0; warnCount = 0; logRaw = []; logNote = noteKey; lastLogLine = null;
-  drawLogNote(); drawTicker();
+  drawLogNote(); drawTicker(); logNone();
   $("#ticker").dataset.lvl = "";
 }
 

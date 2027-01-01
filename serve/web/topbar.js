@@ -36,6 +36,20 @@ function bestRead(best, reqs) {
   return top ? { tok_s: readRate(top), id: top.id, read_tokens: readOf(top), time: top.time, recent: true } : null;
 }
 
+// a key pressed in one of these is its own, not one of the page's shortcuts
+const OWN_KEYS = 'input, textarea, select, [contenteditable], .top, #chat, .chat-drawer, dialog, [role="dialog"], .scrim';
+
+/* ---- a redraw that replaces elements: the focused control's successor, the one with the same key, takes the focus over. `scroll`:
+   it may be scrolled into view ---- */
+const FOCUS_KEYS = ["k", "t", "id", "open", "th", "tl", "wk"];
+function keepFocus(el, write, scroll = false) {
+  const f = document.activeElement, key = f && el.contains(f) ? FOCUS_KEYS.find(k => f.dataset[k] != null) : null;
+  write();
+  if (!key || f.isConnected) return;
+  const next = el.querySelector(`[data-${key}="${CSS.escape(f.dataset[key])}"]`);
+  if (next && !next.disabled) next.focus({ preventScroll: !scroll });
+}
+
 /* ---- a streamed endpoint (server-sent state or logs): one connection, retried every 2 s, key in the headers, never in the URL ---- */
 function stream(path, receive, status, getKey) {
   let controller = null, retry = null, stopped = false, paused = false;
@@ -247,8 +261,8 @@ const BTBar = (function () {
       // "Copied" lies over the facts line, which keeps its place, so the row does not move
       const done = cp ? `<span class="fx cp">${esc(t("topbar.copied"))}</span>` : "";
       const line = facts ? `<span class="fxw"><span class="fx${cp ? " gone" : ""}">${facts}</span>${done}</span>` : done;
-      const rowName = m.parent ? `${m.id} (adapter)` : m.id;
-      const tail = m.parent ? `<span class="ad${m.status.value === "loaded" ? " on" : ""}">adapter</span>` : `${r.power ? ib(m.id, r.power, ICO.power) : ""}${r.sleep ? ib(m.id, r.sleep, ICO.sleep) : ""}`;
+      const rowName = m.parent ? `${m.id} (${t("topbar.adapter")})` : m.id;
+      const tail = m.parent ? `<span class="ad${m.status.value === "loaded" ? " on" : ""}">${esc(t("topbar.adapter"))}</span>` : `${r.power ? ib(m.id, r.power, ICO.power) : ""}${r.sleep ? ib(m.id, r.sleep, ICO.sleep) : ""}`;
       const copyLabel = esc(`${m.id}, ${t("topbar.copyModelTitle")}`);
       return `<div class="mi md${m.parent ? " sub" : ""}" role="group" title="${esc([rowName, tip, more].filter(Boolean).join("\n"))}" aria-label="${esc(`${rowName}, ${tip}`)}">`
         + `<button type="button" class="tx${cp ? " ok" : ""}" data-k="rcopy:${esc(m.id)}" data-act="rcopy" data-id="${esc(m.id)}" title="${copyLabel}" aria-label="${copyLabel}">`
@@ -287,7 +301,7 @@ const BTBar = (function () {
     const menu = (k, label, svg, pop) => `<div class="dd"${open === k ? " data-open" : ""}>${icon(k, label, svg, `data-dd="${k}" aria-haspopup="menu" aria-expanded="${open === k}"`)}${open === k ? pop(v) : ""}</div>`;
     const chatOpen = typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen();
     return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></a>${verTag()}<span class="sep"></span>`
-      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a></nav>`
+      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console" data-k="nav:console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests" data-k="nav:requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a></nav>`
       + `<span class="grow"></span><div class="dd model"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="sep"></span>`
       + `<div class="tools">${icon("chat", t("topbar.chat"), ICO.chat, `data-act="chat" aria-expanded="${chatOpen}" aria-controls="chat"`)}${menu("share", t("topbar.share"), ICO.share, sharePop)}`
       + (restart ? icon("restart", t("topbar.restart"), ICO.restart, 'data-act="config" aria-haspopup="dialog"', Date.now() - restart < 500 ? " rs in" : " rs") : "")
@@ -299,11 +313,11 @@ const BTBar = (function () {
     const h = markup();
     if (h === last) return;
     last = h;
-    const was = document.activeElement && top.contains(document.activeElement) ? document.activeElement.dataset.k : null;
-    top.innerHTML = h;
-    if (was) { const el = top.querySelector(`[data-k="${CSS.escape(was)}"]`); if (el && !el.disabled) el.focus(); }
+    keepFocus(top, () => { top.innerHTML = h; }, true);
   }
   function closeAll() { if (open) { open = null; render(); } }
+  // shuts the open menu and gives the focus back to its button
+  function shut() { const k = open; closeAll(); if (k) top.querySelector(`[data-dd="${k}"]`)?.focus(); }
 
   function copyText(text) {
     return (async () => {
@@ -322,12 +336,12 @@ const BTBar = (function () {
     if (el.getAttribute("aria-disabled") === "true" || el.disabled) return;
     if (el.dataset.dd) { open = open === el.dataset.dd ? null : el.dataset.dd; render(); if (open) { const f = top.querySelector(".pp [aria-checked=true]:not(:disabled), .pp button.mi:not(:disabled), .pp .ib:not([aria-disabled])"); if (f) f.focus(); } return; }
     // a language pick closes the menu like any other pick; the switch then redraws the console in place
-    if (el.dataset.lang) { open = null; BTI18N.setLang(el.dataset.lang); render(); return; }
+    if (el.dataset.lang) { shut(); BTI18N.setLang(el.dataset.lang); return; }
     const a = el.dataset.act, id = el.dataset.id;
     // a row's icon: the menu closes and the post goes (an unload is undone by loading again, so it does not ask)
     if (a === "unrow" || a === "rload" || a === "rsleep" || a === "rwake") {
       const m = M && (M.models || []).find(x => x.id === id);
-      open = null; render();
+      shut();
       if (m) control(a === "unrow" ? "v1/unload" : a === "rload" || m.parked_mib != null ? "v1/load" : a === "rsleep" ? "sleep" : "wake", id);
     }
     else if (a === "copy") {
@@ -340,14 +354,14 @@ const BTBar = (function () {
       const b = M && M.build;
       if (b && b.version) copyText(buildText(b)).then(ok => { if (!ok) return; copiedBuild = true; render(); clearTimeout(buildCopyTimer); buildCopyTimer = setTimeout(() => { copiedBuild = false; render(); }, 1500); });
     }
-    else if (a === "buddy") { BTBuddy.hide(!BTBuddy.hidden()); open = null; render(); }
+    else if (a === "buddy") { BTBuddy.hide(!BTBuddy.hidden()); shut(); }
     else if (a === "chat") { open = null; render(); BTChat.toggle(); }
     else if (a === "config") { open = null; render(); BTConfig.open(); }
-    else if (a === "best") { const d = shareData(); if (d) { open = null; render(); BTShare.open(d); } }
-    else if (a === "bench") { open = null; render(); BTBench.open(rig); }
+    else if (a === "best") { const d = shareData(); if (d) { shut(); BTShare.open(d); } }
+    else if (a === "bench") { shut(); BTBench.open(rig); }
   }
   function onKey(e) {
-    if (e.key === "Escape") { if (open) { const k = open; closeAll(); const b = top.querySelector(`[data-dd="${k}"]`); if (b) b.focus(); } return; }
+    if (e.key === "Escape") { shut(); return; }
     if ((e.key === "ArrowDown" || e.key === "ArrowUp") && open) {
       // the menu's items and the model rows' icons, in order; an icon that can't act keeps its place so its reason is read
       const items = [...top.querySelectorAll(".pp button.mi:not(:disabled), .pp .mi.md button.tx, .pp .ib")], i = items.indexOf(document.activeElement);

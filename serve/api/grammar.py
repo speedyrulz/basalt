@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 from serve.frontend import tool_choice_of
+from serve.util.text import without_surrogates
 
 REQUEST_KEY = "_grammar"        # in the request dict handed to the engine
 GPROMPT_KEY = "_gprompt"        # token count of the original prompt when generated/forced tokens follow it
@@ -128,7 +129,7 @@ def engine_key(spec: dict | None) -> str:
     """The engine protocol's ` grammar=<JSON>`: compact, ASCII, no space (the line is split at spaces)."""
     if not spec:
         return ""
-    text = json.dumps(spec, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    text = json.dumps(without_surrogates(spec), ensure_ascii=True, allow_nan=False, separators=(",", ":"))
     return " grammar=" + text.replace(" ", "\\u0020")
 
 

@@ -117,7 +117,6 @@ public:
     /// A prompt's staging of the experts off the card: the experts a layer's buffer holds (0: every expert is on the card)
     /// and the bytes of each.
     int stage_experts() const { return stage_experts_; }
-    int tier_max_rows() const { return tier_max_rows_; }
     uint64_t stage_slot() const { return stage_slot_; }
     /// A pack served on one card backs every session from a KV pool (model/adapter.hpp kv_back): its full layers' cells as
     /// its conversation grows, its rings and logits while it holds one.

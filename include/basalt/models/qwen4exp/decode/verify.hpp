@@ -81,8 +81,6 @@ public:
     /// Before init, enable CPU expert prefetch for the device-planned tail. Between doorbells, parked workers use
     /// the current FFN input to predict which experts the next layer will need.
     void set_cpu_warm(basalt::kernels::cpu::ExpertPool* pool, ExpertSource* src) { warm_pool_ = pool; warm_src_ = src; }
-    /// Stops the warm-up batch if one is live.
-    void stop_cpu_warm() { if (warm_pool_ != nullptr) warm_pool_->idle_stop(); }
     /// Opt-in routing changes, each of which changes the output; before init, and only with the device-planned MoE
     /// tail (otherwise init switches them off).  Route tail skip: see `kernels::route_tail_skip` (0 = off).
     void set_route_tail_skip(int rank) { route_tail_skip_ = rank; }
@@ -252,9 +250,6 @@ public:
     std::function<void()> take_post_launch();
     /// runs it now if no window has since (a request ending)
     void flush_post_launch() { if (auto f = take_post_launch()) f(); }
-    /// `f` runs on the calling thread of the next `run`, once the host has served the last layer's ring (every routed
-    /// entry of the window has been counted) and before the window's end is awaited.
-    void set_served_hook(std::function<void()> f) { served_hook_ = std::move(f); }
 
     // ================================ SEVERAL SEQUENCES IN ONE WINDOW ================================
     //
@@ -356,9 +351,6 @@ public:
     bool link_stamps(std::vector<unsigned long long>& out);
 
     // ---- PIPELINED WINDOWS (a layer split of two stages with two chains of verifiers over the same sessions, A and B).
-    /// The next window's graph on this verifier waits for `e` (then it forgets it): work on the same card it must not
-    /// overlap, such as the drafter's chain.
-    void set_wait_event(cudaEvent_t e) { wait_ev_ = e; }
     void set_dflash2_taps(uint16_t* taps, int64_t ld, std::vector<int> layers, bool hc_mean = false);
     /// A solo window's graph records this once its layers (so its taps) are done (a one-card chain of one stage, its
     /// windows without the device-planned MoE tail), else null: the block drafter's commit of the window's rows may
@@ -464,7 +456,6 @@ private:
     int64_t df_ld_ = 0;
     std::vector<int> df_layers_;
     bool df_hc_mean_ = false;
-    cudaEvent_t wait_ev_ = nullptr;
     cudaEvent_t ev_opt_ = nullptr;         ///< recorded behind an optimistic commit
     bool pdl_rec_ = false;   // record_window may use programmatic dependent launch
     bool pdl_off_ = false;                 ///< ... a window failed to capture with it: the later ones go without
@@ -701,7 +692,6 @@ private:
     uint32_t* h_flagA_ = nullptr; uint32_t* m_flagA_ = nullptr;  // the GPU plan is in place
     uint32_t* h_flagB_ = nullptr; uint32_t* m_flagB_ = nullptr;  // the PCIe share's DMA copies have landed
     std::function<void()> post_launch_;
-    std::function<void()> served_hook_;
     std::function<void()> taps_hook_;   ///< set_taps_hook
     cudaEvent_t df_taps_ev_ = nullptr;  ///< df_taps_event
     cudaEvent_t fence_ev_ = nullptr;      // dm_fence

@@ -3,6 +3,7 @@ import collections
 import ctypes
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -10,6 +11,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -218,7 +220,7 @@ class Http(unittest.TestCase):
 
     def test_both_urls_serve_the_one_shell(self):
         pages = {}
-        for path in ("/", "/?x=1", "/api-monitor", "/api-monitor/", "/api-monitor?id=1", "/#tab=logs"):
+        for path in ("/", "/?x=1", "/api-monitor", "/api-monitor?id=1", "/#tab=logs"):
             with urllib.request.urlopen(self.base + path, timeout=10) as r:
                 self.assertEqual(r.status, 200, path)
                 self.assertTrue(r.headers["Content-Type"].startswith("text/html"), path)
@@ -227,6 +229,15 @@ class Http(unittest.TestCase):
         body = pages["/"]
         for part in (b"web/app.js", b"web/monitor.js", b"web/shell.js", b'id="view-console"', b'id="view-requests"'):
             self.assertIn(part, body)
+
+    def test_a_trailing_slash_goes_to_the_page_whose_files_load(self):
+        for path, query in (("/api-monitor/", ""), ("/api-monitor//", ""), ("/api-monitor/?id=1", "?id=1")):
+            with self.subTest(path), urllib.request.urlopen(self.base + path, timeout=10) as r:
+                self.assertEqual(r.url, self.base + "/api-monitor" + query)
+                body = r.read().decode()
+                script = re.search(r'src="(web/app\.js[^"]*)"', body)[1]
+                with urllib.request.urlopen(urllib.parse.urljoin(r.url, script), timeout=10) as asset:
+                    self.assertEqual(asset.status, 200)
 
     def test_monitor_keeps_timings_with_the_request_that_ran(self):
         body = {"model": "basalt", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 64}

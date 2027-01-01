@@ -5,10 +5,20 @@
 
 namespace basalt::program::grammar {
 
+namespace {
+
+std::vector<const SchemaNode*> raw_pointers(const std::vector<SchemaPtr>& nodes) {
+    std::vector<const SchemaNode*> out;
+    for (const auto& node : nodes) out.push_back(node.get());
+    return out;
+}
+
+}  // namespace
+
 std::string SchemaConverter::Impl::build_object_rule(const std::vector<std::pair<std::string, const SchemaNode*>>& properties,
                               const std::unordered_set<std::string>& required, const std::string& name,
-                              const SchemaNode* additional_properties, bool in_order,
-                              bool any_order) {
+                              const SchemaNode* additional_properties, const std::vector<const SchemaNode*>& objects,
+                              bool in_order, bool any_order) {
     struct OptProp {
         std::string name;
         std::string kv_rule;
@@ -17,7 +27,7 @@ std::string SchemaConverter::Impl::build_object_rule(const std::vector<std::pair
     std::vector<std::string> required_kv_rules;
     std::vector<OptProp> optional_props;
     std::vector<std::string> prop_names;
-    std::vector<std::pair<std::string, bool>> listed;   // kv rule, required: in the listed order
+    std::vector<ObjectKey> listed;   // in the listed order
     for (const auto& kv : properties) {
         const auto& prop_name = kv.first;
         const auto& prop_schema = kv.second;
@@ -31,7 +41,7 @@ std::string SchemaConverter::Impl::build_object_rule(const std::vector<std::pair
         } else {
             optional_props.push_back({prop_name, kv_rule_name, false});
         }
-        listed.emplace_back(kv_rule_name, is_required);
+        listed.push_back({kv_rule_name, is_required, listed.size()});
         prop_names.push_back(prop_name);
     }
     if (additional_properties) {
@@ -47,32 +57,17 @@ std::string SchemaConverter::Impl::build_object_rule(const std::vector<std::pair
 
     if (required_kv_rules.empty() && optional_props.empty()) return "\"{\" space \"}\"";
 
-    if (in_order) {
-        // rest(i): the keys from i on after a written key; first(i): the first written key is i or a later one
-        const std::string pre = name + (name.empty() ? "" : "-");
-        const std::string extra = additional_properties ? optional_props.back().kv_rule : "";
-        const size_t n = listed.size();
-        size_t first_required = n;
-        for (size_t i = 0; i < n && first_required == n; i++)
-            if (listed[i].second) first_required = i;
-        std::vector<std::string> rest(n + 1), first(n + 1);
-        if (!extra.empty()) {
-            rest[n] = add_rule(pre + "rest" + std::to_string(n), "( \",\" space " + extra + " )*");
-            first[n] = extra + " " + rest[n];
-        }
-        for (size_t i = n; i-- > 0;) {
-            const std::string& kv = listed[i].first;
-            const std::string tail = rest[i + 1].empty() ? "" : " " + rest[i + 1];
-            rest[i] = add_rule(pre + "rest" + std::to_string(i),
-                               (listed[i].second ? "\",\" space " + kv : "( \",\" space " + kv + " )?") + tail);
-            if (i > first_required) continue;
-            const std::string open = kv + tail;
-            first[i] = listed[i].second || first[i + 1].empty()
-                           ? open
-                           : add_rule(pre + "first" + std::to_string(i), open + " | " + first[i + 1]);
-        }
-        const std::string body = first_required < n ? first[0] : "( " + first[0] + " )?";
-        return "\"{\" space " + body + " space \"}\"";
+    // with the required keys in any order there is a rule for each set of them and each state
+    const size_t n_required = required_kv_rules.size();
+    const size_t sets = any_order && !in_order && n_required <= max_permute ? (size_t) 1 << n_required : 1;
+    const RequiredStates states = required_states(prop_names, required, objects, !additional_properties,
+                                                  (std::min)(kMaxRequiredStates, kMaxRequiredRules / sets));
+    const std::string extra = additional_properties ? optional_props.back().kv_rule : "";
+    if (in_order) return object_in_order(listed, extra, states, name + (name.empty() ? "" : "-"));
+    if (states.start() != 0) {
+        if (any_order) return object_any_order(listed, extra, states, name + (name.empty() ? "" : "-"));
+        std::stable_partition(listed.begin(), listed.end(), [](const ObjectKey& key) { return key.required; });
+        return object_in_order(listed, extra, states, name + (name.empty() ? "" : "-"));
     }
 
     if (any_order) {
@@ -132,26 +127,20 @@ std::string SchemaConverter::Impl::build_object_rule(const std::vector<std::pair
         rule += " (";
         if (!required_kv_rules.empty()) rule += " \",\" space ( ";
 
-        std::function<std::string(size_t, bool)> get_recursive_refs = [&](size_t idx, bool first_is_optional) {
-            std::string res;
-            if (idx >= optional_props.size()) return res;
-            const OptProp& p = optional_props[idx];
-            std::string comma_ref = "( \",\" space " + p.kv_rule + " )";
-            if (first_is_optional) {
-                res = comma_ref + (p.is_additional ? "*" : "?");
-            } else {
-                res = p.kv_rule + (p.is_additional ? " " + comma_ref + "*" : "");
-            }
-            if (idx + 1 < optional_props.size()) {
-                res += " " + add_rule(name + (name.empty() ? "" : "-") + p.name + "-rest",
-                                      get_recursive_refs(idx + 1, true));
-            }
-            return res;
+        // rest[i]: the rule for the keys after key i. Each refers to the next, so they are written last key first.
+        const std::string pre = name + (name.empty() ? "" : "-");
+        const size_t n = optional_props.size();
+        std::vector<std::string> rest(n);
+        const auto with_rest = [&](size_t i, const std::string& keys) { return i + 1 < n ? keys + " " + rest[i] : keys; };
+        const auto after_comma = [&](size_t i) {
+            return "( \",\" space " + optional_props[i].kv_rule + " )" + (optional_props[i].is_additional ? "*" : "?");
         };
-
-        for (size_t i = 0; i < optional_props.size(); i++) {
+        for (size_t i = n - 1; i-- > 0;)
+            rest[i] = add_rule(pre + optional_props[i].name + "-rest", with_rest(i + 1, after_comma(i + 1)));
+        for (size_t i = 0; i < n; i++) {
             if (i > 0) rule += " | ";
-            rule += get_recursive_refs(i, false);
+            const OptProp& p = optional_props[i];
+            rule += with_rest(i, p.is_additional ? p.kv_rule + " " + after_comma(i) : p.kv_rule);
         }
         if (!required_kv_rules.empty()) rule += " )";
         rule += " )?";
@@ -206,11 +195,13 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
     std::unordered_map<std::string, size_t> prop_idx;
     std::map<std::string, size_t> enum_values;
     size_t enum_branches = 0;
+    std::vector<const SchemaNode*> objects;   // the branches that are always part of it
     bool saw_object = false;
     bool saw_cycle = false;
     std::vector<const SchemaNode*> other_branches;
 
     std::function<void(const SchemaNode&, bool)> add_component = [&](const SchemaNode& comp, bool is_required) {
+        const SchemaDepth level(depth);
         if (!active.insert(&comp).second) {
             errors.push_back("Cyclic $ref in allOf");
             saw_cycle = true;
@@ -238,6 +229,7 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
             }
         } else if (comp.kind == SchemaNode::Object) {
             saw_object = true;
+            if (is_required) objects.push_back(&comp);
             for (const auto& prop : comp.properties) {
                 auto it = prop_idx.find(prop.name);
                 if (it == prop_idx.end()) {
@@ -282,7 +274,7 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
         }
     }
     if (saw_object) {
-        return add_rule(rule_name, build_object_rule(properties, required, name, nullptr,
+        return add_rule(rule_name, build_object_rule(properties, required, name, nullptr, objects,
                                                      schema.keys_in_order, schema.keys_any_order));
     }
     if (other_branches.empty()) {
@@ -341,7 +333,9 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
             int min_it = 0;
             int max_it = -1;
             const SchemaNode* item_schema = other_branches[0]->items.get();
+            size_t n_leading = 0;
             for (const SchemaNode* b : other_branches) {
+                n_leading = (std::max)(n_leading, b->children.size());
                 if (b->min_items > min_it) min_it = b->min_items;
                 if (b->max_items >= 0 && (max_it < 0 || b->max_items < max_it)) max_it = b->max_items;
                 if (b->items && b->items->kind != SchemaNode::Any &&
@@ -353,13 +347,28 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
                 errors.push_back("minItems exceeds maxItems");
                 return "";
             }
-            if ((!item_schema || item_schema->kind == SchemaNode::Any) && min_it == 0 && max_it < 0) {
+            if (max_it >= 0) n_leading = (std::min)(n_leading, (size_t) max_it);
+            // A position takes the one branch that says what it is. Where several do, no single schema holds all of them,
+            // and every position is an item.
+            std::vector<const SchemaNode*> leading(n_leading);
+            for (size_t i = 0; i < leading.size(); i++) {
+                bool described = false, several = false;
+                for (const SchemaNode* b : other_branches) {
+                    const SchemaNode* at = i < b->children.size() ? b->children[i].get() : b->items.get();
+                    const bool says = at->kind != SchemaNode::Any;
+                    several = several || (says && described);
+                    described = described || says;
+                    if (says || !leading[i]) leading[i] = at;
+                }
+                if (several) {
+                    leading.clear();
+                    break;
+                }
+            }
+            if (leading.empty() && (!item_schema || item_schema->kind == SchemaNode::Any) && min_it == 0 && max_it < 0) {
                 return visit_primitive(rule_name, "array");
             }
-            const std::string sub_name = name + (name.empty() ? "" : "-");
-            std::string item_rule_name = item_schema ? visit(*item_schema, sub_name + "item") : prim("value");
-            int eff_max = max_it < 0 ? (std::numeric_limits<int>::max)() : max_it;
-            return add_rule(rule_name, "\"[\" space " + build_repetition(item_rule_name, min_it, eff_max, "\",\" space") + " space \"]\"");
+            return add_rule(rule_name, build_array_rule(leading, item_schema, min_it, max_it, name));
         }
         if (first_kind == SchemaNode::Number || first_kind == SchemaNode::Boolean || first_kind == SchemaNode::Null) {
             return visit(*other_branches[0], name);
@@ -369,7 +378,33 @@ std::string SchemaConverter::Impl::visit_all_of(const SchemaNode& schema, const 
     return "";
 }
 
+std::string SchemaConverter::Impl::build_array_rule(const std::vector<const SchemaNode*>& leading, const SchemaNode* items, int min_items,
+                                                    int max_items, const std::string& name) {
+    const std::string sub_name = name + (name.empty() ? "" : "-");
+    const std::string item = items ? visit(*items, sub_name + "item") : "";
+    const int max = max_items < 0 ? (std::numeric_limits<int>::max)() : max_items;
+    if (leading.empty()) {
+        return "\"[\" space " + (items ? build_repetition(item, min_items, max, "\",\" space") : "") + " space \"]\"";
+    }
+    const int n = (int) leading.size();
+    std::vector<std::string> values;
+    for (int i = 0; i < n; i++) values.push_back(visit(*leading[i], sub_name + "tuple-" + std::to_string(i)));
+    std::string rest;
+    if (items) rest = build_repetition("( \",\" space " + item + " )", (std::max)(0, min_items - n), max_items < 0 ? max : max - n);
+    // from min_items on, the array may end before each leading item
+    const int present = (std::min)(min_items, n);
+    for (int i = n; i-- > present;) {
+        rest = add_rule(sub_name + "tuple-" + std::to_string(i) + "-rest",
+                        "( " + std::string(i > 0 ? "\",\" space " : "") + values[i] + (rest.empty() ? "" : " " + rest) + " )?");
+    }
+    values.resize(present);
+    std::string body = join(values, " \",\" space ");
+    if (!rest.empty()) body += (body.empty() ? "" : " ") + rest;
+    return "\"[\" space " + body + " space \"]\"";
+}
+
 std::string SchemaConverter::Impl::visit(const SchemaNode& schema, const std::string& name) {
+    const SchemaDepth level(depth);
     std::string rule_name = is_reserved_name(sanitize(name)) ? name + "-" : name.empty() ? "root" : name;
     std::string sub_name = name + (name.empty() ? "" : "-");
 
@@ -409,30 +444,22 @@ std::string SchemaConverter::Impl::visit(const SchemaNode& schema, const std::st
                 properties.emplace_back(prop.name, prop.schema.get());
                 if (prop.required) required.insert(prop.name);
             }
-            return add_rule(rule_name, build_object_rule(properties, required, name, schema.additional_properties.get(),
+            return add_rule(rule_name, build_object_rule(properties, required, name, schema.additional_properties.get(), {&schema},
                                                          schema.keys_in_order, schema.keys_any_order));
         }
         case SchemaNode::Tuple: {
-            const auto& items = schema.children;
-            std::string rule = "\"[\" space ";
-            for (size_t i = 0; i < items.size(); i++) {
-                if (i > 0) rule += " \",\" space ";
-                rule += visit(*items[i], sub_name + "tuple-" + std::to_string(i));
-            }
-            rule += " space \"]\"";
-            return add_rule(rule_name, rule);
+            const int n = (int) schema.children.size();
+            return add_rule(rule_name, build_array_rule(raw_pointers(schema.children), nullptr, n, n, name));
         }
         case SchemaNode::Array: {
             if (schema.max_items >= 0 && schema.min_items > schema.max_items) {
                 errors.push_back("minItems exceeds maxItems");
                 return "";
             }
-            if (schema.items->kind == SchemaNode::Any && schema.min_items == 0 && schema.max_items < 0) {
+            if (schema.children.empty() && schema.items->kind == SchemaNode::Any && schema.min_items == 0 && schema.max_items < 0) {
                 return visit_primitive(rule_name, "array");
             }
-            std::string item_rule_name = visit(*schema.items, sub_name + "item");
-            int max_items = schema.max_items < 0 ? (std::numeric_limits<int>::max)() : schema.max_items;
-            return add_rule(rule_name, "\"[\" space " + build_repetition(item_rule_name, schema.min_items, max_items, "\",\" space") + " space \"]\"");
+            return add_rule(rule_name, build_array_rule(raw_pointers(schema.children), schema.items.get(), schema.min_items, schema.max_items, name));
         }
         case SchemaNode::String: {
             if (!schema.pattern.empty()) return visit_pattern(schema.pattern, rule_name);

@@ -352,6 +352,10 @@ bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t 
         uint64_t max_seen = 0;
         for (const ELine& x : elines) {
             if (x.layer != l) continue;
+            if (x.expert >= L.n_expert) {   // a later header line lowered the count
+                err = "expert layout: a per-expert line out of range: layer " + std::to_string(l) + " expert " + std::to_string(x.expert);
+                return false;
+            }
             if (seen[(size_t) x.expert]) {
                 err = "expert layout: duplicate expert " + std::to_string(x.expert) + " in layer " + std::to_string(l);
                 return false;

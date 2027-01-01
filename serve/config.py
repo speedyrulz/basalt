@@ -611,11 +611,8 @@ def model_line(name: str, width: int, items: list[str]) -> str:
 
 
 def _num(v):
-    if isinstance(v, bool):
-        return False
-    if isinstance(v, int):
-        return True
-    return isinstance(v, float) and math.isfinite(v)
+    """A finite number a float can hold: a JSON integer may be larger."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= sys.float_info.max
 
 
 def _whole(v):

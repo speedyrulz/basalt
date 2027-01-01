@@ -221,6 +221,18 @@ class ChannelRules(unittest.TestCase):
         self.assertEqual([(ch, i, e["token"]) for ch, e, i in out2],
                          [("tool", 0, "<a"), ("tool", 0, "/>"), ("tool", 1, "<b"), ("tool", 1, "tail")])
 
+    def test_a_call_that_becomes_text_keeps_its_index(self):
+        # its "tool_start" went out as call 0, so the call after it is call 1 for the client
+        a, b = ToolCall("read", {}), ToolCall("bash", {})
+        c = logprobs.Channels(thinking=False)
+        out = c.token(lp("<a"), "call", "call", [Event("tool_start", call=a)])
+        out += c.token(lp("bad"), "call", "call", [Event("tool_args", "{", call=a)])
+        out += c.token(lp("/>"), "call", "call", [Event("content", "<a bad/>")])
+        out += c.token(lp("<b"), "call", "call", [Event("tool_start", call=b)])
+        out += c.token(lp("/>"), "call", "call", [Event("tool_call", call=b)])
+        self.assertEqual([(ch, i, e["token"]) for ch, e, i in out],
+                         [("tool", 0, "<a"), ("tool", 0, "bad"), ("content", None, "/>"), ("tool", 1, "<b"), ("tool", 1, "/>")])
+
     def test_inkling2_framing_tokens_stay_out_of_logprobs(self):
         from serve.models.inkling2 import END, END_TURN, HEADER, TEXT, THINK, TOOL_JSON, Inkling2Parser
 

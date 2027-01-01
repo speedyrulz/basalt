@@ -60,11 +60,15 @@ class ServiceStatus:
             reading = any(s.get("busy") and s.get("first_token") is None for s in many)
         return getattr(self.engine, "prefill_tok_s_mean", None) if reading else 0.0
 
+    def _running(self) -> int:
+        """The requests past the queue. Call with status_lock held."""
+        return len(self.live_reqs) if getattr(self.engine, "batch", 0) else int(bool(self.status.get("busy")))
+
     def slot_stats(self) -> dict:
         """Request slots: how many exist, how many requests run in them, and how many wait for one."""
         total = int(getattr(self.engine, "batch", 0) or 0)
         with self.status_lock:
-            running = len(self.live_reqs) if total else int(bool(self.status.get("busy")))
+            running = self._running()
             queued = int(self.status.get("queued") or 0)
         depth = getattr(self.engine, "queue_depth", None)
         waiting = depth() if total and depth else 0
@@ -324,6 +328,7 @@ class ServiceStatus:
         with self.status_lock:
             s = dict(self.status)
             last_t, last_at = (dict(self.last_timings) if self.last_timings else None), self.last_request_at
+            running = self._running()
         now, static = self.telemetry.current() if getattr(self, "telemetry", None) else ({}, {})
         gpus, gpus_static = now.get("gpus") or [], static.get("gpus") or []
         hw, name = (gpus[0] if gpus else {}), (gpus_static[0].get("name") if gpus_static else None)
@@ -331,7 +336,7 @@ class ServiceStatus:
         def scaled(v, unit, digits=0):
             return round(v / unit, digits) if isinstance(v, (int, float)) else None
 
-        busy, ctx = bool(s.get("busy")), self.engine.max_context
+        ctx = self.engine.max_context
         images = self.vision is not None
         info = getattr(self.engine, "info", {}) or {}
         serving = max(1, int(getattr(self.engine, "batch", 0) or 0))
@@ -352,7 +357,7 @@ class ServiceStatus:
             "concurrency": {"serving": serving, "requested": requested, **self.scheduler()},
             "dialects": ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
             "vision": {"enabled": images, "available": images, "error": None},
-            "activity": {"requests": self.requests_done + int(busy), "in_flight": int(busy) + int(s.get("queued") or 0),
+            "activity": {"requests": self.requests_done + running, "in_flight": running + int(s.get("queued") or 0),
                          "last_request_at": int(last_at) if last_at else None},
             "last_timings": last_t,
             "vram": dict(info.get("vram") or {},

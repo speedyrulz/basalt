@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import re
 import uuid
 from dataclasses import dataclass, field
+from urllib.parse import unquote
+
+from serve.util.text import without_surrogates
 
 
 # ------------------------------------------------------------------------------------------------ output parser
@@ -73,15 +77,22 @@ def _closes_again(rest: str, final: bool, close: str = CALL_END, opener: str = C
     return False if final or opens >= 0 else None
 
 
+PARAM_SCAN = (0, -1, 0, 0)      # where to read on, the fallback, and the quoted functions opened and closed before it
+
+
 def _param_end_info(text: str, final: bool = False, name: str | None = None, close: str = CALL_END,
                     opener: str = CALL_START, scan: list | None = None) -> tuple[int, bool]:
     """Like param_end, also returning whether a -2 result can only resolve on a future tag (<tool_call>,
     </tool_call>, or </parameter>; `opener` and `close` as the text spells the call's tags) or final=True.
-    `scan`: [start, fallback], kept by a caller whose `text` only grows: no later text changes what the tags before
-    `start` mean, so they are not read again. Not for a `final` call."""
-    start, fallback = scan or (0, -1)
+    `scan`: PARAM_SCAN's copy, kept by a caller whose `text` only grows: no later text changes what the tags before its
+    start mean, so they are not read again. Not for a `final` call."""
+    start, fallback, opens, closes = scan or PARAM_SCAN
     at = text.find(PARAM_END, start)
     while at >= 0:
+        # a quoted function's tags never reach across a </parameter>, so each stretch between two is counted alone
+        opens += len(_QUOTED_OPEN.findall(text, start, at))
+        closes += text.count(FUNC_END, start, at)
+        start = at + 1
         after = text[at + len(PARAM_END):].lstrip(_PARAM_GAP)
         candidate = -1
         wait_tags = False
@@ -113,15 +124,15 @@ def _param_end_info(text: str, final: bool = False, name: str | None = None, clo
         elif not after or PARAM_START.startswith(after) or FUNC_END.startswith(after):
             candidate = at if final else -2
         if candidate != -1:
-            if len(_QUOTED_OPEN.findall(text, 0, at)) <= text.count(FUNC_END, 0, at):
+            if opens <= closes:
                 return candidate, wait_tags
             if fallback < 0:
                 fallback = at
         if candidate == -2:
             scan = None                 # this one is still open: it is read again, and so are those behind it
         elif scan is not None:
-            scan[:] = at + 1, fallback
-        at = text.find(PARAM_END, at + 1)
+            scan[:] = start, fallback, opens, closes
+        at = text.find(PARAM_END, start)
     # An unclosed quoted function must not hide the enclosing call at end of output.
     if final:
         return fallback, False
@@ -136,17 +147,20 @@ def param_end(text: str, final: bool = False, name: str | None = None, close: st
     return _param_end_info(text, final=final, name=name, close=close, opener=opener)[0]
 
 
-def call_end(text: str, final: bool = False) -> int:
+def call_end(text: str, final: bool = False, scan: list | None = None) -> int:
     """Where a call body ends: the `</tool_call>` after its own `</function>` (found via param_end); -1: incomplete.
-    A body not in the call format ends at the first `</tool_call>`."""
-    s = text.lstrip()
-    pos = len(text) - len(s)
-    if not s.startswith("<function="):
-        return text.find(CALL_END) if not "<function=".startswith(s) else -1
-    gt = text.find(">", pos)
-    if gt < 0:
-        return -1
-    pos = gt + 1
+    A body not in the call format ends at the first `</tool_call>`. `scan`: [0, *PARAM_SCAN], kept by a caller whose
+    `text` only grows: where the parameter being read starts, and its value's own scan."""
+    pos = scan[0] if scan else 0
+    if not pos:
+        s = text.lstrip()
+        pos = len(text) - len(s)
+        if not s.startswith("<function="):
+            return text.find(CALL_END) if not "<function=".startswith(s) else -1
+        gt = text.find(">", pos)
+        if gt < 0:
+            return -1
+        pos = gt + 1
     while True:
         rest = text[pos:]
         s = rest.lstrip()
@@ -155,7 +169,10 @@ def call_end(text: str, final: bool = False) -> int:
             gt = text.find(">", pos)
             if gt < 0:
                 return -1
-            end = param_end(text[gt + 1:], final=final, name=text[pos:gt].split("=", 1)[1].strip())
+            value = None if final or scan is None else scan[1:] if scan[0] == pos else list(PARAM_SCAN)
+            end, _ = _param_end_info(text[gt + 1:], final=final, name=text[pos:gt].split("=", 1)[1].strip(), scan=value)
+            if value is not None:
+                scan[:] = pos, *value
             if end < 0:
                 return -1
             pos = gt + 1 + end + len(PARAM_END)
@@ -192,7 +209,7 @@ def tool_choice_of(tool_choice) -> tuple[str, str | None]:
             name = (fn.get("name") if isinstance(fn, dict) else None) or tool_choice.get("name")
             if isinstance(name, str) and name:
                 space = tool_choice.get("namespace")
-                return "named", f"{space}.{name}" if isinstance(space, str) and space else name
+                return "named", without_surrogates(f"{space}.{name}" if isinstance(space, str) and space else name)
             raise ValueError("tool_choice: a named choice needs the tool's name")
     raise ValueError(f"tool_choice: unsupported value {json.dumps(tool_choice)[:120]}; use auto, none, required "
                      "(Anthropic: any) or a named tool")
@@ -307,6 +324,17 @@ def _text_kinds(schema) -> tuple[bool, bool]:
     return text, null
 
 
+def finite_number(raw: str) -> float:
+    """A number or NaN/Infinity as a float; one JSON cannot write back is a ValueError."""
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("non-finite tool argument")
+    return value
+
+
+FINITE_JSON = json.JSONDecoder(parse_float=finite_number, parse_constant=finite_number)   # a call's values
+
+
 def _decode_param(value: str, schema) -> object:
     """A parameter's raw text as its declared value: kept as text when the schema allows a string (`null` is None only
     where null is a type), else JSON-decoded when it parses (text when it does not)."""
@@ -314,8 +342,8 @@ def _decode_param(value: str, schema) -> object:
     if text:
         return None if null and value.strip() == "null" else value
     try:
-        decoded = json.loads(value)
-    except ValueError:
+        decoded = FINITE_JSON.decode(value)
+    except (ValueError, RecursionError):                # RecursionError: nested too deep to decode
         return value
     if _string_object_union(schema) and not isinstance(decoded, (dict, str)):
         # Only a JSON object or quoted string has a typed interpretation in this mixed form.
@@ -335,6 +363,16 @@ def _may_reopen(schema, value: str) -> bool:
             or _string_object_union(schema) and not _starts_json_object(value))
 
 
+def _ref_member(node: dict, token: str):
+    """The member of `node` that one reference token of a $ref names, None when there is none. A $ref is a URI fragment,
+    so a token that names no member as written is percent-decoded first, as the engine's grammar does."""
+    for name in (token, unquote(token)):
+        name = name.replace("~1", "/").replace("~0", "~")
+        if name in node:
+            return node[name]
+    return None
+
+
 def _deref(root: dict, schema):
     """Follows local $ref links ("#/a/b") to the schema they name; None if one does not resolve."""
     for _ in range(32):
@@ -346,7 +384,7 @@ def _deref(root: dict, schema):
         cur = root
         for part in ref[2:].split("/"):
             if isinstance(cur, dict):
-                cur = cur.get(part.replace("~1", "/").replace("~0", "~"))
+                cur = _ref_member(cur, part)
             elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
                 cur = cur[int(part)]
             else:

@@ -525,7 +525,7 @@ def resplit(src: str, out_dir: str, limit: int) -> list[str]:
     paths = plan.paths(out_dir, stem_of(src))
     for p in paths:
         if os.path.exists(p):
-            raise FileExistsError(p)
+            raise FileExistsError(f"{p} exists")
     made: list[str] = []
     try:
         for k, p in enumerate(paths):
@@ -604,6 +604,34 @@ def _sync_dir(folder: str) -> None:
         os.close(fd)
 
 
+def parts_beside(path: str) -> list[str]:
+    """The part files NAME-01.basalt, NAME-02.basalt, ... next to `path` (NAME.basalt). Each is told by its header too:
+    another pack's own name may end in two digits."""
+    first = os.path.join(os.path.dirname(os.path.abspath(path)), stem_of(path) + FIRST_SUFFIX)
+    found = []
+    for k in range(MAX_PARTS):
+        p = part_path(first, k)
+        if not os.path.isfile(p):
+            continue
+        head = _read_head(p)
+        if len(head) < HEADER.size:
+            continue
+        magic, version, _, _, part, extra, _, _ = HEADER.unpack_from(head, 0)
+        if magic == MAGIC and version == VERSION and part == k and extra:
+            found.append(p)
+    return found
+
+
+def remove_parts(path: str) -> None:
+    """Removes the parts beside `path` and what an interrupted split left, for a whole new pack at `path`."""
+    journal = os.path.join(os.path.dirname(os.path.abspath(path)), stem_of(path) + ".split")
+    if os.path.exists(journal):
+        os.remove(journal)
+    for p in parts_beside(path):
+        if not os.path.samefile(p, path):
+            os.remove(p)
+
+
 def split_in_place(path: str, limit: int, chunk: int = 256 << 20) -> list[str]:
     """Cuts the one-file pack at `path` into parts of at most `limit` bytes without a second copy of it: the sections
     of the later parts move out of the file's tail into their new files, chunk by chunk, and each chunk is read back
@@ -657,7 +685,7 @@ def split_in_place(path: str, limit: int, chunk: int = 256 << 20) -> list[str]:
     if not os.path.exists(journal):
         for p in paths[1:] + ([first] if first != path else []):
             if os.path.exists(p):
-                raise FileExistsError(p)
+                raise FileExistsError(f"{p} exists")
         with open(journal + ".tmp", "w") as j:
             json.dump({"limit": limit, "header": head.hex(), "glue": sorted(glue)}, j)
             _sync(j)

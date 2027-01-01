@@ -142,4 +142,38 @@ for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) 
   assert.equal(b.doc.title, "Solicitudes de Basalt");
 }
 
+// the locked screen: a key no header can carry (typed in another keyboard layout) is refused there and never kept or sent
+{
+  const el = () => ({ value: "", hidden: true, classList: { add() {}, remove() {}, toggle(c, on) { this[c] = on; } }, focus() {}, replaceChildren() {}, contains: () => false });
+  const parts = {}, host = Object.assign(el(), { querySelector: s => parts[s] || (parts[s] = el()) }), kept = {}, sent = [];
+  const ctx = { document: { getElementById: () => host, body: el(), querySelector: () => null }, window: { addEventListener() {} }, location: { host: "h" }, lockTerrain() {},
+    sessionStorage: { getItem: k => kept[k] || null, setItem(k, v) { kept[k] = v; } }, BTI18N: { t: k => k, onChange() {} } };
+  const main = el(); let focused = 0; main.focus = () => { focused++; };
+  ctx.document.querySelector = s => s === "main:not([hidden])" ? main : null;
+  vm.runInNewContext(web("lock.js") + "\nglobalThis.BTLock = BTLock;", ctx);
+  ctx.BTLock.init(k => sent.push(k));
+  ctx.BTLock.show(false);
+  const enter = k => { parts["#key"].value = k; parts.form.onsubmit({ preventDefault() {} }); };
+  enter("\u044b\u0443\u043b");
+  assert.deepEqual([sent.length, kept["basalt.key"], parts[".note"].textContent, parts[".inp"].classList.bad], [0, undefined, "lock.refused", true]);
+  enter("sek");
+  assert.deepEqual([sent, kept["basalt.key"]], [["sek"], "sek"]);
+  host.contains = () => true;
+  ctx.BTLock.hide();
+  assert.equal(focused, 1, "unlocked: the focus goes to the page");
+}
+
+// a control reached by keyboard shows the page's outline: no stylesheet takes it away
+for (const f of ["app.css", "rtl.css", "config.css"]) {
+  const bare = web(f).replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]*:focus-visible[^{}]*\{[^}]*outline:\s*(none|0)[^}]*\}/g);
+  assert.equal(bare, null, f);
+}
+
+// what a request open on a phone covers comes back for the lock screen, which shows the top bar above its panel
+{
+  const rules = web("app.css").match(/^.*\.mon-read\.open\).*\.top.*visibility: hidden.*$/gm);
+  assert.equal(rules.length, 1);
+  assert.match(rules[0], /body:not\(\.locked\):has\(/);
+}
+
 console.log("Web shell: passed");

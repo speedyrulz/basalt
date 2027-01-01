@@ -55,6 +55,8 @@ class GlmParser:
         self.first = True                  # no argument written yet
         self.lead = True                   # nothing of the answer written yet: its leading newlines are format
         self.calls_seen = False
+        self.fresh = True                  # the thinking block holds no text yet: its own opening tag may still arrive
+        self.gap = ""                      # the newlines ahead of a call's opener, text when it opens no call
 
     @property
     def raw(self) -> str:
@@ -70,6 +72,8 @@ class GlmParser:
         """Report buf[:upto] as the current state's text."""
         if upto > 0 and self.state == "content":
             self.lead = False                       # the answer has begun: from here on, text is text
+        elif upto > 0:
+            self.fresh = False
         self._text(out, self.state, upto)
 
     def set_forced_opening(self, opening: str) -> None:
@@ -112,8 +116,8 @@ class GlmParser:
     # ------------------------------------------------------------------ outside a call
     def _drop_open(self) -> None:
         """A model that writes the `` the prompt already opened itself: not reasoning text."""
-        if self.buf.startswith(THINK):
-            self.buf = self.buf[len(THINK):]
+        if self.fresh and self.buf.startswith(THINK):
+            self.buf, self.fresh = self.buf[len(THINK):], False
 
     def _reasoning(self, out: list) -> bool:
         """Advance reasoning; True when the state changed and the buffer is worth looking at again."""
@@ -121,8 +125,7 @@ class GlmParser:
         if not buf:
             return False
         if "<" not in buf:
-            out.append(Event("reasoning", buf))
-            self.buf = ""
+            self._emit(out, len(buf))
             return False
         self._drop_open()
         end = self.buf.find(THINK_END)
@@ -161,13 +164,14 @@ class GlmParser:
         if think >= 0 and (call < 0 or think < call):
             self._emit(out, think)                                # buf now starts at the opener
             self.buf = self.buf[len(THINK):]
-            self.state = "reasoning"
+            self.state, self.fresh = "reasoning", True
             return True
         if call >= 0:
             head = buf[:call].rstrip("\n")                    # the newline ahead of a call is the format's, not text
             if head:
                 self.lead = False
             out.append(Event("content", head))
+            self.gap = buf[len(head):call]
             self.buf, self.state, self.calls_seen = buf[call + len(CALL):], "call", True
             return True
         keep = frontend.hold_back(buf, HOLD)
@@ -176,6 +180,19 @@ class GlmParser:
         return False
 
     # ------------------------------------------------------------------ a call: name, parameters, end
+    def _offered(self, name: str) -> bool:
+        return any(n.startswith(name) for n in self.props if n)
+
+    def _mention(self) -> bool:
+        """Whether the text behind a call's opener names no tool, so the tag is one the answer writes about: a name is
+        one word (or an offered tool's own words) with the first parameter or the call's end right behind it."""
+        at = self.buf.find("<")
+        name = (self.buf if at < 0 else self.buf[:at]).strip()
+        tag = "" if at < 0 else self.buf[at:at + len(CALL_END)]
+        if tag and not (name and any(tag.startswith(m) or m.startswith(tag) for m in (KEY, CALL_END))):
+            return True
+        return len(name.split(None, 1)) > 1 and not self._offered(name)
+
     def _call(self, out: list) -> bool:
         """Advance inside a call: the name, then each parameter between its own pair of markers, then the call's own
         end. A parameter or an end that the model has not finished writing is waited for, never guessed at, so a
@@ -199,6 +216,10 @@ class GlmParser:
                 self._raw_parts.append(buf[:end])
             self.buf = buf[end + len(VALUE_END):]
             self._commit(out)
+            return True
+        if self.call is None and self._mention():
+            out.append(Event("content", self.gap + CALL))
+            self.state, self.lead = "content", False
             return True
         key_at, call_end_at = buf.find(KEY), buf.find(CALL_END)
         if call_end_at < 0 and key_at >= 0 and key_at >= len(buf) - frontend.hold_back(buf, _CALL_END_HOLD):
@@ -245,6 +266,7 @@ class GlmParser:
                     self._raw_parts.append(delta)
                     return []
             elif self.state == "reasoning":
+                self.fresh = False
                 return [Event("reasoning", delta)]
             elif not self.lead and not delta.endswith("\n"):
                 return [Event("content", delta)]
@@ -260,13 +282,17 @@ class GlmParser:
             if not moved:
                 return out
 
-    def finish(self) -> list:
+    def finish(self, capped: bool = False) -> list:
         """End of generation: flush what is held. A call cut off mid-way is dropped rather than reported and the arguments
-        it streamed stay open, so an incomplete argument never reaches the client as a call."""
+        it streamed stay open, so an incomplete argument never reaches the client as a call. `capped`: the token cap ended
+        the output, so an opener with nothing behind it is a cut call too, else a tag the answer names."""
         out: list = []
         while self.state == "call" and self._call(out):
             pass
         if self.state == "call":
+            name = self.buf.partition("<")[0].strip()       # without the tag that was still arriving behind it
+            if self.call is None and not (self._offered(name) if name else capped):
+                out.append(Event("content", self.gap + CALL + self.buf))      # the answer ended on a tag it names
             self.call, self.args, self.key, self.schema, self._raw_parts, self.first = None, {}, "", None, [], True
             self.buf = ""
             self.state = "content"
@@ -296,6 +322,7 @@ class Glm5Next(Dialect):
     stop_texts = ("<|endoftext|>", "<|user|>", "<|observation|>")
     reasoning_close = "</think>"                              # closes a <think> the model left open
     call_newlines = 1                             # one newline between the answer and the first call, none inside
+    capped_finish = True
     image_pad = "<|image|>"                       # the pad the template's emit_image() writes, between its own pair
     image_start = "<|begin_of_image|>"
     video_pad = "<|video|>"

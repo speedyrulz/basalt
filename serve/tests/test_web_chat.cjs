@@ -295,6 +295,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   const vm = require("node:vm");
   const webDir = path.join(__dirname, "../web");
   const chatSrc = fs.readFileSync(path.join(webDir, "chat.js"), "utf8");
+  const focusSrc = /const FOCUS_KEYS[\s\S]*?\n}\r?\n/.exec(fs.readFileSync(path.join(webDir, "topbar.js"), "utf8"))[0];
   const markedSrc = fs.readFileSync(path.join(webDir, "marked.js"), "utf8");
   const enSrc = fs.readFileSync(path.join(webDir, "i18n-en.js"), "utf8");
   const enCtx = { window: {} };
@@ -339,7 +340,8 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
         hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
         addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
         dispatch(type, e) { for (const fn of listeners[type] || []) fn(e); },
-        focus() {},
+        focus() { this.focused = (this.focused || 0) + 1; },
+        contains: () => false,
         append(...xs) { xs.forEach(x => this.appendChild(x)); },
         appendChild(x) { x.parentElement = this; this.children.push(x); return x; },
         get lastElementChild() { return this.children[this.children.length - 1] || null; },
@@ -377,19 +379,22 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
             ".pk": makeNode("span"),
             ".cu": makeNode("span"),
             ".bub": makeNode("button"),
+            ".cno": makeNode("p"),
           };
         }
         return n;
       },
-      addEventListener() {},
+      addEventListener(type, fn) { if (type === "keydown") this.keydown = fn; },
+      querySelector: () => null,
     };
-    const store = new Map([["basalt.chat", JSON.stringify({ msgs: initialMsgs, think: true, ctx: false, open: false, draft: "" })]]);
-    const rafs = [];
+    const store = new Map([["basalt.chat", JSON.stringify({ msgs: initialMsgs, think: true, ctx: false, open: false })]]);
+    const rafs = [], timers = new Map(), clock = { now: 50 };
     let rafId = 0, parseCount = 0;
     const ctx = {
       document, console, TextDecoder, TextEncoder, AbortController,
-      performance: { now: () => 50 },
-      setTimeout: () => 1, clearTimeout() {},
+      performance: { now: () => clock.now },
+      setTimeout(fn, ms) { const id = timers.size + 1; timers.set(id, { fn, ms }); return id; }, clearTimeout(id) { timers.delete(id); },
+      CSS: { escape: x => x },
       requestAnimationFrame(fn) { const id = ++rafId; rafs.push({ id, fn }); return id; },
       cancelAnimationFrame(id) { for (let i = rafs.length - 1; i >= 0; i--) if (rafs[i].id === id) rafs.splice(i, 1); },
       sessionStorage: sessionStorage || { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) },
@@ -399,6 +404,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
       fetch: onFetch || (async () => ({ ok: true, status: 200, json: async () => ({ results: [] }) })),
     };
     if (btLock !== undefined) ctx.BTLock = btLock;
+    vm.runInNewContext(focusSrc, ctx);
     vm.runInNewContext(markedSrc, ctx);
     const OrigMarked = ctx.marked.Marked;
     ctx.marked = {
@@ -419,7 +425,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     };
     return {
       ctx, aside, log: aside.querySelector(".clog"), ta: aside.querySelector("textarea"),
-      flushRaf, click,
+      flushRaf, click, clock, timers, pending: () => rafs.length,
       getParseCount: () => parseCount, resetParseCount: () => { parseCount = 0; },
       html: () => aside.querySelector(".clog").children.map(c => c._outerHTML),
     };
@@ -836,6 +842,135 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     h.log.scrollTop = 15; assert.equal(await grow(), 15, "5 px up is enough to stay there");
     h.log.scrollTop = 10; assert.equal(await grow(), 10, "slowly further up");
     h.log.scrollTop = 30; assert.equal(await grow(), 80, "down near the end: it follows again");
+  }
+
+  // a redrawn turn hands the focus to the same row, and a closed drawer to the button that opens it
+  {
+    const h = bootChat({ initialMsgs: [{ role: "user", content: "q" }, { role: "assistant", content: "a", reasoning: "r", stats: { tokens: 1 } }] });
+    const asked = [], chatButton = { focus() { this.focused = true; } };
+    h.ctx.BTChat.toggle(); h.flushRaf();
+    h.log.contains = () => true; h.log.querySelector = q => { asked.push(q); return null; };
+    h.ctx.document.activeElement = { dataset: { th: "1" }, isConnected: false };
+    h.click([], { th: "1" }); h.flushRaf();
+    assert.deepEqual(asked, ['[data-th="1"]']);
+    h.ctx.document.querySelector = q => q === '#top [data-k="chat"]' ? chatButton : null;
+    h.aside.contains = () => false; h.ctx.BTChat.toggle();
+    assert.ok(!chatButton.focused, "the focus was elsewhere: it stays there");
+    h.ctx.BTChat.toggle();
+    h.aside.contains = () => true; h.ctx.BTChat.toggle();
+    assert.ok(chatButton.focused);
+    assert.equal(h.aside.tabIndex, -1, "a click on a message keeps the focus in the drawer, where the page's shortcuts do not fire");
+    assert.match(h.aside.innerHTML, /class="clog"[^>]*tabindex="-1"/, "and in the log, which the scroll keys then move");
+  }
+
+  // a growing reply is drawn again only after three times as long as its last draw took; its end and a toggled row are drawn at once
+  {
+    const chunks = [], waiting = [], enc = new TextEncoder();
+    const push = s => { const v = { value: s === null ? undefined : enc.encode(s), done: s === null }; waiting.length ? waiting.shift()(v) : chunks.push(v); };
+    const h = bootChat({ onFetch: async (url, o) => (o && o.method === "POST" ? { ok: true, body: { getReader: () => ({ read: () => new Promise(r => chunks.length ? r(chunks.shift()) : waiting.push(r)) }) } }
+      : { ok: true, status: 200, json: async () => ({ results: [] }) }) });
+    const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); };
+    const word = async w => { push(`data: ${JSON.stringify({ choices: [{ delta: { content: w } }] })}\n\n`); await settle(); };
+    h.ctx.BTChat.toggle(); h.flushRaf(); h.timers.clear();
+    const update = h.ctx.BTBuddy.update;
+    h.ctx.BTBuddy.update = function (v) { h.clock.now += 20; update.call(this, v); };        // each draw takes 20 ms or more
+    h.ta.value = "q"; h.click(["data-send"]); await settle(); h.flushRaf();
+    await word("one ");
+    assert.equal(h.pending(), 0, "the page rests after a slow draw");
+    const { fn, ms } = [...h.timers.values()][0];
+    assert.ok(ms >= 60, `three times the draw, got ${ms}`);
+    h.click([], { th: "1" });
+    assert.equal(h.pending(), 1, "a row the reader toggles");
+    h.flushRaf();
+    await word("two ");
+    assert.equal(h.pending(), 0);
+    h.timers.clear(); h.clock.now += 1000; fn(); h.flushRaf();
+    assert.ok(h.html().join("").includes("one two"), "everything that came meanwhile");
+    await word("three");
+    assert.equal(h.pending(), 0);
+    push("data: [DONE]\n\n"); push(null); await settle();
+    assert.equal(h.pending(), 1, "the end of the reply");
+    h.flushRaf();
+    assert.ok(h.html().join("").includes("one two three"));
+  }
+
+  // a reply cut short says so under what came: at its token limit, or by a connection that ended without the stream's own end
+  {
+    const reply = async (...frames) => {
+      const h = bootChat({ onFetch: async (url, o) => (o && o.method === "POST"
+        ? { ok: true, body: { getReader: () => ({ read: async () => frames.length ? { value: new TextEncoder().encode(`data: ${frames.shift()}\n\n`), done: false } : { done: true } }) } }
+        : { ok: true, status: 200, json: async () => ({ results: [] }) }) });
+      h.ctx.BTChat.toggle();
+      h.ta.value = "q"; h.click(["data-send"]);
+      for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+      h.flushRaf();
+      const m = h.ctx.BTChat.state().msgs[1];
+      assert.deepEqual(chatMessages([m], false), [{ role: "assistant", content: "half" }], "the note is not the model's text");
+      return (/<p class="mu">([^<]*)<\/p>/.exec(h.html().join("")) || [])[1];
+    };
+    const half = JSON.stringify({ choices: [{ delta: { content: "half" } }] }), end = r => JSON.stringify({ choices: [{ delta: {}, finish_reason: r }] });
+    assert.equal(await reply(half, end("length"), "[DONE]"), "Cut off: the reply reached its token limit.");
+    assert.equal(await reply(half), "The connection ended before the reply was complete.");
+    assert.equal(await reply(half, end("stop"), "[DONE]"), undefined);
+    assert.equal(await reply(half, "[DONE]"), undefined);
+  }
+
+  // Send with no model to send to says why, keeps the text, and the line goes once a model is there
+  {
+    const h = bootChat(), line = h.aside.querySelector(".cno"), bar = h.ctx.BTBar;
+    let model = "", snap = null;
+    bar.model = () => model; bar.snapshot = () => snap;
+    h.ctx.BTChat.toggle();
+    h.ta.value = "q"; h.click(["data-send"]);
+    assert.equal(line.textContent, "Disconnected; retrying");
+    snap = { models: [] };
+    h.click(["data-send"]);
+    assert.equal(line.textContent, "No model is loaded. Pick one from the model menu.");
+    assert.deepEqual([h.ta.value, h.ctx.BTChat.state().msgs.length], ["q", 0]);
+    h.ctx.BTChat.sync();
+    assert.ok(line.textContent, "still none");
+    model = "qwen";
+    h.ctx.BTChat.sync();
+    assert.equal(line.textContent, "");
+  }
+
+  // a key typed stores the draft alone, a message sent is stored before its reply is read, and a conversation over what the
+  // browser keeps says so until it fits again
+  {
+    const kept = new Map([["basalt.draft", "typed before"]]), written = [];
+    let full = false, reply;
+    const sessionStorage = { getItem: k => kept.get(k) ?? null, setItem(k, v) {
+      if (full && k === "basalt.chat" && v.includes("big")) throw Object.assign(new Error("full"), { name: "QuotaExceededError" });
+      written.push(k); kept.set(k, v);
+    } };
+    const h = bootChat({ sessionStorage, onFetch: (url, o) => o && o.method === "POST" ? new Promise(r => { reply = r; }) : Promise.resolve({ ok: true, status: 200, json: async () => ({ results: [] }) }) });
+    const line = h.aside.querySelector(".cno"), stored = () => JSON.parse(kept.get("basalt.chat")).msgs.map(m => m.content);
+    const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); };
+    assert.equal(h.ta.value, "typed before");
+    h.ctx.BTChat.toggle(); written.length = 0;
+    h.ta.value = "big one"; h.ta.dispatch("input");
+    assert.deepEqual([written, kept.get("basalt.draft")], [["basalt.draft"], "big one"]);
+    h.click(["data-send"]); await settle();
+    assert.deepEqual([stored(), kept.get("basalt.draft")], [["big one", ""], ""], "a reload under the reply keeps the question");
+    full = true;
+    reply({ ok: false, status: 500, json: async () => ({}) }); await settle();
+    assert.equal(line.textContent, "This chat is too long for the browser to keep: a reload loses its newest messages.");
+    h.click(["data-new"]);
+    assert.equal(line.textContent, "");
+    assert.deepEqual(stored(), []);
+  }
+
+  // Escape shuts one layer at a time: a dialog or a top bar menu over the chat leaves the chat open
+  {
+    const h = bootChat();
+    let over = true;
+    h.ctx.document.querySelector = q => q === "dialog[open], #top .pp" && over ? {} : null;
+    h.ctx.BTChat.toggle();
+    h.ctx.document.keydown({ key: "Escape" });
+    assert.ok(h.ctx.BTChat.isOpen());
+    over = false;
+    h.ctx.document.keydown({ key: "Escape" });
+    assert.ok(!h.ctx.BTChat.isOpen());
   }
 
   // what Salty is told to show: the reply from the first wait to its end, then what outweighs a finished one

@@ -94,6 +94,9 @@ for (const f of ["index.html"]) {
 for (const key of referenced) {
   assert.ok(key in en.strings, `referenced key missing from en dictionary: ${key}`);
 }
+// And every key in the dictionary is written out somewhere, but bench.js's fixtures and states, which it builds.
+const written = fs.readdirSync(webDir).filter(f => /\.(js|html)$/.test(f) && !/^i18n-/.test(f)).map(f => fs.readFileSync(path.join(webDir, f), "utf8")).join("\n");
+assert.deepEqual(Object.keys(en.strings).filter(k => !written.includes(k) && !/^bench\.(pending|running|done|conv|struct|prose|prefill)$/.test(k)), []);
 
 // The loader builds BTI18N from the dictionary of the language in use, which is
 // written in while the page parses; it does not walk the page text.
@@ -105,7 +108,7 @@ const serveDir = path.join(__dirname, "..");
 // A fake page runs the inline language list and then the loader. The dictionary of the language in use is
 // written in with document.write and runs at once; a pick appends its file, which runs when settle() releases it
 // (at once, unless hold is set). A file listed in `missing` fails to load.
-function loadLoader({ stored, language, hold = false, missing = [] } = {}) {
+function loadLoader({ stored, language, hold = false, missing = [], blocked = false } = {}) {
   const textEl = {
     childNodes: [{ nodeType: 3 }], firstChild: { nodeType: 3 }, textContent: "old",
     getAttribute: () => "hero.decode", setAttribute() {},
@@ -119,6 +122,7 @@ function loadLoader({ stored, language, hold = false, missing = [] } = {}) {
   ctx.window = ctx;
   ctx.location = { reload() { ctx.reloads++; } };
   ctx.localStorage = { getItem: k => (k === "basalt-lang" && stored) || null, setItem(k, v) { ctx.saved[k] = v; } };
+  if (blocked) Object.defineProperty(ctx, "localStorage", { get() { throw new Error("SecurityError"); } });
   ctx.navigator = { language };
   const run = src => {
     const file = path.join(serveDir, src);
@@ -339,6 +343,24 @@ for (const f of ["index.html"]) {
   assert.ok(reached);
 }
 
+// Site storage blocked by the browser: the page still loads, in the browser's language, and a pick holds for the page.
+{
+  const ctx = loadLoader({ language: "es-MX", blocked: true });
+  assert.equal(ctx.BTI18N.lang, "es");
+  ctx.BTI18N.setLang("fr");
+  assert.equal(ctx.BTI18N.lang, "fr");
+  assert.equal(ctx.document.documentElement.lang, "fr");
+}
+
+// What reads left to right on a right-to-left page does so whole: a bar with the labels under it, a figure with its unit after it.
+{
+  const css = fs.readFileSync(path.join(webDir, "rtl.css"), "utf8"), rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)];
+  const ltr = rules.filter(r => /direction:\s*ltr/.test(r[2])).map(r => r[1]).join(",").split(",").map(s => s.trim());
+  for (const s of [".lbar", ".big"]) assert.ok(ltr.includes(`html[dir="rtl"] ${s}`), s);
+  const unit = rules.find(r => /\.v[^\s,]* small\s*$/.test(r[1]) && /margin-right: 10px/.test(r[2]));
+  assert.ok(unit[1].includes(".v:not(.big) small"), "the space stays between the figure and its unit");
+}
+
 // A right-to-left language switches <html dir> in place, and a left-to-right one switches it back.
 {
   const ctx = loadLoader({ language: "en-US" });
@@ -361,16 +383,19 @@ for (const f of ["index.html"]) {
 // A module that draws from its own state redraws in the new language on the signal: the top bar, over the real loader.
 {
   const ctx = loadLoader({ language: "en-US" });
-  const bar = { innerHTML: "", addEventListener() {}, contains: () => false };
+  const button = { focused: 0, focus() { this.focused++; } };
+  const bar = { innerHTML: "", addEventListener(type, fn) { this[type] = fn; }, contains: () => false, querySelector: q => q === '[data-dd="more"]' ? button : null };
   ctx.document.addEventListener = () => {};
   ctx.document.activeElement = null;
   ctx.CSS = { escape: x => x };
   ctx.BTLock = { key: () => "" };
+  ctx.BTBuddy = { hidden: () => false };
   vm.runInNewContext(fs.readFileSync(path.join(webDir, "topbar.js"), "utf8") + "\nglobalThis.BTBar = BTBar;", ctx);
   ctx.BTBar.init(bar, "console");
   ctx.BTBar.update({ live: { state: "idle", slots: {} }, engine: {}, models: [] });
   assert.ok(bar.innerHTML.includes(">Console<") && bar.innerHTML.includes(">Requests<"), bar.innerHTML);
   assert.ok(!bar.innerHTML.includes('class="ver'));
+  for (const k of ["nav:console", "nav:requests"]) assert.ok(bar.innerHTML.includes(`data-k="${k}"`), `${k}: a redraw finds the focused link by its key`);
   // the build tag: from the state's build, idle with no engine facts; the version, the commit beside it for the hover
   ctx.BTBar.update({ live: { state: "idle", slots: {} }, engine: {}, models: [], build: { version: "0.8.0", commit: "4503d9a78a" } });
   assert.ok(bar.innerHTML.includes('aria-label="v0.8.0 (4503d9a78a), Copy version and commit"'), bar.innerHTML);
@@ -383,6 +408,16 @@ for (const f of ["index.html"]) {
   assert.ok(!bar.innerHTML.includes(">Console<"), "the bar redrew on the language signal");
   assert.ok(bar.innerHTML.includes(`>${ctx.BTI18N.t("topbar.console")}<`) && bar.innerHTML.includes(`aria-label="${ctx.BTI18N.t("topbar.menu")}"`), bar.innerHTML);
   assert.notEqual(ctx.BTI18N.t("topbar.console"), "Console");
+  // a model of a parent is an adapter, in the page's words
+  ctx.BTBar.update({ live: { state: "idle", slots: {} }, engine: {}, models: [{ id: "a1", parent: "m", status: { value: "loaded" } }] });
+  bar.click({ target: { closest: () => ({ dataset: { dd: "model" }, getAttribute: () => null }) } });
+  assert.ok(bar.innerHTML.includes(">adaptador</span>") && bar.innerHTML.includes("a1 (adaptador)"), bar.innerHTML);
+  // a pick in a menu shuts it and gives the focus back to the menu's button
+  const press = dataset => { const el = { dataset, getAttribute: () => null }; bar.click({ target: { closest: () => el } }); };
+  press({ dd: "more" });
+  assert.ok(bar.innerHTML.includes('data-lang="it"'));
+  press({ lang: "it" });
+  assert.deepEqual([ctx.BTI18N.lang, bar.innerHTML.includes("data-lang="), button.focused], ["it", false, 1]);
   assert.equal(ctx.reloads, 0);
 }
 

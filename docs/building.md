@@ -175,7 +175,7 @@ An unknown id or an empty value stops the configure and names the valid ids. A p
 
 Configure with `-DBUILD_TESTING=ON`, build, and run `ctest --test-dir build`.
 
-- Kernel parity tests need the GPU. `expert_parity` and `pool_test` use a synthetic fixture; `--file experts.bin` checks real blobs.
+- Kernel parity tests need the GPU, apart from the CPU tier's. `native_expert_parity` uses a synthetic fixture: `--synthetic GU/DOWN` checks the CPU tier and the GPU, `--cpu-synthetic GU/DOWN` the CPU tier alone, and `--experts experts.bin` (or a `.basalt` file) the NVFP4 experts of real blobs. `pool_native_test` checks the CPU pool against one thread and needs no GPU.
 - Python tests: `uv sync --group test`, then `.venv/bin/python -m pytest -q` from the repository root. `pytest.ini` names `serve/tests` and `tools`, so the server, tool, converter and migration tests run in one pass. CTest runs drivers that take a native executable as an argument.
 - Tokenizer parity: register `tokenizer_parity` with `-DBASALT_TOKENIZER_DIR=<a pack's tokenizer/ directory>`.
 

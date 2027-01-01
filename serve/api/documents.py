@@ -13,6 +13,7 @@ import io
 import logging
 import posixpath
 import re
+import sys
 import threading
 import time
 import urllib.parse
@@ -30,11 +31,12 @@ SPARSE_TEXT = 200                   # a page with less text is read with its mai
 MIN_PICTURE_PIXELS = 512 * 512      # the main image of a page that has some text must be this large
 MAX_PAGE_FIELDS = 4096              # annotations looked at on one page for its form fields
 _CACHE_ENTRIES = 32
+_CACHE_BYTES = 128 << 20            # what the parsed documents kept may take together; one larger than that is kept alone
 
-_cache: OrderedDict[str, tuple] = OrderedDict()
+_cache: OrderedDict[str, tuple[tuple, int]] = OrderedDict()    # key -> (what the parse gave, its bytes)
 _cache_lock = threading.Lock()
 _request = threading.local()                # the image-source policy of the request this thread serves
-_parses = threading.Semaphore(2)            # PDFs are parsed outside the request turn: this bounds the CPU and memory
+_parses = threading.Semaphore(2)            # documents are parsed outside the request turn: this bounds the CPU and memory
 _OFFICE_TYPES = {"application/vnd.openxmlformats-officedocument.wordprocessingml.document": "Word (.docx)",
                  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "PowerPoint (.pptx)",
                  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "Excel (.xlsx)"}
@@ -42,6 +44,7 @@ MAX_PART_BYTES = 64 << 20           # one XML part of an Office file, unpacked
 MAX_OFFICE_BYTES = 64 << 20         # all XML parts read from one Office file together, unpacked
 MAX_OFFICE_ENTRIES = 10000          # archive entries allowed in one Office zip file
 MAX_OFFICE_PARTS = 1000             # XML parts read from one Office file (guards repeated refs)
+MAX_OFFICE_NODES = 4_000_000        # XML elements and attributes read from one Office file: in memory each is an object
 _TEXT_TYPES = ("application/json", "application/xml", "application/x-yaml", "application/yaml", "application/csv",
                "application/javascript", "application/x-sh")
 
@@ -217,26 +220,16 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
     if media == "application/pdf" or (pdf and media in ("", "application/octet-stream")):
         if not pdf:
             raise ValueError(f"document {name!r} is not a PDF (it does not start with %PDF-)")
-        key = f"pdf:{hashlib.sha256(data).hexdigest()}:{want!r}"
-        with _cache_lock:
-            hit = _cache.get(key)
-            if hit is not None:
-                _cache.move_to_end(key)
-        if hit is None:
-            with _parses:
-                hit = _read_pdf(data, name, want)
-            with _cache_lock:
-                _cache[key] = hit
-                while len(_cache) > _CACHE_ENTRIES:
-                    _cache.popitem(last=False)
-        pages, read, items = hit
+        pages, read, items = _parsed(f"pdf:{hashlib.sha256(data).hexdigest()}:{want!r}",
+                                     lambda: _read_pdf(data, name, want))
         return _framed(name, pages, read, context, items)
     if want is not None:
         raise ValueError(f"document {name!r}: pages are named in PDF documents only")
-    office = _office_kind(data) if media in _OFFICE_TYPES or media in ("", "application/octet-stream") else None
-    if office:
-        body, count = _read_office(data, name, office)
-        return (_text_item(_wrap(name, None, context, body, count)),)
+    if data.startswith(_ZIP) and (media in _OFFICE_TYPES or media in ("", "application/octet-stream")):
+        office = _parsed(f"office:{hashlib.sha256(data).hexdigest()}", lambda: _read_office(data, name))
+        if office:
+            body, count = office
+            return (_text_item(_wrap(name, None, context, body, count)),)
     if media in _OFFICE_TYPES:
         raise ValueError(f"document {name!r} is not a {_OFFICE_TYPES[media]} file")
     if media.startswith("text/") or media in _TEXT_TYPES or (media in ("", "application/octet-stream") and not pdf):
@@ -247,6 +240,31 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
         return (_text_item(_wrap(name, None, context, _clean(text))),)
     raise ValueError(f"document {name!r}: media type {media!r} is not read (PDF, Word, PowerPoint, Excel and text "
                      "documents are)")
+
+
+def _parsed(key: str, parse) -> tuple:
+    """What `parse` gives for the document `key` names, kept for the turns that send it again. The kept ones stay within
+    _CACHE_ENTRIES and _CACHE_BYTES, the longest unused going first; the last one is kept whatever its size."""
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit is not None:
+            _cache.move_to_end(key)
+            return hit[0]
+    with _parses:
+        result = parse()
+    size = _held(result)
+    with _cache_lock:
+        _cache[key] = result, size
+        while len(_cache) > 1 and (len(_cache) > _CACHE_ENTRIES or sum(n for _, n in _cache.values()) > _CACHE_BYTES):
+            _cache.popitem(last=False)
+    return result
+
+
+def _held(value) -> int:
+    """The bytes the strings in a parse's result take."""
+    if isinstance(value, (tuple, dict)):
+        return sum(map(_held, value.values() if isinstance(value, dict) else value))
+    return sys.getsizeof(value)
 
 
 def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
@@ -527,6 +545,7 @@ _S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _PR = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_ZIP = b"PK\x03\x04"                # what every Office file starts with
 
 
 def _archive(data: bytes) -> zipfile.ZipFile:
@@ -539,8 +558,6 @@ def _archive(data: bytes) -> zipfile.ZipFile:
 
 
 def _office_kind(data: bytes) -> str | None:
-    if not data.startswith(b"PK\x03\x04"):
-        return None
     try:
         with _archive(data) as z:
             names = {i.filename for i in z.infolist()}
@@ -554,12 +571,15 @@ def _office_kind(data: bytes) -> str | None:
     return None
 
 
-def _read_office(data: bytes, name: str, kind: str) -> tuple[str, str]:
-    """(text, the frame's count attribute) of a Word, PowerPoint or Excel file."""
+def _read_office(data: bytes, name: str) -> tuple:
+    """(text, the frame's count attribute) of a Word, PowerPoint or Excel file, () for another archive."""
+    kind = _office_kind(data)
+    if kind is None:
+        return ()
     try:
         with _archive(data) as z:
             names = {i.filename for i in z.infolist()}
-            state = [0, 0]   # [cumulative unpacked bytes read, XML parts read]
+            state = [0, 0, 0]   # [cumulative unpacked bytes read, XML parts read, elements and attributes in them]
             part = lambda path: _xml(z, path, state)   # noqa: E731
             if kind == "docx":
                 return _docx(part("word/document.xml")), ""
@@ -583,15 +603,14 @@ def _read_office(data: bytes, name: str, kind: str) -> tuple[str, str]:
         raise ValueError(f"document {name!r} could not be read as a {kind} file: {e}") from None
 
 
-def _xml(z: zipfile.ZipFile, path: str, state: list[int] | None = None):
-    if state is not None:
-        state[1] += 1
-        if state[1] > MAX_OFFICE_PARTS:
-            raise ValueError(f"an Office file has more than {MAX_OFFICE_PARTS} XML parts")
+def _xml(z: zipfile.ZipFile, path: str, state: list[int]):
+    state[1] += 1
+    if state[1] > MAX_OFFICE_PARTS:
+        raise ValueError(f"an Office file has more than {MAX_OFFICE_PARTS} XML parts")
     info = z.getinfo(path)
     if info.file_size > MAX_PART_BYTES:
         raise ValueError(f"an Office part is larger than {MAX_PART_BYTES >> 20} MiB unpacked")
-    remaining = MAX_OFFICE_BYTES - state[0] if state is not None else MAX_PART_BYTES
+    remaining = MAX_OFFICE_BYTES - state[0]
     if info.file_size > remaining:
         raise ValueError(f"an Office file is larger than {MAX_OFFICE_BYTES >> 20} MiB unpacked")
     cap = min(MAX_PART_BYTES, remaining)
@@ -601,8 +620,13 @@ def _xml(z: zipfile.ZipFile, path: str, state: list[int] | None = None):
         raise ValueError(f"an Office part is larger than {MAX_PART_BYTES >> 20} MiB unpacked")
     if len(raw) > remaining:
         raise ValueError(f"an Office file is larger than {MAX_OFFICE_BYTES >> 20} MiB unpacked")
-    if state is not None:
-        state[0] += len(raw)
+    state[0] += len(raw)
+    # counted in the bytes, before any object is made; a DTD could add elements that are not in them
+    if b"<!DOCTYPE" in raw.replace(b"\0", b""):          # UTF-16 has a zero byte beside each letter
+        raise ValueError("an Office file's XML has a DTD, which the format does not allow")
+    state[2] += raw.count(b"<") - raw.count(b"</") + raw.count(b"=")
+    if state[2] > MAX_OFFICE_NODES:
+        raise ValueError(f"an Office file has more than {MAX_OFFICE_NODES} XML elements and attributes")
     return ElementTree.fromstring(raw)
 
 

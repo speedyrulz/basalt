@@ -2,10 +2,32 @@
 from __future__ import annotations
 
 import codecs
+import json
 import re
 
 
 IM_END = "<|im_end|>"
+
+# A lone surrogate (half an emoji, cut from its other half) is legal in JSON and has no UTF-8 form. It is U+FFFD in the
+# prompt and in what the server sends, as in any UTF-8 encoder.
+codecs.register_error("basalt.fffd", lambda e: ("\ufffd".encode() * (e.end - e.start), e.end))
+
+
+def json_utf8(obj) -> bytes:
+    """`obj` as JSON in UTF-8."""
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8", "basalt.fffd")
+
+
+def without_surrogates(value):
+    """A text, or the parsed JSON of a tool, with each lone surrogate as U+FFFD, one character for one. For what goes into
+    the prompt or its grammar, once it is decoded; a file's path may hold such a character and is left as sent."""
+    if isinstance(value, str):
+        return value if value.isascii() else value.encode("utf-8", "basalt.fffd").decode("utf-8")
+    if isinstance(value, list):
+        return [without_surrogates(v) for v in value]
+    if isinstance(value, dict):
+        return {without_surrogates(k): without_surrogates(v) for k, v in value.items()}
+    return value
 
 
 THINK_CLOSE_MAX = (1 << 31) - 1   # the engine stores the closing token IDs as int32_t

@@ -90,6 +90,7 @@ window.BASALT_LOCALE_FILES = {
       <section class="pane" id="p-hw" role="tabpanel" hidden></section>
       <section class="pane logs" id="p-logs" role="tabpanel" hidden>
         <div class="lstat" id="log-status" data-i18n="static.main.connecting">Connecting</div>
+        <p class="lnone" id="log-none" data-i18n="logs.noWarnings" hidden>No warnings or errors in these log lines.</p>
         <div id="log" role="log" aria-live="off" tabindex="0"></div>
       </section>
     </div>
@@ -110,7 +111,7 @@ window.BASALT_LOCALE_FILES = {
       <div class="mon-list" id="rows" role="listbox" aria-label="Requests" data-i18n-aria-label="static.monitor.requests"></div>
     </section>
 
-    <article class="mon-read" id="read" aria-label="Request" data-i18n-aria-label="static.monitor.request">
+    <article class="mon-read" id="read" tabindex="-1" aria-label="Request" data-i18n-aria-label="static.monitor.request">
       <div class="mon-none" id="empty"></div>
       <div class="mon-page" id="sel" hidden>
         <div class="mon-col">

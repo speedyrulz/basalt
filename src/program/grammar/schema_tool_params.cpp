@@ -13,7 +13,7 @@ namespace basalt::program::grammar::tool_params {
 using Type = JsonValue::Type;
 
 // Follows local $ref links ("#/a/b") to the schema they name; null if one does not resolve.
-const JsonValue* deref(const JsonValue* root, const JsonValue* s) {
+const JsonValue* deref(const JsonValue* root, const JsonValue* s, bool as_written) {
     for (int guard = 0; s && s->is(Type::Object) && guard < 32; ++guard) {
         const JsonValue* r = s->get("$ref");
         if (!r || !r->is(Type::String)) break;
@@ -22,14 +22,14 @@ const JsonValue* deref(const JsonValue* root, const JsonValue* s) {
         size_t pos = 2;
         while (cur && pos <= r->s.size()) {
             size_t e = r->s.find('/', pos);
-            std::string_view raw = std::string_view(r->s).substr(pos, e == std::string::npos ? std::string::npos : e - pos);
+            const std::string raw = r->s.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
             std::string part;
             if (!json_pointer_unescape(raw, part)) {
                 cur = nullptr;
                 break;
             }
             if (cur->is(Type::Object)) {
-                cur = cur->get(part);
+                cur = ref_member(*cur, raw, as_written);
             } else if (cur->is(Type::Array)) {
                 size_t idx = 0;
                 cur = json_pointer_index(part, cur->items.size(), idx) ? &cur->items[idx] : nullptr;
@@ -50,18 +50,18 @@ const JsonValue* deref(const JsonValue* root, const JsonValue* s) {
 // A client may send a schema whose $ref names a $defs entry it dropped (some clients forward properties but not
 // $defs). The reference cannot resolve; `true` (the empty schema) stands in for it so the tool stays callable,
 // while every other parameter keeps its constraints.
-void replace_dangling_refs(JsonValue& node, const JsonValue& root) {
+void replace_dangling_refs(JsonValue& node, const JsonValue& root, bool as_written) {
     if (node.is(Type::Object)) {
         const JsonValue* ref = node.get("$ref");
-        if (ref && ref->is(Type::String) && !deref(&root, &node)) {
+        if (ref && ref->is(Type::String) && !deref(&root, &node, as_written)) {
             node = JsonValue();
             node.type = Type::Bool;
             node.b = true;
             return;
         }
-        for (auto& m : node.members) replace_dangling_refs(m.second, root);
+        for (auto& m : node.members) replace_dangling_refs(m.second, root, as_written);
     } else if (node.is(Type::Array)) {
-        for (JsonValue& v : node.items) replace_dangling_refs(v, root);
+        for (JsonValue& v : node.items) replace_dangling_refs(v, root, as_written);
     }
 }
 

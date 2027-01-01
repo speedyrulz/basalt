@@ -155,8 +155,6 @@ inline int stq_pair_window(int type) noexcept {
 inline size_t stq_pair_matrix_bytes(int type, int64_t n_in, int64_t n_out) noexcept {
     return (size_t) (n_in * n_out * stq_pair_n(type) / 128);
 }
-/// The six fp16 vectors of a PAIR1 blob: the same layout as EXL3's.
-inline size_t stq_pair_vec_bytes(int64_t n_embd, int64_t n_ff) noexcept { return exl3_vec_bytes(n_embd, n_ff); }
 
 /// One row of the PAIR1 codebook: the constants of a rate n, scale always 4096.
 struct StqPair {
@@ -181,10 +179,7 @@ void stq_rows(Exl3Isa isa, int type, const uint8_t* w, int n_in, const Exl3Act* 
 /// Gate, up and SwiGLU of one PAIR1 blob; the same contract as exl3_gu_rows.
 void stq_gu_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt, float* const* ff,
                  int r0, int r1);
-/// The raw gate/up rows and the SwiGLU finish, as exl3_gu_rows_raw / exl3_gu_finish_swiglu.
-void stq_gu_rows_raw(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt,
-                     float* const* g_out, float* const* u_out, int r0, int r1);
-/// Same as stq_gu_rows_raw / stq_down_rows using caller-prepped Exl3Act arrays (avoids repeating exl3_prep per pool slice).
+/// The raw gate/up rows, and stq_down_rows, using caller-prepped Exl3Act arrays (avoids repeating exl3_prep per pool slice).
 void stq_gu_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* g_act,
                          const Exl3Act* const* u_act, int nt, float* const* g_out, float* const* u_out, int r0, int r1);
 void stq_down_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* d_act, int nt,
@@ -223,9 +218,7 @@ void exl3_gu_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const fl
                   float* const* ff, int r0, int r1);
 /// Raw pre-Hadamard gate and up rows over the 16-row tiles that start in [r0, r1), for finer pool splitting;
 /// finish with exl3_gu_finish_swiglu once all tiles of the expert are done.
-void exl3_gu_rows_raw(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt,
-                      float* const* g_out, float* const* u_out, int r0, int r1);
-/// Same as exl3_gu_rows_raw / exl3_down_rows using caller-prepped Exl3Act arrays (avoids repeating exl3_prep per pool slice).
+/// It takes caller-prepped Exl3Act arrays, as exl3_down_rows_prepped does (avoids repeating exl3_prep per pool slice).
 void exl3_gu_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* g_act,
                           const Exl3Act* const* u_act, int nt, float* const* g_out, float* const* u_out, int r0, int r1);
 void exl3_down_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* d_act, int nt,

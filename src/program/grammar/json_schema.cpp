@@ -1,4 +1,5 @@
 // src/program/grammar/json_schema.cpp - JSON schema -> SchemaNode tree. See schema_internal.hpp.
+#include <algorithm>
 #include <cerrno>
 #include <climits>
 #include <cmath>
@@ -18,10 +19,13 @@ class Builder {
     const JsonValue& root_;
     SchemaDocument& doc_;
     bool tool_params_;
+    bool loose_;
     // the targets built here, moved into doc_ once the whole schema is built
     std::map<std::string, SchemaPtr> refs_;
     // ref nodes get their target once every $ref is built, a cycle would otherwise need it too early
     std::vector<SchemaNode*> pending_;
+    // the $ref targets still to build, one after the other: a chain of definitions takes no stack
+    std::vector<std::pair<std::string, const JsonValue*>> queue_;
 
     [[noreturn]] static void fail(const std::string& path, const std::string& msg) {
         throw std::runtime_error("JSON schema error at " + path + ": " + msg);
@@ -106,8 +110,9 @@ class Builder {
             if (!json_pointer_unescape(tokens[i], sel)) {
                 fail(path, "cannot resolve $ref " + ref + ", invalid escape in " + tokens[i]);
             }
-            if (target->type == Type::Object && target->contains(sel)) {
-                target = target->get(sel);
+            const JsonValue* member = target->type == Type::Object ? ref_member(*target, tokens[i]) : nullptr;
+            if (member) {
+                target = member;
             } else if (target->type == Type::Array) {
                 size_t idx = 0;
                 if (!json_pointer_index(sel, target->items.size(), idx)) {
@@ -140,12 +145,14 @@ class Builder {
             fail(path, "unsupported $ref " + ref + ", only references into the same document are supported");
         }
         if (refs_.find(ref) == refs_.end()) {
-            // reserve the key first, so that a cycle back to this $ref stops here
+            queue_.emplace_back(ref, &resolve_ref(ref, path));
             refs_[ref] = nullptr;
-            refs_[ref] = build_node(resolve_ref(ref, path), ref);
         }
-        auto node = std::make_unique<SchemaNode>();
-        node->kind = SchemaNode::Ref;
+        return ref_node(ref);
+    }
+
+    SchemaPtr ref_node(const std::string& ref) {
+        auto node = simple(SchemaNode::Ref);
         node->ref = ref;
         pending_.push_back(node.get());
         return node;
@@ -217,11 +224,43 @@ class Builder {
         return node;
     }
 
+    // The oneOf/anyOf of a schema that says what the value is beside it, when every alternative is only a list of required
+    // properties ("at least one of a and b"); null for any other.
+    static const JsonValue* required_choices(const JsonValue& schema) {
+        const JsonValue* alts = schema.contains("oneOf") ? schema.get("oneOf") : schema.get("anyOf");
+        if (!schema.contains("type") && !schema.contains("properties")) return nullptr;
+        if (!alts || alts->type != Type::Array || alts->items.empty()) return nullptr;
+        for (const auto& alt : alts->items) {
+            if (alt.type != Type::Object) return nullptr;
+            for (const auto& m : alt.members) {
+                const bool list = m.first == "required" && m.second.type == Type::Array;
+                if (!list && m.first != "title" && m.first != "description") return nullptr;
+            }
+        }
+        return alts;
+    }
+
+    // The object, with the lists of required properties it may be completed with.
+    SchemaPtr build_object_choices(const JsonValue& schema, const std::string& path) {
+        SchemaPtr object = build_object(schema, path);
+        const JsonValue* alts = required_choices(schema);
+        if (!alts) return object;
+        for (const auto& alt : alts->items) {
+            auto& names = object->required_any.emplace_back();
+            if (const JsonValue* list = alt.get("required")) {
+                for (const auto& name : list->items) {
+                    if (name.type == Type::String) names.push_back(name.s);
+                }
+            }
+        }
+        return object;
+    }
+
     SchemaPtr build_array(const JsonValue& schema, const std::string& path) {
         auto node = std::make_unique<SchemaNode>();
         node->kind = SchemaNode::Array;
         if (schema.contains("items") || schema.contains("prefixItems")) {
-            // "items" wins when both are present; as in the converter, a schema instead of an array is the item schema
+            // a "prefixItems" that is a schema instead of an array is the item schema, as in the converter, and "items" wins
             // "items": false after "prefixItems" only closes the tuple, which is already exact
             const JsonValue* pre = schema.get("prefixItems");
             const bool closed_tuple = pre && pre->type == Type::Array && schema.contains("items") && is_never(*schema.get("items"));
@@ -246,6 +285,17 @@ class Builder {
                 return node;
             }
             node->items = build_node(items, path + "/" + key);
+            if (!loose_ && key == "items" && pre && pre->type == Type::Array) {
+                node->max_items = get_count(schema, "maxItems", path, -1);
+                for (size_t i = 0; i < pre->items.size(); ++i) {
+                    // no array reaches past a position that no value satisfies
+                    if (is_never(pre->items[i])) node->max_items = node->max_items < 0 ? (int) i : std::min(node->max_items, (int) i);
+                    if (node->max_items >= 0 && i >= (size_t) node->max_items) break;
+                    node->children.push_back(build_node(pre->items[i], path + "/prefixItems/" + std::to_string(i)));
+                }
+                node->min_items = get_count(schema, "minItems", path, 0);
+                return node;
+            }
         } else {
             node->items = std::make_unique<SchemaNode>();
         }
@@ -314,7 +364,7 @@ class Builder {
         if (const JsonValue* ref = schema.get("$ref")) return build_ref(*ref, path);
         if (schema.contains("oneOf") || schema.contains("anyOf")) {
             const std::string key = schema.contains("oneOf") ? "oneOf" : "anyOf";
-            return build_alternatives(SchemaNode::AnyOf, *schema.get(key), path + "/" + key);
+            if (loose_ || !required_choices(schema)) return build_alternatives(SchemaNode::AnyOf, *schema.get(key), path + "/" + key);
         }
 
         const JsonValue* type = schema.get("type");
@@ -352,7 +402,7 @@ class Builder {
 
         if (!type) {
             // without a type the structural keywords decide, in the same order as the converter
-            if (has_properties) return build_object(schema, path);
+            if (has_properties) return build_object_choices(schema, path);
             if (schema.contains("allOf")) return build_alternatives(SchemaNode::AllOf, *schema.get("allOf"), path + "/allOf");
             if (schema.contains("items") || schema.contains("prefixItems")) return build_array(schema, path);
             if (schema.contains("pattern") || schema.contains("minLength") || schema.contains("maxLength") ||
@@ -366,7 +416,7 @@ class Builder {
             if (!has_properties && schema.contains("allOf")) {
                 return build_alternatives(SchemaNode::AllOf, *schema.get("allOf"), path + "/allOf");
             }
-            return build_object(schema, path);
+            return build_object_choices(schema, path);
         }
         if (type_name == "string") {
             if (schema.contains("allOf")) return build_alternatives(SchemaNode::AllOf, *schema.get("allOf"), path + "/allOf");
@@ -386,10 +436,16 @@ class Builder {
     }
 
 public:
-    Builder(const JsonValue& root, SchemaDocument& doc, bool tool_params) : root_(root), doc_(doc), tool_params_(tool_params) {}
+    Builder(const JsonValue& root, SchemaDocument& doc, bool tool_params, bool loose)
+        : root_(root), doc_(doc), tool_params_(tool_params), loose_(loose) {}
 
     SchemaPtr build(const JsonValue& node) {
         auto out = build_node(node, "#");
+        while (!queue_.empty()) {
+            const auto [ref, target] = std::move(queue_.back());
+            queue_.pop_back();
+            refs_[ref] = build_node(*target, ref);
+        }
         for (auto& entry : refs_) doc_.refs[entry.first] = std::move(entry.second);
         for (auto* ref : pending_) ref->target = doc_.refs.at(ref->ref).get();
         return out;
@@ -398,9 +454,9 @@ public:
 
 }  // namespace
 
-SchemaDocument build_schema_document(const JsonValue& schema, const JsonValue* root, bool tool_params) {
+SchemaDocument build_schema_document(const JsonValue& schema, const JsonValue* root, bool tool_params, bool loose) {
     SchemaDocument doc;
-    doc.root = Builder(root ? *root : schema, doc, tool_params).build(schema);
+    doc.root = Builder(root ? *root : schema, doc, tool_params, loose).build(schema);
     return doc;
 }
 

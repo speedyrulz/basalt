@@ -53,10 +53,11 @@ JOYAI_PATTERNS = [
     r"| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
 ]
 # `hy_v4` (Hy4-flash) is the same three regexes (LLAMA_VOCAB_PRE_TYPE_HY_V4 shares the JOYAI_LLM case).
-# `ernie55` (ERNIE-5.5-Flash, tokenizer.json / src/models/ernie55/tokenizer/pretok_ernie55.cpp): right-aligned
-# 3-digit runs, CJK/kana runs, then ERNIE 5.5's word/punctuation/whitespace regex.
+# `ernie55` (ERNIE-5.5-Flash, tokenizer.json / src/models/ernie55/tokenizer/pretok_ernie55.cpp): number
+# runs, their decimal digits right-aligned in threes, CJK/kana runs, then ERNIE 5.5's word/punctuation/whitespace regex.
 ERNIE55_PATTERNS = [
-    r"\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))",
+    r"\p{N}+",
+    r"\p{Nd}{1,3}(?=(?:\p{Nd}{3})*(?!\p{Nd}))",
     "[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+",
     r"[!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+"
     r"| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",

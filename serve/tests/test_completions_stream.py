@@ -1,6 +1,7 @@
 """POST /v1/completions/stream over real HTTP: the NDJSON body streams into the session while the producer
 still sends, the answer comes back as SSE events (pieces, chunk boundaries, the session's done, [DONE]),
 stream:false answers the whole session as one JSON object, and the refusals are the request's own."""
+import io
 import json
 import socket
 import sys
@@ -8,12 +9,14 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from serve import handler, handler_body, service_stream
 from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate
 from serve.handler import serve
+from serve.handler_body import body_reading
 from serve.prompt import CTX_SLACK, PromptText
 from serve.protocol import InputStream
 from serve.service import Service
@@ -120,6 +123,15 @@ class StreamSession(unittest.TestCase):
         self.assertEqual("".join(e["text"] for e in evs if "text" in e), "onetwo")
         self.assertEqual([e["done"]["chunks"] for e in evs if "done" in e and "chunk" not in e], [2])
         self.assertTrue(done)
+
+    def test_a_body_of_many_short_lines_is_split_in_linear_time(self):
+        body = b'{"prompt":"a "}\n' * (4 << 16) + b'{"prompt":"b"}\r\nlast'      # over several reads of 1 MiB
+        reader = body_reading(SimpleNamespace(max_payload=len(body)))()
+        reader.headers, reader.rfile = {"Content-Length": str(len(body))}, io.BytesIO(body)
+        start = time.thread_time()
+        lines = list(reader._body_lines())
+        self.assertLess(time.thread_time() - start, 1.5)
+        self.assertEqual(lines, [b'{"prompt":"a "}'] * (4 << 16) + [b'{"prompt":"b"}', b"last"])
 
     def test_the_session_runs_while_the_producer_still_sends(self):
         beat = service_stream.INPUT_BEAT_S

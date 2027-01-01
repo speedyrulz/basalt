@@ -274,6 +274,7 @@ class GlimmerParser:
         self.block_called = False
         self.after_calls = False
         self.started = False
+        self.searched = 0                   # how far a call read whole has been searched for its end
 
     def _can_emit_call(self) -> bool:
         return self.parallel_tools or self._calls_emitted == 0
@@ -374,13 +375,14 @@ class GlimmerParser:
             self._reset_call()
         return True
 
-    def _end(self) -> tuple[int, int]:
-        """Where the current message ends: (index, marker length), or (-1, 0) while it goes on."""
-        ends = [(i, len(m)) for m in (M_EOM, M_EOT, M_START) if (i := self.buf.find(m)) >= 0]
+    def _end(self, start: int = 0) -> tuple[int, int]:
+        """Where the current message ends: (index, marker length), or (-1, 0) while it goes on. `start`: what is
+        before it holds no end."""
+        ends = [(i, len(m)) for m in (M_EOM, M_EOT, M_START) if (i := self.buf.find(m, start)) >= 0]
         if self.state == "call":
             # A bare header follows the block's end; once that end is consumed (after_calls), the next
             # CALLS_END in buf belongs to a later block, so the search must start at 0.
-            after = 0 if self.after_calls else self.buf.find(CALLS_END)
+            after = 0 if self.after_calls else self.buf.find(CALLS_END, start)
         else:
             after = 1 if (self._prev_word and self.buf and not self.buf[0].isspace()) else 0
         if after >= 0 and (h := _find_bare_header(self.buf, after)) >= 0:
@@ -427,8 +429,10 @@ class GlimmerParser:
 
     def _call(self, out: list) -> bool:
         if not self.stream_tools or not self._can_emit_call():
-            i, n = self._end()
+            i, n = self._end(self.searched)
             if i < 0:
+                if self.buf.find(CALLS_END, self.searched) < 0:
+                    self.searched = max(0, len(self.buf) - len(CALLS_END) + 1)
                 return False
             if not self.block_called:
                 self._emit_calls(out, self.buf[:i].replace(M_MESSAGE, MESSAGE))

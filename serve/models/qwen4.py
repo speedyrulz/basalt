@@ -16,9 +16,10 @@ from serve.models.qwen4_encoding import Qwen4ChatEncoder
 QWEN4_PROTOCOL = "qwen4"        # the value of the pack's CHAT_PROTOCOL_KEY
 # the control tokens the model's reference parser splits a reply on, by id; the parser reads them as their marks
 MARKED = ("<think>", "</think>", "<tool_call>", "</tool_call>")
-MARK = {tag: frontend.LITERAL_TAGS[tag] for tag in MARKED}
+# Lone surrogates: decoded UTF-8 never holds one, so no text the model writes is read as a control token.
+MARK = {tag: chr(0xDA50 + i) for i, tag in enumerate(MARKED)}
 TAG_OF = {mark: tag for tag, mark in MARK.items()}
-# Precompute raw and JSON-escaped forms once; every mark is a non-ASCII private-use code point whose JSON escape starts
+# Precompute raw and JSON-escaped forms once; every mark is a lone surrogate whose JSON escape starts
 # with \u, so plain ASCII tokens without \u need no replacement scan.
 _MARK_PAIRS = tuple((mark, json.dumps(mark)[1:-1], tag) for mark, tag in TAG_OF.items())
 _MARK_RAW = tuple((mark, tag) for mark, _, tag in _MARK_PAIRS)
@@ -196,6 +197,9 @@ class Qwen4(Qwen):
     effort_turn = ""
     marked_controls = MARKED
     video_max_tokens = 12288    # the video processor's own budget (video_preprocessor_config.json's longest_edge)
+
+    def control_mark(self, tag):
+        return MARK[tag]
 
     def template(self, source):
         return Qwen4Template()

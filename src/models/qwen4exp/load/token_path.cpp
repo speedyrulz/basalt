@@ -306,7 +306,7 @@ int token_path(Context& context) {
     // ================================ WHERE THE HOST TERM GOES, PER TOKEN ================================
     //
     // `--gpu-only-full` MEASURES THE 48 LAYER GRAPHS AND THE LM HEAD AND NOTHING ELSE.  It never enters this loop, so
-    // it does not run `ple_stage_token`, `embed_row`, the whole-vocabulary logits readback, the NaN scan or the
+    // it does not run the PLE row reads, `embed_row`, the whole-vocabulary logits readback, the NaN scan or the
     // sampler - and part of the difference between `--no-pool --stats` and that floor is per TOKEN, not per layer.
     //
     // Six accumulators, because the six have different fixes.  Reported in `--stats` as ms/token.  The boundary after

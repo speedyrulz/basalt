@@ -280,15 +280,54 @@ class Parts(unittest.TestCase):
         out.parent.mkdir()
         out.write_bytes(self.one.read_bytes())
         try:
-            convert._PART_CUT = (str(out), 10**12)
+            convert._PART_CUT = (str(out), 10**12, False)
             self.assertEqual(convert.cut_into_parts(), [])
             self.assertTrue(out.exists())
-            convert._PART_CUT = (str(out), LIMIT)
+            convert._PART_CUT = (str(out), LIMIT, False)
             files = convert.cut_into_parts()
         finally:
             convert._PART_CUT = None
         self.assertEqual([Path(f).name for f in files], ["T-01.basalt", "T-02.basalt"])
         self.check_sections(files[0])
+
+    def test_converter_replaces_old_parts_only_with_force(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import convert
+        folder = self.dir / "again"
+        folder.mkdir()
+        out = folder / "T.basalt"
+        M.resplit(str(self.one), str(folder), 12 * MIB)
+        old = {p.name: p.read_bytes() for p in folder.iterdir()}
+        self.assertEqual(sorted(old), ["T-01.basalt", "T-02.basalt", "T-03.basalt"])
+        other = folder / "T-27.basalt"                 # another pack, whose name ends in two digits
+        other.write_bytes(self.one.read_bytes())
+        (folder / "T.split").write_text("{}")
+        self.secs = sections(1)
+        conversions = []
+
+        def converted(a):
+            conversions.append(a)
+            write_pack(out, self.secs)
+
+        def run(*extra, limit=LIMIT):
+            argv = ["convert.py", "--splice", "x", "--mtp", "--checkpoint", "x", "--out", str(out), "--max-part-gb",
+                    str(limit / 1e9), *extra]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(convert, "splice_mtp", converted), \
+                    mock.patch.object(M.ModelWriter, "section_limit", None), mock.patch.object(convert, "_PART_CUT", None):
+                convert.main()
+                return convert.cut_into_parts()
+
+        with self.assertRaisesRegex(SystemExit, r"T-01\.basalt exists \(use --force to overwrite\)"):
+            run()
+        self.assertEqual(conversions, [])
+        self.assertEqual({n: (folder / n).read_bytes() for n in old}, old)
+        files = run("--force")
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["T-01.basalt", "T-02.basalt", "T-27.basalt"])
+        self.check_sections(files[0])
+        self.assertEqual(run("--force", limit=10**12), [])     # the new pack fits one file: the old parts go too
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["T-27.basalt", "T.basalt"])
+        self.check_sections(str(out))
+        self.assertEqual(other.read_bytes(), self.one.read_bytes())
 
     def test_append_refuses_parts(self):
         files = self.cut()

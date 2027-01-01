@@ -13,7 +13,7 @@
 #p-cfg .cel, #p-cfg textarea, #p-cfg .cem { font: 400 13px/20px var(--font-mono); font-variant-ligatures: none; tab-size: 4; letter-spacing: 0; }
 #p-cfg .cel { margin: 0; padding: 10px 0; color: var(--fg-3); }
 #p-cfg .cl { display: grid; grid-template-columns: var(--gw) minmax(0, 1fr); }
-#p-cfg .cl i { position: sticky; left: 0; padding-right: 1.5ch; font-style: normal; text-align: right; white-space: pre; color: var(--basalt-500); background: #0A0D10; user-select: none; }
+#p-cfg .cl i { position: sticky; left: 0; padding-right: 1.5ch; font-style: normal; text-align: right; white-space: pre; color: var(--fg-3); background: #0A0D10; user-select: none; }
 #p-cfg .cl span { padding-right: 24px; white-space: pre; }
 #p-cfg .cl b { font-weight: 400; }
 #p-cfg .cl .jk { color: var(--fg); }
@@ -21,7 +21,7 @@
 #p-cfg .cl .jn { color: var(--glass); }
 #p-cfg .cl .jc { color: var(--fg-3); }
 /* old lines dim, new ones on a raised ground with an ember edge; an applied line keeps the mark a moment, then lets go of it */
-#p-cfg .cl.rm b, #p-cfg .cl.rm span { color: var(--basalt-500); }
+#p-cfg .cl.rm b, #p-cfg .cl.rm span { color: var(--fg-3); }
 #p-cfg .cl.ad, #p-cfg .cl.ad i { background: var(--basalt-800); }
 #p-cfg .cl.ad i { color: var(--accent); box-shadow: inset 2px 0 0 var(--accent); }
 #p-cfg .cl.bad i { color: var(--err); box-shadow: inset 2px 0 0 var(--err); }

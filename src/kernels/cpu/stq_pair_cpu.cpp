@@ -298,28 +298,6 @@ void stq_gu_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const flo
         gu_group(isa, f, blob, x + t0, std::min(nt - t0, kExl3MaxTokens), ff + t0, r0, r1);
 }
 
-void stq_gu_rows_raw(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt,
-                     float* const* g_out, float* const* u_out, int r0, int r1) {
-    r0 = up16(r0);
-    r1 = up16(r1);
-    if (r0 >= r1) return;
-    const int ne = (int) f.n_embd, nf = (int) f.n_ff;
-    const uint8_t* vec = blob + f.bytes - f.tail;
-    const uint8_t* suh[2] = {vec, vec + 2 * (ne + nf)};
-    Scratch& s = scratch();
-    for (int t0 = 0; t0 < nt; t0 += kExl3MaxTokens) {
-        const int n = std::min(nt - t0, kExl3MaxTokens);
-        for (int m = 0; m < 2; ++m) {
-            const Exl3Act* ap[kExl3MaxTokens];
-            for (int t = 0; t < n; ++t) {
-                stq_prep(isa, x[t0 + t], suh[m], ne, s.a[t]);
-                ap[t] = &s.a[t];
-            }
-            stq_rows(isa, f.gu_type, blob + (m ? f.up_off : 0), ne, ap, n, (m ? u_out : g_out) + t0, r0, r1);
-        }
-    }
-}
-
 void stq_gu_rows_prepped_one(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* act, int nt,
                              float* const* out, int r0, int r1, bool up) {
     // Pair-major PAIR1 tiles group two 16-row output bands; align pool slices to 32 rows when n_ff permits so

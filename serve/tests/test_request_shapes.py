@@ -1,6 +1,7 @@
 """Request shapes: client message and sampling keys, their checks and the GPU choice."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -15,12 +16,15 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))   # the real tokenizer
-from serve.frontend import ChatTemplate  # noqa: E402
+from serve.api.grammar import engine_key  # noqa: E402
+from serve.api.responses import ENCRYPTED_PREFIX  # noqa: E402
+from serve.frontend import ChatTemplate, media_of, openai_to_messages  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.handler import serve  # noqa: E402
+from serve.handler_body import _json_object  # noqa: E402
 from serve.service import Service  # noqa: E402
-from serve.util.text import ByteTokenizer  # noqa: E402
+from serve.util.text import ByteTokenizer, without_surrogates  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 from serve.tests.test_server import CTX, ROOT  # noqa: E402
 from serve.tests.test_engine_events import RecordingPrompt  # noqa: E402
@@ -43,7 +47,8 @@ class ClientShapes(unittest.TestCase):
         cls.httpd.server_close()
 
     def post(self, path, body):
-        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        req = urllib.request.Request(self.base + path, data=data,
                                      headers={"Content-Type": "application/json", "anthropic-version": "2023-06-01"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -54,6 +59,131 @@ class ClientShapes(unittest.TestCase):
 
     def prompt_text(self):
         return bytes(i for i in self.engine.last_ids if i < 256).decode("utf-8", "replace")
+
+    def test_json_nested_too_deeply_is_a_400(self):
+        deep = b"[" * 100_000 + b"]" * 100_000
+        schema = b'{"properties":{"a":' * 600 + b"{}" + b"}}" * 600              # parsed, then too deep to render
+        user = b'{"model":"basalt","max_tokens":20,"messages":[{"role":"user","content":"hi"}],"tools":['
+        for path, body in (("/v1/chat/completions", b'{"model":"basalt","messages":' + deep + b"}"),
+                           ("/v1/messages", b'{"model":"basalt","messages":' + deep + b"}"),
+                           ("/v1/responses", b'{"model":"basalt","input":' + deep + b"}"),
+                           ("/tokenize", b'{"content":' + deep + b"}"),
+                           ("/v1/chat/completions", user + b'{"type":"function","function":{"name":"f","parameters":'
+                            + schema + b"}}]}"),
+                           ("/v1/messages", user + b'{"name":"f","input_schema":' + schema + b"}]}")):
+            with self.subTest(path=path, size=len(body)):
+                status, b = self.post(path, body)
+                self.assertEqual((status, b["error"]["type"]), (400, "invalid_request_error"), b)
+                self.assertIn("nested too deeply", b["error"]["message"])
+
+    def test_a_past_call_nested_too_deeply_goes_in_as_written(self):
+        from serve.api.responses import input_messages
+        written = '{"a":' + "[" * 100_000
+        messages = input_messages({"input": [{"type": "function_call", "call_id": "c", "name": "f", "arguments": written}]})
+        self.assertEqual(messages[0]["tool_calls"][0]["function"]["arguments"], {"arguments": written})
+
+    def test_half_an_emoji_is_read_as_the_replacement_character(self):
+        half, tool = "cut \ud83d", {"type": "object", "properties": {"s": {"type": "string"}}}
+        user = {"role": "user", "content": half}
+        chat = {"tools": [{"type": "function", "function": {"name": "f", "description": half, "parameters": tool}}]}
+        for escaped in (False, True):                       # the half itself, or its escape, in the arguments' own JSON
+            arguments = json.dumps({"s": half}, ensure_ascii=escaped)
+            for path, body in (
+                    ("/v1/chat/completions", {**chat, "messages": [user, {"role": "assistant", "tool_calls": [
+                        {"id": "c", "type": "function", "function": {"name": "f", "arguments": arguments}}]},
+                        {"role": "tool", "tool_call_id": "c", "content": half}]}),
+                    ("/v1/responses", {"input": [user, {"type": "function_call", "call_id": "c", "name": "f",
+                                                        "arguments": arguments},
+                                                 {"type": "function_call_output", "call_id": "c", "output": half}]}),
+                    ("/v1/messages", {"messages": [user, {"role": "assistant", "content": [
+                        {"type": "tool_use", "id": "c", "name": "f", "input": {"s": half}}]},
+                        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c", "content": half}]}]})):
+                with self.subTest(path=path, escaped=escaped):
+                    status, b = self.post(path, {"model": "basalt", "max_tokens": 20, "max_output_tokens": 20, **body})
+                    self.assertEqual(status, 200, b)
+                    self.assertGreaterEqual(self.prompt_text().count("cut \ufffd"), 3)
+        self.assertEqual(without_surrogates({"\ud83d": ["\ude00\ud83d", "\U0001f600", 1, None]}), {"\ufffd": ["\ufffd\ufffd", "\U0001f600", 1, None]})
+
+    def test_half_an_emoji_in_json_inside_the_request(self):
+        half = "cut \ud83d"
+        encrypted = ENCRYPTED_PREFIX + base64.b64encode(json.dumps({"text": half}).encode()).decode()
+        history = [{"role": "user", "content": "hi"}, {"type": "reasoning", "encrypted_content": encrypted, "summary": []},
+                   {"type": "tool_search_call", "call_id": "c", "arguments": json.dumps({"query": half})},
+                   {"type": "tool_search_output", "call_id": "c", "tools": [{"name": half}]}]
+        calls = [{"id": "c", "type": "function", "function": {"name": "f", "arguments": json.dumps({"s": half})}}]
+        messages = [{"role": "user", "content": half}, {"role": "assistant", "tool_calls": json.dumps(calls)},
+                    {"role": "tool", "tool_call_id": "c", "content": half}]
+        for path, body, count in (
+                ("/v1/responses", {"input": history, "tools": [{"type": "tool_search", "description": half}]}, 5),
+                ("/v1/chat/completions", {"messages": json.dumps(messages)}, 3)):
+            with self.subTest(path=path):
+                status, b = self.post(path, {"model": "basalt", "max_tokens": 20, "max_output_tokens": 20, **body})
+                self.assertEqual(status, 200, b)
+                self.assertEqual(self.prompt_text().count("cut \ufffd"), count)
+
+    def test_half_an_emoji_in_a_tool(self):
+        half = "cut \ud83d"
+        schema = {"type": "object", "properties": {half: {"type": "string", "enum": [half]}}}
+        for path, body in (
+                ("/v1/chat/completions", {"tools": [{"type": "function", "function": {"name": half, "parameters": schema}}],
+                                          "tool_choice": {"type": "function", "function": {"name": half}}}),
+                ("/v1/messages", {"tools": [{"name": half, "input_schema": schema}, {"name": "later" + half, "input_schema": schema,
+                                                                                    "defer_loading": True}],
+                                  "tool_choice": {"type": "tool", "name": half}}),
+                ("/v1/responses", {"tools": [{"type": "function", "name": half, "parameters": schema}],
+                                   "tool_choice": {"type": "allowed_tools", "mode": "required",
+                                                   "tools": [{"type": "function", "name": half}]}})):
+            with self.subTest(path=path):
+                talk = {"input": "hi"} if path == "/v1/responses" else {"messages": [{"role": "user", "content": "hi"}]}
+                status, b = self.post(path, {"model": "basalt", "max_tokens": 20, "max_output_tokens": 20, **talk, **body})
+                self.assertEqual(status, 200, b)
+                self.assertIn("cut \ufffd", self.prompt_text())
+        self.assertIn("cut\\u0020\\ufffd", engine_key({"kind": "json_schema", "schema": schema}))
+
+    def test_the_six_characters_of_an_escape_stay_as_written(self):
+        written = "regex \\ud83d"
+        for tool_input in ({"name": "g", "arguments": written}, {"name": "g", "arguments": json.dumps({"a": written})}):
+            status, b = self.post("/v1/messages", {"model": "basalt", "max_tokens": 20, "messages": [
+                {"role": "user", "content": "x"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "c", "name": "call", "input": tool_input}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c", "content": "ok"}]}]})
+            self.assertEqual(status, 200, b)
+            self.assertIn("\\ud83d", self.prompt_text())
+            self.assertNotIn("\ufffd", self.prompt_text())
+
+    def test_a_media_path_is_taken_as_sent(self):
+        name = b"caf\xe9.png".decode("utf-8", "surrogateescape")       # as a client reads a file name that is not UTF-8
+        parts = [{"type": "image_url", "image_url": {"url": "/tmp/" + name}}, {"type": "video_url", "video_url": {"url": "/tmp/" + name}}]
+        body = _json_object(json.dumps({"messages": [{"role": "user", "content": parts}]}).encode())
+        self.assertEqual([m["source"] for m in media_of(openai_to_messages(body)[0])], ["/tmp/" + name] * 2)
+
+    def test_half_an_emoji_in_a_reply_goes_out_as_the_replacement_character(self):
+        call = '</think>\n\n<tool_call>\n<function=f>\n<parameter=o>\n{"re": "[\\ud800-\\udfff] \\ud83d\\ude00"}\n</parameter>\n' \
+               '</function>\n</tool_call>'
+        schema = {"type": "object", "properties": {"o": {"type": "object"}}}
+        want = {"o": {"re": "[\ufffd-\ufffd] \U0001f600"}}
+        user = [{"role": "user", "content": "hi"}]
+        chat = {"messages": user, "tools": [{"type": "function", "function": {"name": "f", "parameters": schema}}]}
+        anthropic = {"messages": user, "tools": [{"name": "f", "input_schema": schema}]}
+        responses = {"input": "hi", "tools": [{"type": "function", "name": "f", "parameters": schema}]}
+        scripted = MockEngine(self.svc.tok, call)
+        with mock.patch.multiple(self.engine, script=scripted.script, scripts=scripted.scripts):
+            b = self.post("/v1/chat/completions", chat)[1]
+            self.assertEqual(json.loads(b["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]), want)
+            b = self.post("/v1/messages", {**anthropic, "max_tokens": 500})[1]
+            self.assertEqual([c["input"] for c in b["content"] if c["type"] == "tool_use"], [want])
+            b = self.post("/v1/responses", responses)[1]
+            self.assertEqual([json.loads(i["arguments"]) for i in b["output"] if i["type"] == "function_call"], [want])
+            for path, body, end in (("/v1/chat/completions", chat, "data: [DONE]"),
+                                    ("/v1/messages", {**anthropic, "max_tokens": 500}, "event: message_stop"),
+                                    ("/v1/responses", responses, "event: response.completed")):
+                with self.subTest(path=path):
+                    req = urllib.request.Request(self.base + path, headers={"Content-Type": "application/json"},
+                                                 data=json.dumps({**body, "stream": True}).encode())
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        events = r.read().decode()
+                    self.assertIn(end, events)
+                    self.assertIn("[\ufffd-\ufffd]", events)
 
     def test_query_string(self):
         body = {"model": "basalt", "max_tokens": 20, "messages": [{"role": "user", "content": "hi"}]}
@@ -284,7 +414,9 @@ class SamplingChecked(unittest.TestCase):
                ("top_p", 1.5), ("top_k", -2), ("top_k", 2.5), ("top_k", True), ("min_p", 1.5),
                ("repetition_penalty", 0), ("presence_penalty", float("inf")), ("penalty_last_n", 4097),
                ("penalty_last_n", -1), ("seed", 1.5), ("seed", 2 ** 64), ("relaxed_drafting", 1.5),
-               ("relaxed_drafting", True), ("script_filter", "bogus")]
+               ("relaxed_drafting", True), ("script_filter", "bogus"),
+               ("temperature", 10 ** 400), ("presence_penalty", -10 ** 400), ("thinking_temperature", 10 ** 400),
+               ("dynatemp_max", 10 ** 400)]                    # a JSON integer no float holds
         for key, value in bad:
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, f"^{key}: expected"):
                 checked_sampling({key: value})

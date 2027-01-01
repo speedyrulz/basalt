@@ -39,6 +39,12 @@ def test_container_image_ships_every_release_tree():
     assert trees <= set(readable)
 
 
+def test_container_build_gets_no_local_build_output():
+    root = Path(__file__).parents[1]
+    ignored = {line.strip().strip("/") for line in (root / ".gitignore").read_text(encoding="utf-8").splitlines()}
+    assert {"build*", "bin"} <= ignored & set((root / ".dockerignore").read_text(encoding="utf-8").splitlines())
+
+
 def folder(tmp_path):
     a, meta = tmp_path / "a", tmp_path / "meta"
     a.mkdir(); meta.mkdir()
@@ -60,7 +66,18 @@ def test_manifest_lists_every_asset_with_size_hash_and_toolkit(tmp_path):
     json.dumps(m)
 
 
-@pytest.mark.parametrize("tag,commit", [("0.1.2", SHA), ("v1.2", SHA), ("v1.2.3", "abc")])
+def test_a_test_build_is_listed_under_its_whole_tag(tmp_path):
+    a, meta = folder(tmp_path)
+    with pytest.raises(ValueError, match="not a release archive"):   # the archives of another tag
+        rm.manifest("v1.2.3-test1", SHA, a, meta, 580)
+    for p in list(a.iterdir()):
+        p.rename(a / p.name.replace("v1.2.3", "v1.2.3-test1"))
+    m = rm.manifest("v1.2.3-test1", SHA, a, meta, 580)
+    assert (m["version"], m["tag"]) == ("1.2.3-test1", "v1.2.3-test1")
+    assert [x["platform"] for x in m["assets"]] == ["linux-x64", "windows-arm64"]
+
+
+@pytest.mark.parametrize("tag,commit", [("0.1.2", SHA), ("v1.2", SHA), ("v1.2.3-", SHA), ("v1.2.3", "abc")])
 def test_bad_tag_or_commit(tmp_path, tag, commit):
     a, meta = folder(tmp_path)
     with pytest.raises(ValueError):

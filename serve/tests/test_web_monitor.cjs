@@ -34,13 +34,14 @@ function makeEl(id = "") {
     getAttribute(k) { return attrs[k] ?? null; },
     focus() { this.focused++; },
     blur() { this.blurred++; },
+    contains: () => false,
     scrollIntoView() {},
     remove() {},
     select() {},
   };
 }
 
-function bootMonitor({ fetchImpl, i18nOverride, bar } = {}) {
+function bootMonitor({ fetchImpl, i18nOverride, bar, phone = false } = {}) {
   const els = new Map();
   const getEl = sel => {
     if (!els.has(sel)) els.set(sel, makeEl(sel.startsWith("#") ? sel.slice(1) : ""));
@@ -68,8 +69,9 @@ function bootMonitor({ fetchImpl, i18nOverride, bar } = {}) {
     Date,
     encodeURIComponent,
     isSecureContext: true,
+    CSS: { escape: x => x },
     navigator: { clipboard: { writeText: async txt => { copiedText = txt; } } },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: () => ({ matches: phone }),
     setTimeout: () => 1,
     clearTimeout() {},
     fetch: fetchImpl || (() => new Promise(() => {})),
@@ -88,6 +90,7 @@ function bootMonitor({ fetchImpl, i18nOverride, bar } = {}) {
       },
     },
   };
+  vm.runInNewContext(/const OWN_KEYS[\s\S]*?\n}\r?\n/.exec(web("topbar.js"))[0], ctx);   // the helpers of topbar.js this view uses
   // Expose the reader inside its closure only in this test context.
   const source = web("monitor.js").replace("return { start, stop, unlocked, state };", `
     globalThis.reader = { turns, counts, plain, call, turn, readView, toolsView, rawView, colophon, side,
@@ -225,6 +228,13 @@ function checkPayloads() {
     usage: { completion_tokens: 20 }, timings: { predicted_per_second: 200 } });
   assert.equal(said, "Answered in 1.50 s. The first token came after 20 ms. Then 20 tokens at 200 tok/s. Streamed, HTTP 200.");
   assert.equal(api.colophon({ state: "error", http_status: 500, wallclock_s: 0.1 }), "Refused with HTTP 500 after 100 ms.");
+
+  // a time rounds before it is split into units
+  const took = (wallclock_s, first_token_s) => api.colophon({ state: "completed", http_status: 200, wallclock_s, first_token_s }).replace(" Sent as one JSON body, HTTP 200.", "");
+  assert.equal(took(119.7, .9996), "Answered in 2 m 00 s. The first token came after 1.00 s.");
+  assert.equal(took(59.999, .9994), "Answered in 1 m 00 s. The first token came after 999 ms.");
+  assert.equal(took(59.99, 1.5), "Answered in 59.99 s. The first token came after 1.50 s.");
+  assert.equal(took(61.2, 1.5), "Answered in 1 m 01 s. The first token came after 1.50 s.");
 
   // the side figures read the same counts
   const figures = api.side({ ...request, first_token_s: 0.02, wallclock_s: 1.5,
@@ -459,6 +469,68 @@ const reqRecord = (id, extra = {}) => ({
     snap = { live: { state: "idle" } };
     m.view.state(snap);
     assert.ok(meta().every(x => !x.includes("model-a1")), "back to one model: the names go");
+    m.view.stop();
+  }
+
+  /* ---- 5. a redraw hands the focus to the new tab or row, and the list's keys take it along ---- */
+  {
+    const listData = { requests: [reqRecord("r1"), reqRecord("r2")], capacity: 50, in_flight: 0 };
+    const m = bootMonitor({ fetchImpl: async url => okJson(url === "api/monitor" ? listData : reqRecord(url.split("=")[1])) });
+    m.view.start();
+    await flush();
+    const asked = [];
+    for (const sel of ["#mtabs", "#rows"]) Object.assign(m.getEl(sel), { contains: () => true, querySelector: q => { asked.push(q); return makeEl(); } });
+    m.ctx.document.activeElement = { dataset: { t: "tools" }, isConnected: false, closest: () => null };
+    m.clickTab("tools");
+    assert.deepEqual(asked, ['[data-t="tools"]'], "the focused tab");
+    asked.length = 0;
+    m.ctx.document.activeElement = { dataset: { id: "r1" }, isConnected: false, closest: () => m.getEl("#rows") };
+    const row = makeEl(), find = m.ctx.document.querySelector;
+    m.ctx.document.querySelector = sel => sel === '.mon-row[data-id="r2"]' ? row : find(sel);
+    m.fireKey("j", { closest: () => null });
+    assert.deepEqual(asked, ['[data-id="r1"]'], "the focused row");
+    assert.equal(row.focused, 1, "j moves the focus with the selection");
+    m.view.stop();
+  }
+
+  /* ---- 6. Copy takes what the open tab shows; with nothing to take it is hidden and its key leaves the clipboard alone ---- */
+  {
+    const tools = [{ name: "f", params: [] }];
+    const recs = { bad: reqRecord("bad", { state: "error", output: "", response: null, error: { message: "no" } }), ok: reqRecord("ok", { tools, response: null }) };
+    const m = bootMonitor({ fetchImpl: async url => okJson(url === "api/monitor" ? { requests: [recs.bad, recs.ok], capacity: 50, in_flight: 0 } : recs[url.split("=")[1]]) });
+    m.view.start();
+    await flush();
+    const press = async () => { m.resetCopied(); m.fireKey("c", { closest: () => null }); await flush(); return [m.getEl("#copy").hidden, m.getCopied()]; };
+    assert.deepEqual(await press(), [true, null], "a failed request has no answer");
+    m.clickTab("tools");
+    assert.deepEqual(await press(), [true, null], "nor tools");
+    m.clickTab("input");
+    assert.deepEqual(await press(), [false, recs.bad.input]);
+    m.clickRow("ok");
+    await flush();
+    m.clickTab("tools");
+    assert.deepEqual(await press(), [false, JSON.stringify(tools, null, 2)], "the tools, not the answer");
+    m.clickTab("response");
+    assert.deepEqual(await press(), [true, null], "a streamed reply has no body");
+    m.view.stop();
+  }
+
+  /* ---- 7. on a phone the request opens over the list: the focus goes into it, and back to its row ---- */
+  {
+    const m = bootMonitor({ phone: true, fetchImpl: async url => okJson(url === "api/monitor" ? { requests: [reqRecord("r1")], capacity: 50, in_flight: 0 } : reqRecord("r1")) });
+    m.view.start();
+    await flush();
+    const row = makeEl(), find = m.ctx.document.querySelector, read = m.getEl("#read");
+    m.ctx.document.querySelector = sel => sel === '.mon-row[data-id="r1"]' ? row : find(sel);
+    m.clickRow("r1");
+    assert.deepEqual([read.classList.contains("open"), read.focused, row.focused], [true, 1, 0]);
+    m.getEl("#back").dispatch("click", {});
+    assert.deepEqual([read.classList.contains("open"), row.focused], [false, 1]);
+    m.clickRow("r1");
+    m.fireKey("Escape", { closest: () => null });
+    assert.deepEqual([read.classList.contains("open"), row.focused], [false, 2]);
+    m.fireKey("Escape", { closest: () => null });
+    assert.equal(row.focused, 2, "nothing open: Escape leaves the focus alone");
     m.view.stop();
   }
 

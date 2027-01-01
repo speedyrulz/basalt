@@ -163,8 +163,6 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
 // the hand-off would hold the card its predecessor's layers need, and the window would never reach its first ring.
 bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool, void* user, int32_t* out,
                    std::string& err) {
-    const std::function<void()> served = std::move(served_hook_);
-    served_hook_ = nullptr;
     if (tp_peer_ != nullptr) {
         {
             const OnDevice on0(device_);
@@ -188,7 +186,6 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
             tp_peer_->release_gpu_waits(5000);
             return false;
         }
-        if (served) served();
         if (!commit_early(err)) return false;
         const bool ok0 = run_end(out, err);
         std::string err1;
@@ -223,7 +220,6 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
             release_from(v, one_card ? v->next_ : nullptr);
             return false;
         }
-        if (v->next_ == nullptr && served) served();
         if (v->next_ == nullptr && !v->commit_early(err)) return false;
         if (!v->run_end(v->next_ == nullptr ? out : nullptr, err)) {
             release_from(v->next_, one_card ? v->next_ : nullptr);
@@ -315,10 +311,6 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     else if (!finisher_on() || (commit_pending_ && !commit_begun()))
         order_after_commit(true);
     if (after != nullptr) cudaStreamWaitEvent(cs_, after, 0);   // behind another verifier's work on the same state
-    if (wait_ev_ != nullptr) {
-        cudaStreamWaitEvent(cs_, wait_ev_, 0);
-        wait_ev_ = nullptr;
-    }
     *(volatile int32_t*) h_head_from_ = head_sampling_ ? std::clamp(head_from_, 0, T) : T;
     head_from_ = 0;
     std::atomic_thread_fence(std::memory_order_seq_cst);

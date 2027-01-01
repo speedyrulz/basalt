@@ -118,8 +118,9 @@ public:
     /// The image of `m` cut at m.tokens: `out.live` is the state there, `out.kv` the K/V up to it, `out.checkpoints`
     /// the chain's root (its shortest checkpoint) and that state once more when it is a checkpoint.  A file that fails
     /// any check is deleted and false returned with `error`; the file stays otherwise (a later prompt may match it),
-    /// and so does one whose read stopped for want of a read buffer.  False when the entry matched has left the index
-    /// since (an eviction or a rewrite of the same snapshot); one that only moved in it is read where it is.
+    /// and so does one whose read stopped for want of a read buffer or a file descriptor.  False when the entry matched
+    /// has left the index since (an eviction or a rewrite of the same snapshot); one that only moved in it is read
+    /// where it is.
     /// A host allocation that fails also returns false (the file stays): the caller reads the prompt instead.
     /// With `kv`, the K/V is not copied: `out.kv` holds the layers' shapes with empty buffers and `*kv` reads their
     /// bytes later (the store outlives it; one load or K/V read runs at a time).
@@ -215,10 +216,11 @@ private:
     class DirLock;                           ///< the directory's lock file, held for this process at one level
     void writer();
     /// The index entry of the conversation file `f`: null with `why` when it does not check out (`stopped`: it could
-    /// not be read for want of a read buffer, and stays).
+    /// not be read for want of a read buffer or a descriptor, and stays).
     std::unique_ptr<Entry> index_file(const basalt::platform::DirFile& f, std::string& why, bool& stopped);
     /// Indexes what other processes stored in the directory or removed from it since the last look; removes nothing.
-    void refresh_locked();
+    /// False when the directory or a conversation in it could not be read.
+    bool refresh_locked();
     std::unique_ptr<Entry> entry_of(const ConversationSource& c, uint64_t bytes) const;
     Entry& place_locked(std::unique_ptr<Entry> e);
     void drop_previous_locked(const Entry& fresh, bool keep_file);

@@ -53,4 +53,16 @@ assert.deepEqual(at('{ "server": {\n  "po|"'), { block: "server", word: "po" });
 assert.deepEqual(at('{ "models": [ { "model": "a{" }, // {\n { "gpu|'), { block: "entry", word: "gpu" });
 assert.deepEqual(at('{ "server": { "port": 1 }, "engine": {\n "kv": 1, "max|'), { block: "engine", word: "max" });
 assert.equal(at('{ "engine": { "kv": "in|'), null); assert.equal(at('{ "ser|'), null);
+// text on its ground is at least 4.5:1: line numbers and old lines on the field's, error text on the page's grounds
+{
+  const css = f => require("node:fs").readFileSync(require("node:path").join(__dirname, "../web", f), "utf8"), app = css("app.css"), cfg = css("config.css");
+  const hex = v => { const m = /^var\((--[\w-]+)\)$/.exec(v); return m ? hex(new RegExp(`${m[1]}:\\s*([^;]+);`).exec(app)[1]) : v; };
+  const light = v => [1, 3, 5].map(i => parseInt(hex(v).slice(i, i + 2), 16) / 255).map(x => x <= .03928 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4)
+    .reduce((a, x, i) => a + x * [.2126, .7152, .0722][i], 0);
+  const ratio = (a, b) => { const [x, y] = [light(a), light(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
+  const field = /\.cl i \{[^}]*background: (#\w+)/.exec(cfg)[1];
+  for (const rule of [/\.cl i \{[^}]*?[^-]color: ([^;]+);/, /\.cl\.rm span \{ color: ([^;]+);/]) assert.ok(ratio(rule.exec(cfg)[1], field) >= 4.5, String(rule));
+  for (const ground of ["--bg", "--surface", "--basalt-800"]) assert.ok(ratio("var(--err)", `var(${ground})`) >= 4.5, ground);
+}
+
 console.log("ok");

@@ -13,7 +13,7 @@ _COUNTER_GROUPS = (("drafts_offered", "drafts_accepted"), ("hits", "lookups"), (
 class ServiceFinish:
     """Service's request accounting: what a request writes to the status, the totals, the history and the log."""
 
-    def _start_request(self, st, rate, par, wait_key, path, ids, max_new) -> None:
+    def _start_request(self, st, rate, par, wait_key, path, ids, max_new, api=None) -> None:
         """The request leaves the queue and the engine starts reading its prompt."""
         with self.status_lock:
             self.status["queued"] -= 1
@@ -23,13 +23,23 @@ class ServiceFinish:
                       path=path, prompt_ms=None, decode_ms=None, decoded=None, passes=None, windows=None,
                       window_tokens=None, pass_counts={},
                       max_tokens=max_new, slot=None, reused=None, thread=threading.get_ident(),
-                      api="anthropic" if path == "/v1/messages" else "openai",
+                      api=api or ("anthropic" if path == "/v1/messages" else "openai"),
                       model=getattr(self.request_ctx, "model", None) or self.model)
             if par:
                 self.live_reqs[id(st)] = (st, rate)
                 self.status.update(st)
             self.last_request_at = time.time()
             rate.clear()                    # drop the previous request's samples
+
+    def _start_reading(self, st, par, ids, max_new) -> float:
+        """The model is loaded: the request's clock starts here, after any load it waited for. Returns that time."""
+        with self.status_lock:
+            started = time.time()
+            st.update(prompt_tokens=len(ids), max_tokens=max_new, started=started)
+            if par and self.live_reqs and list(self.live_reqs.values())[-1][0] is st:
+                self.status.update(prompt_tokens=len(ids), max_tokens=max_new, started=started)
+            self.last_request_at = started
+        return started
 
     def _count_pass(self, st, run_last, pass_last0, pass_tokens):
         """Count this pass once after draining its generator, including a soft stop or disconnect."""

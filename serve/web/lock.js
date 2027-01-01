@@ -34,6 +34,7 @@ const BTLock = (function () {
     host.querySelector("form").onsubmit = e => {
       e.preventDefault();
       const k = input.value.trim();
+      if (/[^\x00-\xff]/.test(k)) return show(true);     // no header can carry it, so no server can take it
       if (k) { keep(k); if (onKey) onKey(k); }
     };
     lockTerrain(host.querySelector("canvas"));
@@ -65,7 +66,9 @@ const BTLock = (function () {
   }
   function hide() {
     if (!shown) return;
+    const held = host.contains(document.activeElement);
     shown = false; host.hidden = true; host.replaceChildren(); document.body.classList.remove("locked");
+    if (held) document.querySelector("main:not([hidden])")?.focus({ preventScroll: true });
   }
   return { init, show, hide, key };
 })();

@@ -49,6 +49,27 @@ inline bool json_pointer_unescape(std::string_view token, std::string& out) {
     return true;
 }
 
+/// The member of `object` that one reference token of a $ref names, null when there is none. A $ref is a URI fragment,
+/// so a token that names no member as written is percent-decoded first, unless only `as_written` counts.
+inline const JsonValue* ref_member(const JsonValue& object, const std::string& token, bool as_written = false) {
+    std::string name;
+    if (json_pointer_unescape(token, name) && object.contains(name)) return object.get(name);
+    if (as_written) return nullptr;
+    const auto hex = [](char c) {
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    };
+    std::string decoded;
+    for (size_t i = 0; i < token.size(); ++i) {
+        if (token[i] == '%' && i + 2 < token.size() && hex(token[i + 1]) >= 0 && hex(token[i + 2]) >= 0) {
+            decoded += (char) (hex(token[i + 1]) * 16 + hex(token[i + 2]));
+            i += 2;
+        } else {
+            decoded += token[i];
+        }
+    }
+    return json_pointer_unescape(decoded, name) ? object.get(name) : nullptr;
+}
+
 /// Strict RFC 6901 array index parser ("0" or [1-9][0-9]* within [0, limit)).
 inline bool json_pointer_index(std::string_view token, size_t limit, size_t& idx) {
     if (token.empty() || limit == 0) return false;
@@ -82,7 +103,7 @@ struct SchemaNode {
     // Ref: the $ref text and its target (owned by SchemaDocument::refs)
     std::string ref;
     const SchemaNode* target = nullptr;
-    // AnyOf / AllOf alternatives, Tuple items
+    // AnyOf / AllOf alternatives, Tuple items, the leading items of an Array (`items` describes those after them)
     std::vector<SchemaPtr> children;
     // Const (one value) / Enum
     std::vector<JsonValue> values;
@@ -104,6 +125,7 @@ struct SchemaNode {
     int max_items = -1;
     // Object
     std::vector<SchemaProperty> properties;
+    std::vector<std::vector<std::string>> required_any;   ///< one of these lists is required too; empty: nothing more
     SchemaPtr additional_properties;   ///< null when not allowed
     bool keys_in_order = false;        ///< the keys come in the listed order, the required ones in place
     bool keys_any_order = false;       ///< keys may come in any order (tool-call objects without a fixed key order)
@@ -117,7 +139,9 @@ struct SchemaDocument {
 /// Builds the tree for `schema`; `root` is the document that local $refs point into (the schema itself when null).
 /// Throws std::runtime_error with llama.cpp's message when the schema is outside the supported subset.
 // tool_params: the schema is a tool's whole parameter list, where "properties": {} means it takes none (#3492)
-SchemaDocument build_schema_document(const JsonValue& schema, const JsonValue* root = nullptr, bool tool_params = false);
+// loose: llama.cpp's reading, which leaves out `prefixItems` beside `items`, and an object beside an anyOf of required lists
+SchemaDocument build_schema_document(const JsonValue& schema, const JsonValue* root = nullptr, bool tool_params = false,
+                                     bool loose = false);
 
 /// GBNF text for a literal string, quoted and escaped.
 std::string gbnf_format_literal(const std::string& literal);

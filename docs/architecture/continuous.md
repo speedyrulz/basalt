@@ -37,21 +37,19 @@ one. It builds on [batched decoding](batching.md): the rounds, the driver and th
   refused chunk: its prompt workspaces). The server's lines are first come, first served (vLLM's FCFS): once a
   request waits for room only the oldest asks again, and no request passes an older one for a slot. Idle conversations
   leave VRAM for it first, to RAM or disk.
-- **Swap preemption.** When the pool cannot back a running slot's next window, the newest running slot is preempted: its
-  cells (`save_cells`) and its running state (`running_state`) go to RAM and its pages back. A new request that the pool
-  cannot back waits for a running slot's end when the pool's free room plus that slot's backing would cover it
-  (`kv_fits_after`); only a request that no single running slot's end can make room for preempts the newest running slots.
-  Preempted slots resume oldest first once the pool backs them (`restore_cells`, the state written back and
-  `running_restored`), and an admission takes no free room while one waits (it may still preempt running slots through
-  `preempt_for`). A resuming slot parks only the idle conversations it needs for the room: if the pool already backs
-  it, none moves; otherwise eligible idle conversations leave VRAM one at a time until the back fits. A younger swapped
-  slot still tries to resume when an older one cannot fit. A swapped slot that cannot resume when none other can run
-  ends its request with `room` (its conversation goes to the RAM tier, like a running slot's cached conversation),
-  after a bounded 2 s grace so a pending `PFREE`/release of a partial or idle holder can free room first; if there are
-  several swapped slots they are still retried during the grace and only then end newest first. When the last active
-  slot leaves, the grace timer resets so the next batch starts fresh. While no slot can run beside a disk write a
-  bounded `WAIT <slot> <positions>` heartbeat keeps the server's silence watchdog informed. A swapped slot's tokens are the ones it gives unpreempted: the cells and the state come back as
-  they were, and nothing is read again.
+- **Swap preemption.** When the pool cannot back a running slot's next window, the newest running slot is preempted: its cells (`save_cells`) and its running state (`running_state`) go to RAM and its pages back. A new request that the pool cannot back waits for a running slot's end when the pool's free room plus that slot's backing would cover it (`kv_fits_after`); only a request that no single running slot's end can make room for preempts the newest running slots. Preempted slots resume oldest first once the pool backs them (`restore_cells`, the state written back and `running_restored`), and an admission takes no free room while one waits (it may still preempt running slots through `preempt_for`).
+
+  <details><summary>Resume order and limits</summary>
+
+  - **Who resumes:** A younger swapped slot still tries to resume when an older one cannot fit.
+  - **Room for a resume:** A resuming slot parks only the idle conversations it needs for the room: if the pool already backs it, none moves; otherwise eligible idle conversations leave VRAM one at a time until the back fits.
+  - **When none can run:** A swapped slot that cannot resume when none other can run ends its request with `room` (its conversation goes to the RAM tier, like a running slot's cached conversation), after a bounded 2 s grace so a pending `PFREE`/release of a partial or idle holder can free room first; if there are several swapped slots they are still retried during the grace and only then end newest first.
+  - **Between batches:** When the last active slot leaves, the grace timer resets so the next batch starts fresh.
+  - **Disk writes:** While no slot can run beside a disk write a bounded `WAIT <slot> <positions>` heartbeat keeps the server's silence watchdog informed.
+  - **Tokens:** A swapped slot's tokens are the ones it gives unpreempted: the cells and the state come back as they were, and nothing is read again.
+
+  </details>
+
 - **Counts.** After each round the engine says `INFO running=N preempted=N preemptions=N preempted_slots=...`; the server
   shows running, queued and preempted in `/v1/status` and marks a preempted slot in `/slots`.
 
@@ -164,31 +162,22 @@ the prompt path.
 
 ## Reading beside decode windows
 
-A batch admission reads its prompt one grid chunk at a time on a worker thread while the serving thread runs the other
-slots' rounds. The model's `prefill_chunk` makes its card current itself (`PrefillRequest::beside` says windows run beside
-it) and shares no scratch, stream or session with decode windows. The step policy is vLLM's chunked prefill: after each
-round of `rows` rows the chunk may read the model's `beside_step_tokens` (2048 by default; a Muse Glimmer STQ pack asks for
-256) less those rows (with a positive floor so wide batches never stall prefill) of prompt tokens' worth of its layers
-(`model/beside.hpp`), then the next round runs; slice cost scales with prefix depth (`model::beside_slice_cost`), credit
-refills are capped per step, and the serving thread caps its wait between decode rounds relative to its measured round time.
-A read gives way at a chunk boundary to a much shorter waiting
-request when the server asks (`BYIELD`): its slot keeps the part read, and the same request goes on from there. The windows
-run at the greatest stream priority and the chunk at the lowest; the chunk holds its next layers
-while a round's drafts run (`beside_yield`), so short launches never queue behind its long blocks. The rounds go on whatever
-waits in the engine's queue behind the read (the next request's command is taken once the read is done either way). A model
-spends the budget between slices of its layers with `model::beside_take`; one that returns false from `prefill_beside_paced` is not
-held, and the stream priorities alone share the card. Work of a chunk that touches state the windows use is posted to the
-serving thread (`beside_service`), and nothing on the chunk's thread may wait for the whole device: a solo window's kernels
-wait on the host, so such a wait would never return. Gemma 4's short pieces beside windows run on a
-side scratch of their own. A model that cannot read
-beside windows returns 0 from `prefill_window_rows`, and its reads stay exclusive. A chunk shorter than the model's
-`prefill_beside_rows` (one it reads as decode windows, on the windows' own scratch) is read on the serving thread between
-rounds, as is every chunk of a model that returns more rows than its grid (`PrefillRequest::between` says the windows run
-between its chunks). Those windows too go on whatever waits behind the read. A model keeps a read beside running slots
-whole when it is shorter than `prefill_between_min_rows` (0 by default), decided once a read. A model that
-states `prefill_running_min_rows` (0 by default) has no chunk that short beside running slots unless the read is, and its cuts
-lie multiples of 256 rows from the read's start: Qwen4-35B-A3B's prompt attention computes 8 neighboring rows of a chunk
-together, and a cut inside such a group would change the bits of the rows after it.
+The chunk takes a share of each round, and the windows come first. A batch admission reads its prompt one grid chunk at a time on a worker thread while the serving thread runs the other slots' rounds.
+
+<details><summary>How a read and the windows share the card</summary>
+
+- **Budget of a round:** The step policy is vLLM's chunked prefill: after each round of `rows` rows the chunk may read the model's `beside_step_tokens` (2048 by default; a Muse Glimmer STQ pack asks for 256) less those rows (with a positive floor so wide batches never stall prefill) of prompt tokens' worth of its layers (`model/beside.hpp`), then the next round runs; slice cost scales with prefix depth (`model::beside_slice_cost`), credit refills are capped per step, and the serving thread caps its wait between decode rounds relative to its measured round time. A model spends the budget between slices of its layers with `model::beside_take`; one that returns false from `prefill_beside_paced` is not held, and the stream priorities alone share the card.
+- **Entering the card:** The model's `prefill_chunk` makes its card current itself (`PrefillRequest::beside` says windows run beside it) and shares no scratch, stream or session with decode windows.
+- **Priorities:** The windows run at the greatest stream priority and the chunk at the lowest; the chunk holds its next layers while a round's drafts run (`beside_yield`), so short launches never queue behind its long blocks.
+- **Giving way:** A read gives way at a chunk boundary to a much shorter waiting request when the server asks (`BYIELD`): its slot keeps the part read, and the same request goes on from there.
+- **While others wait:** The rounds go on whatever waits in the engine's queue behind the read (the next request's command is taken once the read is done either way).
+- **Work on shared state:** Work of a chunk that touches state the windows use is posted to the serving thread (`beside_service`), and nothing on the chunk's thread may wait for the whole device: a solo window's kernels wait on the host, so such a wait would never return.
+- **Short chunks:** A chunk shorter than the model's `prefill_beside_rows` (one it reads as decode windows, on the windows' own scratch) is read on the serving thread between rounds, as is every chunk of a model that returns more rows than its grid (`PrefillRequest::between` says the windows run between its chunks). Those windows too go on whatever waits behind the read.
+- **Short reads:** A model keeps a read beside running slots whole when it is shorter than `prefill_between_min_rows` (0 by default), decided once a read. A model that states `prefill_running_min_rows` (0 by default) has no chunk that short beside running slots unless the read is, and its cuts lie multiples of 256 rows from the read's start: Qwen4-35B-A3B's prompt attention computes 8 neighboring rows of a chunk together, and a cut inside such a group would change the bits of the rows after it.
+- **Gemma 4:** Gemma 4's short pieces beside windows run on a side scratch of their own.
+- **A model that cannot:** A model that cannot read beside windows returns 0 from `prefill_window_rows`, and its reads stay exclusive.
+
+</details>
 
 With no slot running, an admission reads in parts of `prefill_alone_rows`, and can give way to a shorter request between two.
 A first or last part shorter than `prefill_alone_min_rows` (0 by default) is read with its neighbor: Qwen3.8-Flash-Next and

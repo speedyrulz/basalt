@@ -4,7 +4,10 @@
 // enum, const, properties/required/additionalProperties, items/prefixItems, minItems/maxItems, minLength/maxLength,
 // integer minimum/maximum, pattern, format, anyOf/oneOf/allOf, local ). What llama.cpp ignores is ignored here
 // too: uniqueItems, number bounds, a pattern that is not anchored or has no grammar form (any string is accepted);
-// what it refuses (a  outside the document) is refused. Unlike there, a number's exponent may start with 0, as in JSON.
+// what it refuses (a  outside the document) is refused. Unlike there, a number's exponent may start with 0, as in JSON, and
+// `items` beside `prefixItems` describes the items after them (past `minItems` the array may end before any of them). An
+// anyOf/oneOf whose alternatives only list required properties completes the object beside it instead of replacing it.
+// A request whose schemas have no grammar when read that way is read as llama.cpp reads it.
 //
 // tool_call_gbnf writes the tool-call text the server parses:
 //   <tool_call>\n<function=NAME>\n<parameter=P>\nVALUE\n</parameter>\n</function>\n</tool_call>
@@ -25,7 +28,8 @@ namespace basalt::program::grammar {
 
 /// GBNF with a `root` rule for the schema (JSON text). Empty with `err` set on bad JSON or an unresolvable $ref.
 /// `header`: text the value follows (ReplyForm::answer_header), "" for none.
-std::string json_schema_to_gbnf(const std::string& schema_json, std::string& err, const std::string& header = "");
+/// `loose`: llama.cpp's reading of what is said above to differ about prefixItems and required lists.
+std::string json_schema_to_gbnf(const std::string& schema_json, std::string& err, const std::string& header = "", bool loose = false);
 
 struct ToolGrammarOptions {
     size_t max_permute = 6;          ///< required parameters, and required keys of a JSON object, are permuted up to this
@@ -34,6 +38,7 @@ struct ToolGrammarOptions {
     bool include_head = false;       ///< require call_head NAME call_join_end before the first call (eager forced choice)
     bool take_head = false;          ///< the first call may come after its call_head NAME call_join_end (ToolForm::call_start)
     std::string answer_schema;       ///< a JSON schema: the root also takes one JSON value of it instead of calls
+    bool loose = false;              ///< as json_schema_to_gbnf's, and a percent-encoded $ref is taken as dangling
 };
 
 /// `tools_json` is an array of {name, parameters:{properties, required}} (or the OpenAI {type:"function",

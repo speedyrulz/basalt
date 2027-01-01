@@ -111,7 +111,7 @@ class _Value:
         self.open: list = []            # the arrays and objects not closed yet, outermost first
         self.key = ""                   # of the innermost object: the key its next value belongs to
         self.want = "value"             # value | item (or the container's end) | after (a comma or that end)
-        self.seen = 0                   # how far the arriving JSON string has been checked
+        self.seen = 0                   # how far the arriving string has been checked
 
     def _put(self, value) -> None:
         if isinstance(self.open[-1], list):
@@ -163,6 +163,10 @@ class _Value:
                 continue
             if c == '"' and self._arriving(s):
                 return None
+            if s.startswith(QUOTE, self.at):
+                if s.find(QUOTE, max(self.seen, self.at + len(QUOTE))) < 0:
+                    self.seen = len(s) - len(QUOTE) + 1
+                    return None
             r = _scalar(s, self.at)
             if r is None or not self.open:
                 return r
@@ -185,7 +189,7 @@ def _scalar(s: str, i: int):
     if raw in _WORDS:
         return _WORDS[raw], min(ends)
     if _NUMBER.fullmatch(raw):
-        return (float(raw) if any(c in raw for c in ".eE") else int(raw)), min(ends)
+        return (frontend.finite_number(raw) if any(c in raw for c in ".eE") else int(raw)), min(ends)
     raise ValueError(f"{raw!r} is no value")
 
 
@@ -218,11 +222,15 @@ class Gemma4Parser:
         if piece and self.stream_tools:
             out.append(Event("tool_args", piece, call=self.call))
 
-    def _put(self, out: list, value) -> None:
-        """Writes the pending key and `value` into the arguments."""
+    def _put(self, out: list, value, text: str) -> None:
+        """Writes the pending key and `value`, sent as `text`, into the arguments; one nested too deep for JSON stays
+        text."""
+        try:
+            written = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        except RecursionError:
+            value, written = text, json.dumps(text, ensure_ascii=False)
         self.args[self.key] = value
-        self._args(out, ("" if self.first else ",") + json.dumps(self.key, ensure_ascii=False) + ":" +
-                   json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+        self._args(out, ("" if self.first else ",") + json.dumps(self.key, ensure_ascii=False) + ":" + written)
         self.first = False
 
     def _drop(self) -> None:
@@ -382,7 +390,7 @@ class Gemma4Parser:
                 return True
             if r is None:
                 return False
-            self._put(out, r[0])
+            self._put(out, r[0], self.buf[:r[1]].strip())
             self.buf, self.sub = self.buf[r[1]:], "after"
             return True
         if sub == "string":
@@ -459,19 +467,43 @@ class Gemma4Parser:
         return out
 
 
+# The template looks ahead from every message for the next one that is no tool result, and goes on to the end of the
+# conversation after it found one. Ending both loops there keeps the text and the time linear in the messages.
+_LOOK_AHEAD = (("{%- if ns_tool_scan.stopped -%}", "{%- if ns_tool_scan.stopped -%}{%- break -%}"),
+               ("{%- if not next_nt.found -%}", "{%- if next_nt.found -%}{%- break -%}{%- else -%}"))
+
+
+def _listed_required(schema: dict, parameter: bool = False) -> dict:
+    """The schema without a `required` that is no list where the template goes through its items: in the tool's parameters, in each
+    parameter (`parameter`) and in an array's `items`. Every other key's value goes into the prompt as it is."""
+    out = {k: v for k, v in schema.items() if k != "required" or isinstance(v, list)}
+    kind = str(out.get("type")).upper()
+    if isinstance(out.get("properties"), dict):
+        out["properties"] = {k: _listed_required(v, True) if isinstance(v, dict) else v for k, v in out["properties"].items()}
+    elif parameter and kind == "OBJECT":                # the template reads its other keys as its parameters
+        out = {k: _listed_required(v, True) if isinstance(v, dict) and str(v.get("type")).upper() in ("OBJECT", "ARRAY") else v
+               for k, v in out.items()}
+    if parameter and kind == "ARRAY" and isinstance(out.get("items"), dict):
+        out["items"] = _listed_required(out["items"])
+    return out
+
+
 class _Renderer:
-    """The model's template, with three things done for it.
+    """The model's template, with four things done for it.
     Each tool result is tied to its call: the template names a result after the call whose id it carries, and the server
     drops the ids after ordering a turn's results by their calls, so the n-th result of a run gets the id of the turn's
     n-th call (a call with no id gets one made up).
     The server hands the template each tool as its bare function object; this template reads the OpenAI wrapper around
-    it, `{"type": "function", "function": {...}}`.
+    it, `{"type": "function", "function": {...}}`, and only a `required` that is a list (_listed_required).
     Every image the template writes as `<|image|>` becomes the block the model reads, `<|image>` ... `<image|>`, which
-    the server expands to one pad per row."""
+    the server expands to one pad per row.
+    Its look-ahead loops end where they have their answer (_LOOK_AHEAD)."""
 
     def __init__(self, source: str):
-        self.inner = frontend.ChatTemplate(source)
         self.source = source
+        for loop, ending in _LOOK_AHEAD:
+            source = source.replace(loop, ending)
+        self.inner = frontend.ChatTemplate(source)
 
     def render(self, messages, tools=None, add_generation_prompt=True, **kwargs):
         out, calls, n = [], [], 0
@@ -486,7 +518,8 @@ class _Renderer:
             else:
                 calls, n = [], 0
             out.append(m)
-        wrapped = [{"type": "function", "function": t} for t in tools] if tools else tools
+        wrapped = [{"type": "function", "function": dict(t, parameters=_listed_required(t["parameters"]))
+                    if isinstance(t.get("parameters"), dict) else t} for t in tools] if tools else tools
         text = self.inner.render(out, tools=wrapped, add_generation_prompt=add_generation_prompt, **kwargs)
         return text.replace(IMAGE_PAD, IMAGE + IMAGE_PAD + IMAGE_END)
 

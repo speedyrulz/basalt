@@ -252,6 +252,25 @@ class Settings(unittest.TestCase):
         self.assertEqual(code, doctor.PROBLEMS)
         self.assertEqual(lines, [f"basalt doctor: error: port {web} is in use (--web-port N)"])
 
+    def test_web_port_of_a_running_basalt_server(self):
+        from serve.engine.mock import MockEngine
+        from serve.frontend import ChatTemplate
+        from serve.handler import serve
+        from serve.service import Service
+        from serve.util.text import ByteTokenizer
+        tok = ByteTokenizer()
+        svc = Service(MockEngine(tok, "ok"), tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
+        httpd = serve(svc, port=0, web_port=0)
+        try:
+            api, web = httpd.server_address[1], httpd.web.server_address[1]
+            code, lines = run(self.args("--port", str(api), "--web-port", str(web)))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+        self.assertEqual(code, 0, lines)
+        for port in (api, web):
+            self.assertIn(f"basalt doctor: port {port} on 127.0.0.1: this server", lines)
+
     def test_split_ports_from_config_are_released(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))

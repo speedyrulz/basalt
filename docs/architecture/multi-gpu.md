@@ -169,10 +169,10 @@ card with room. `gpu-share` and `--diag-gpu-cut` stay as given, and a part that 
 does not record the layer placement. Restoring one after the cut has moved reads each card's GDN state and the drafter rings
 at the old sizes, so those bytes are swapped.
 
-### Tensor (reserved)
+### Tensor
 
-No model runs tensor and no hook class exists. The intended shape is the same as the others: the shared layer parses `tensor`,
-checks `GpuModes::tensor`, and a model-side hook states why it cannot run (or opens it).
+Qwen4-35B-A3B and Mistral 5 Nano run tensor ([GPUs](../configuration/gpus.md#tensor-mode)). No hook class exists: the shared layer parses
+`tensor` and checks `GpuModes::tensor`, and the model's own load opens both cards or states why it cannot run.
 
 ## Which model runs what
 
@@ -181,6 +181,7 @@ The most cards each mode takes, from each adapter's `gpu_modes()`. A model also 
 | Model | peer | split | tensor |
 | --- | --- | --- | --- |
 | Qwen3.8-Flash-Next | 4 cards: experts dealt one by one, and prompt stages | 8 cards | refused |
+| Qwen4-35B-A3B | 4 cards: as Flash-Next | 8 cards | 2 cards |
 | DeepSeek-V4.1-Flash | 5 cards: experts by layer block | 2 cards | refused |
 | Hy4-flash and Hy4.1-flash | 4 cards: experts by layer block | 2 cards | refused |
 | ERNIE-5.5-Flash | 6 cards: experts by layer block | 2 cards | refused |
@@ -189,9 +190,9 @@ The most cards each mode takes, from each adapter's `gpu_modes()`. A model also 
 | Muse Glimmer 1.5 | refused (dense: no experts to lend) | 8 cards | refused |
 | Gemma 4 (single card only) | refused | refused | refused |
 | GLM-5.3-Flash | 2 cards: experts by layer block, computed in every expert block; no prompt share | refused | refused |
-| Mistral 5 Nano | 6 cards: experts by layer block | refused | refused |
+| Mistral 5 Nano | 6 cards: experts by layer block | refused | 2 cards |
 
-`peer_ada` is set for Flash-Next and GLM-5.3-Flash. The block-deal models (DeepSeek, Hy4, ERNIE, GLM, Mistral 5) share `core::ExpertTier`,
+The models with `peer_ada` are listed under [an older peer card](../configuration/gpus.md#an-older-peer-card). The block-deal models (DeepSeek, Hy4, ERNIE, GLM, Mistral 5) share `core::ExpertTier`,
 which is their `PeerHooks`. Flash-Next's peer is `TierPeers` and its split `LayerSplit` (`src/models/qwen4exp/load`); the 27B's `Loaded`
 and Inkling's `InklingModel` derive both hooks.
 
@@ -253,7 +254,7 @@ compares: bitwise steps, greedy identity, KLD (mean, worst), top-1; exit 0 only 
 | peer, experts, whole model | the same mode with the tier frozen; a single card is not bitwise, its spill runs on the CPU | greedy identical; decode-path KLD against the BF16 base and top-1 the same or better |
 | peer, Inkling | one card (CPU experts) | KLD and top-1 the same or better; a peer's rows equal the main card's for the same experts; every spilled expert copied back: bitwise |
 | split | one card where the model fits at the check's context; otherwise the same split with every part on one GPU (`--diag-gpu-same`) | bitwise: KLD 0, greedy identical |
-| tensor (reserved) | one card | KLD and top-1 the same or better; not bitwise if partial sums meet with a different rounding |
+| tensor | one card | KLD and top-1 the same or better; not bitwise if partial sums meet with a different rounding |
 
 KLD is [wikitext KLD](../precision/quality.md#wikitext-kld) through the decode path; the preferred quality check is the
 [quality suite](../precision/quality-suite.md). A peer's expert sum can reorder against one card's, which shows as rounding-level

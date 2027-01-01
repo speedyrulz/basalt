@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from serve.tool_calls import (CALL_END, CALL_START, FUNC_START, PARAM_END, THINK_END, THINK_QUOTE_WINDOW, Event,
+from serve.tool_calls import (CALL_END, CALL_START, FUNC_START, PARAM_END, PARAM_SCAN, THINK_END, THINK_QUOTE_WINDOW, Event,
                               ToolCall, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS, _decode_param, _may_reopen, _param_end_info,
                               _tail, _text_kinds, _tool_properties, call_end, hold_back, parse_tool_call)
 
@@ -354,7 +354,8 @@ class OutputParser(CodeTracker):
         self.sdeclared = {}
         self.spname = ""
         self.svstart = 0
-        self.pscan = [0, -1]         # _param_end_info's, for the value being read
+        self.pscan = list(PARAM_SCAN)   # _param_end_info's, for the value being read
+        self.cscan = [0, *PARAM_SCAN]   # call_end's, for the body so far
         self._call_parts = []
         self._call_has_end = False
         self._call_check = False
@@ -430,7 +431,7 @@ class OutputParser(CodeTracker):
                     self.sfirst = False
                     self.sp += b + 1
                     self.spname = pname
-                    self.pscan = [0, -1]
+                    self.pscan = list(PARAM_SCAN)
                     after_hdr = stripped[b + 1:]
                     text, null = _text_kinds(self.sdeclared.get(pname))
                     if text and not null:
@@ -453,8 +454,14 @@ class OutputParser(CodeTracker):
                     self._param_has_end = False
                     self._param_wait_tags = False
                     self._param_tail = ""
-                else:
+                elif "<parameter=".startswith(stripped) or "</function>".startswith(stripped):
                     return out          # a tag still arriving: wait
+                else:                   # text that is neither: skipped up to the next tag, as parse_tool_call skips it
+                    at = min((i for t in ("<parameter=", "</function>") if (i := stripped.find(t)) >= 0),
+                             default=len(stripped) - self._hold(stripped, ("<parameter=", "</function>")))
+                    self.sp += at
+                    if self._scan_tail is not None:
+                        self._scan_tail = stripped[at:]
             elif self.ss == "str":
                 if not final and self._scan_tail is not None and not self._param_has_end:
                     rest = self._scan_tail
@@ -467,7 +474,7 @@ class OutputParser(CodeTracker):
                         self.sval_started = True
                         self.svstart = self.sp
                     if PARAM_END not in rest:
-                        safe = len(rest) - self._hold(rest, (PARAM_END,))
+                        safe = len(rest) - self._hold(rest, (PARAM_END, self.call_close))
                         if safe > 0 and rest[safe - 1] == "\n":   # maybe the newline before </parameter>
                             safe -= 1
                         if safe > 0:
@@ -504,11 +511,11 @@ class OutputParser(CodeTracker):
                     continue
                 # Keep the close for the boundary check above, but never emit a call end token as
                 # argument text if it arrived before </parameter>. The complete call excludes it too.
-                if final and self.by_id and rest.endswith(self.call_close):
+                if final and rest.endswith(self.call_close):
                     safe = len(rest) - len(self.call_close)
                 else:
                     # an undecided </parameter> is held from its start
-                    safe = rest.find(PARAM_END) if end == -2 else len(rest) - self._hold(rest, (PARAM_END,))
+                    safe = rest.find(PARAM_END) if end == -2 else len(rest) - self._hold(rest, (PARAM_END, self.call_close))
                 if safe > 0 and rest[safe - 1] == "\n":   # maybe the newline before </parameter>
                     safe -= 1
                 if safe > 0:
@@ -565,7 +572,7 @@ class OutputParser(CodeTracker):
             tail += '"'
         elif self.ss == "raw":
             rest = self.buf[self.sp:]
-            if self.by_id:
+            if rest.endswith(self.call_close):
                 value = rest.removesuffix(self.call_close).rstrip().removeprefix("\n")
                 tail += json.dumps(_decode_param(value, self.sdeclared.get(self.spname)))
             else:
@@ -633,7 +640,7 @@ class OutputParser(CodeTracker):
         """Where the open call's body ends in self.buf (at its close tag); -1: not yet."""
         if self.by_id:
             return self.buf.find(self.call_close)
-        return call_end(self.buf, final=final)
+        return call_end(self.buf, final=final, scan=self.cscan)
 
     def _open_call(self, i: int) -> None:
         """Enter the call whose opening tag is at self.buf[i]."""

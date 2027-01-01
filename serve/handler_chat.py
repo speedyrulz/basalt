@@ -1,7 +1,6 @@
 """The chat routes: OpenAI chat completions, the Responses API and Anthropic messages."""
 from __future__ import annotations
 
-import json
 import time
 import uuid
 from contextlib import closing
@@ -20,7 +19,7 @@ from serve.api.responses import ResponsesError
 from serve.prompt import ContextOverflow, primed
 from serve.service import _debug_req
 from serve.api.structured import anthropic_format, check_format
-from serve.util.text import stop_strings
+from serve.util.text import json_utf8, stop_strings
 from serve.handler_body import _checked_max_tokens, _clean_log_token
 
 
@@ -72,7 +71,7 @@ class ChatRoutes:
                     self.wfile.write(b": keep-alive\n\n")      # SSE comment
                     self.wfile.flush()
                     continue
-                self.wfile.write(b"data: " + json.dumps(c, ensure_ascii=False).encode() + b"\n\n")
+                self.wfile.write(b"data: " + json_utf8(c) + b"\n\n")
                 if more is None or not more():
                     self.wfile.flush()
             self.wfile.write(b"data: [DONE]\n\n")
@@ -150,8 +149,7 @@ class ChatRoutes:
         last = time.monotonic()
 
         def send(e):
-            self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " +
-                             json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+            self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " + json_utf8(e) + b"\n\n")
 
         more = getattr(self.svc.engine, "has_buffered_token", None)
         try:
@@ -312,8 +310,7 @@ class ChatRoutes:
                     self.wfile.flush()
                     continue
                 name, e = item
-                self.wfile.write(f"event: {name}\n".encode() + b"data: " +
-                                 json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+                self.wfile.write(f"event: {name}\n".encode() + b"data: " + json_utf8(e) + b"\n\n")
                 if more is None or not more():
                     self.wfile.flush()
             self.wfile.flush()

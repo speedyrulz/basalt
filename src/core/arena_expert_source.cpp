@@ -274,7 +274,6 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
 }
 
 void ArenaExpertSource::close() {
-    map_.reset();
     if (arena_ != nullptr) {
         delete (PinnedArena*) arena_;
         arena_ = nullptr;
@@ -282,18 +281,6 @@ void ArenaExpertSource::close() {
     base_ = nullptr;
     blobs_ = 0;
     n_expert_ = 0;
-}
-
-void ArenaExpertSource::prefetch(int64_t layer, int64_t expert) {
-    if (!map_ || layer < 0 || expert < 0 || expert >= n_expert_) return;
-    map_.prefetch(layout_.blob_offset(layer, expert), layout_.blob_size(layer, expert));
-}
-
-// Only the pages wholly inside the blob: a page shared with a neighbour the CPU may still read stays (see
-// MappedFile::release).
-uint64_t ArenaExpertSource::release(int64_t layer, int64_t expert) {
-    if (!map_ || layer < 0 || expert < 0 || expert >= n_expert_) return 0;
-    return map_.release(layout_.blob_offset(layer, expert), layout_.blob_size(layer, expert));
 }
 
 bool ArenaExpertSource::pinned(int64_t layer, int64_t expert) const {

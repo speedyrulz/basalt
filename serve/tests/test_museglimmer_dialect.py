@@ -724,6 +724,19 @@ class QuotedMarkers(unittest.TestCase):
                 with self.subTest(char=ord(char), chunk=chunk):
                     self.assertEqual(merged(parse_written(reply, chunk)), [("reasoning", value), ("content", value)])
 
+    def test_a_call_read_whole_is_searched_once(self):
+        value = "x" * 300 + "</atem:function_calls" + "\n assistant to=user " + "y" * 300
+        reply = (" to=get_weather" + M_MESSAGE + '<atem:function_calls>\n<atem:invoke name="get_weather">\n'
+                 '<atem:parameter name="city">' + value + "</atem:parameter>\n</atem:invoke>\n")
+        whole = reply + "</atem:function_calls>" + M_EOT
+        for cut in range(len(whole) + 1):
+            p = GlimmerParser(tools=WEATHER, stream_tools=False)
+            events = p.feed(whole[:cut]) + p.feed(whole[cut:]) + p.finish()
+            self.assertEqual([e.call.arguments for e in events if e.kind == "tool_call"], [{"city": value}], cut)
+        p = GlimmerParser(tools=WEATHER, stream_tools=False)
+        p.feed(reply)
+        self.assertGreater(p.searched, len(p.buf) - len("</atem:function_calls>"))
+
     def test_private_use_characters_in_tool_values(self):
         value = "x\U000f2602\U000f2603\U000f2604\U000f2605y"
         reply = (' to=get_weather' + M_MESSAGE + '<atem:invoke name="get_weather">'

@@ -425,6 +425,32 @@ bool pread_exact(int fd, void* buf, size_t n, off_t off) {
     }
     return true;
 }
+
+/// Takes the volume's room for every byte of an open, sized file, in which a write through a mapping is otherwise fatal
+/// once the volume is full. Where the file system cannot reserve, the room is only checked.
+bool reserve_blocks(int fd, uint64_t file_bytes, std::string& why) {
+    struct stat st{};
+    struct statvfs vol{};
+    if (fstat(fd, &st) == 0 && fstatvfs(fd, &vol) == 0 && vol.f_blocks != 0) {
+        const uint64_t held = (uint64_t) st.st_blocks * 512;
+        const uint64_t need = file_bytes > held ? file_bytes - held : 0;
+        // checked first: a reservation that fails may have filled the volume by then
+        if (need > 0 && (uint64_t) vol.f_bavail < (need - 1) / vol.f_frsize + 1) {
+            char b[128];
+            std::snprintf(b, sizeof b, "it needs %.2f GiB more and its volume has %.2f GiB free", (double) need / 1073741824.0,
+                          (double) vol.f_bavail * (double) vol.f_frsize / 1073741824.0);
+            why = b;
+            return false;
+        }
+    }
+    while (fallocate(fd, 0, 0, (off_t) file_bytes) != 0) {
+        if (errno == EINTR) continue;
+        if (errno == EOPNOTSUPP || errno == ENOSYS) return true;
+        why = std::strerror(errno);
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& note, const std::string& shared_file,
@@ -459,6 +485,7 @@ static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& n
         }
 
         const bool fresh = st.st_size == 0;
+        bool filled = false;
         if (fresh) {
             while (ftruncate(fd, (off_t) file_bytes) != 0) {
                 if (errno == EINTR) continue;
@@ -506,6 +533,14 @@ static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& n
                 note = b;
                 return nullptr;
             }
+            filled = hdr.filled_hash != 0;
+        }
+        std::string why;
+        if (!filled && !reserve_blocks(fd, file_bytes, why)) {
+            if (fresh && ftruncate(fd, 0) != 0) {}
+            close(fd);
+            note = "cannot reserve shared arena " + shared_file + ": " + why;
+            return nullptr;
         }
 
         void* map = mmap(nullptr, (size_t) file_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);

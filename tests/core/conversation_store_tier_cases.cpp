@@ -1,7 +1,9 @@
 // tests/core/conversation_store_tier_cases.cpp - conversation_store_test cases for the tiers: a write within a write, the RAM tier to
-// the store, K/V left in files, read buffers lost and the compressed and fp16 pooled rows.
+// the store, K/V left in files, read buffers lost, files that do not open and the compressed and fp16 pooled rows.
 #include "conversation_store_fixture.hpp"
 #include "../../src/core/conversation_store_format.hpp"
+#include "../platform/thread_limit.hpp"
+#include "../platform/unopened_file.hpp"
 
 using namespace basalt::core;
 
@@ -308,7 +310,75 @@ void read_without_buffers(const std::string& dir, uint64_t id) {
     CHECK(ConversationStoreFixture::lose_read_buffers(st) > 0);
     check_kv_read(st, m);
     CHECK(st.stats().files == 1 && st.stats().dropped == 0);
+    // at the process's thread limit the threads there are, or the caller alone, read it
+    for (const int spare : {0, 2}) {
+        spare_threads = spare;
+        got = {};
+        const bool loaded = st.load(m, got, err);
+        spare_threads = -1;
+        CHECK(loaded && same_state(got.live, x.live) && same_kv(got.kv, x.kv));
+    }
     remove_dir(dir);
+}
+
+// A stored file that is there and does not open is no bad one: a load with no descriptor left, an open() and another
+// store's clean-up leave the conversation whole.
+void unopened_files_stay(const std::string& dir, uint64_t id) {
+    if (!kFilesStayClosed) return;
+    std::string err;
+    std::vector<int32_t> ids;
+    const SavedConversation x = shaped(kShapes[0], ids);
+    const std::vector<int32_t> p = prompt_at(ids, ids.size());
+    size_t files = 0, count = 0;
+    {
+        Store st;
+        CHECK(st.open(dir, id, 1ull << 30, err));
+        CHECK(st.put(SavedConversation(x), 1ull << 30));
+        st.flush();
+        dir_bytes(dir, &files);
+        const auto m = st.best(p.data(), p.size(), {}, 0);
+        SavedConversation got;
+        {
+            const SpareDescriptors two(2);   // the conversation's file and one of its parts
+            CHECK(!st.load(m, got, err) && err.find("cannot open") != std::string::npos);
+        }
+        dir_bytes(dir, &count);
+        CHECK(count == files && st.stats().files == 1 && st.stats().dropped == 0);
+        CHECK(st.load(m, got, err) && same_state(got.live, x.live) && same_kv(got.kv, x.kv));
+    }
+    std::vector<basalt::platform::DirFile> listed;
+    CHECK(basalt::platform::list_files(dir, listed));
+    std::string name;
+    for (const auto& f : listed)
+        if (name_kind(f.name, hex16(id) + "-") == NameKind::kConversation) name = f.name;
+    {
+        const ClosedFile closed(dir + "/" + name);
+        Store st;
+        CHECK(!st.open(dir, id, 1ull << 30, err) && err.find("cannot open") != std::string::npos);
+    }
+    dir_bytes(dir, &count);
+    CHECK(count == files);
+    // stored by another process since this one looked: its blocks are not this one's to remove
+    const std::string shared = dir + "-shared";
+    {
+        const ClosedFile before(dir + "/" + name);   // ahead of the store: its writer thread cannot open it either
+        Store st;
+        CHECK(st.open(shared, id, 1ull << 30, err));
+        for (const auto& f : listed)
+            if (f.name.ends_with(".bcs")) CHECK(basalt::platform::rename_replace(dir + "/" + f.name, shared + "/" + f.name));
+        std::vector<int32_t> other_ids;
+        CHECK(st.put(shaped(kShapes[1], other_ids), 1ull << 30));
+        st.flush();
+        const ClosedFile moved(shared + "/" + name);   // opens again after this
+    }
+    {
+        Store st;
+        SavedConversation got;
+        CHECK(st.open(shared, id, 1ull << 30, err) && st.stats().files == 2);
+        CHECK(st.load(st.best(p.data(), p.size(), {}, 0), got, err) && same_kv(got.kv, x.kv));
+    }
+    remove_dir(dir);
+    remove_dir(shared);
 }
 
 // A read that finds a bad K/V block after clear(): the block goes, and so does another conversation that shares it.

@@ -399,6 +399,17 @@ constexpr FlagRange kRanges[] = {
     {0x0F0000, 0x80}, {0x0FFFFE, 0x01}, {0x100000, 0x80}, {0x10FFFE, 0x01}, {0x110000, 0x00},
 };
 
+// The zeros of \p{Nd}: each script's ten decimal digits follow one another.
+constexpr uint32_t kDecimalZeros[] = {
+    0x000030, 0x000660, 0x0006F0, 0x0007C0, 0x000966, 0x0009E6, 0x000A66, 0x000AE6, 0x000B66, 0x000BE6,
+    0x000C66, 0x000CE6, 0x000D66, 0x000DE6, 0x000E50, 0x000ED0, 0x000F20, 0x001040, 0x001090, 0x0017E0,
+    0x001810, 0x001946, 0x0019D0, 0x001A80, 0x001A90, 0x001B50, 0x001BB0, 0x001C40, 0x001C50, 0x00A620,
+    0x00A8D0, 0x00A900, 0x00A9D0, 0x00A9F0, 0x00AA50, 0x00ABF0, 0x00FF10, 0x0104A0, 0x010D30, 0x011066,
+    0x0110F0, 0x011136, 0x0111D0, 0x0112F0, 0x011450, 0x0114D0, 0x011650, 0x0116C0, 0x011730, 0x0118E0,
+    0x011950, 0x011C50, 0x011D50, 0x011DA0, 0x011F50, 0x016A60, 0x016AC0, 0x016B50, 0x01D7CE, 0x01D7D8,
+    0x01D7E2, 0x01D7EC, 0x01D7F6, 0x01E140, 0x01E2F0, 0x01E4F0, 0x01E950, 0x01FBF0,
+};
+
 bool is_white_space(uint32_t c) {
     return (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
            c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
@@ -411,6 +422,8 @@ std::vector<uint16_t> build_table() {
         for (uint32_t c = kRanges[i].first; c < kRanges[i + 1].first; ++c) t[c] = kRanges[i].second;
     for (uint32_t c = 0; c < 0x3001; ++c)
         if (is_white_space(c)) t[c] = (uint16_t) (t[c] | kWhitespace);
+    for (const uint32_t zero : kDecimalZeros)
+        for (uint32_t c = zero; c < zero + 10; ++c) t[c] = (uint16_t) (t[c] | kDecimal);
     return t;
 }
 
@@ -575,58 +588,47 @@ size_t emit_digits_left3(const uint8_t* s, size_t size, const uint16_t* table,
     return q;
 }
 
-size_t emit_digits_right3(const uint8_t* s, size_t size, const uint16_t* table,
-                          size_t start, size_t next_pos, std::vector<size_t>& ends) {
-    size_t q = next_pos;
-    if (next_pos == start + 1) {
-        while (q < size && is_ascii_digit(s[q])) ++q;
-        if (q >= size || s[q] < 0x80) {
-            size_t p = start;
-            const size_t lead = (q - start) % 3;
-            if (lead != 0) {
-                p += lead;
-                ends.push_back(p);
-            }
-            while (p < q) {
-                p += 3;
-                ends.push_back(p);
-            }
-            return q;
+// A \p{N} run from `start`: each run of decimal digits in it in groups of 3 from the right, what lies between them whole.
+size_t emit_numbers_right3(const uint8_t* s, size_t size, const uint16_t* table, size_t start,
+                           std::vector<size_t>& ends) {
+    size_t q = start;
+    while (q < size && is_ascii_digit(s[q])) ++q;
+    if (q > start && (q >= size || s[q] < 0x80)) {
+        size_t p = start;
+        const size_t lead = (q - start) % 3;
+        if (lead != 0) {
+            p += lead;
+            ends.push_back(p);
         }
-    }
-    size_t count = (next_pos == start + 1) ? (q - start) : 1;
-    while (q < size) {
-        const uint8_t nb = s[q];
-        if (nb < 0x80) {
-            if (!is_ascii_digit(nb)) break;
-            ++q;
-        } else {
-            size_t len = 0;
-            const uint32_t c = decode_cp(s, size, q, len);
-            if (!(table[c] & kNumber)) break;
-            q += len;
+        while (p < q) {
+            p += 3;
+            ends.push_back(p);
         }
-        ++count;
+        return q;
     }
-    const size_t lead = count % 3;
-    size_t step = lead != 0 ? lead : 3;
     size_t p = start;
-    size_t rem = count;
-    while (rem > 0) {
-        for (size_t k = 0; k < step; ++k) {
-            if (s[p] < 0x80) {
-                ++p;
-            } else {
-                size_t len = 0;
-                (void) decode_cp(s, size, p, len);
-                p += len;
-            }
+    while (p < size) {
+        size_t next = p;
+        const uint16_t kind = peek_flags(s, size, table, p, next) & (kNumber | kDecimal);
+        if (!(kind & kNumber)) break;
+        size_t count = 0;
+        q = p;
+        while (q < size && (peek_flags(s, size, table, q, next) & (kNumber | kDecimal)) == kind) {
+            q = next;
+            ++count;
         }
-        ends.push_back(p);
-        rem -= step;
-        step = 3;
+        if (kind & kDecimal) {
+            for (; count > 0; --count) {
+                (void) peek_flags(s, size, table, p, next);
+                p = next;
+                if (count % 3 == 1) ends.push_back(p);
+            }
+        } else {
+            p = q;
+            ends.push_back(p);
+        }
     }
-    return q;
+    return p;
 }
 
 template <bool RightAlignDigits, bool ResplitCjk, bool GroupUnmatched>
@@ -693,7 +695,7 @@ void pretok_cjk_stream(const char* text, size_t size, std::vector<size_t>& ends)
             if (fl0 & kNumber) {
                 flush_gap(pos);
                 if constexpr (RightAlignDigits) {
-                    pos = emit_digits_right3(s, size, table, pos, pos + 1, ends);
+                    pos = emit_numbers_right3(s, size, table, pos, ends);
                 } else {
                     pos = emit_digits_left3(s, size, table, pos + 1, ends);
                 }
@@ -755,7 +757,7 @@ void pretok_cjk_stream(const char* text, size_t size, std::vector<size_t>& ends)
             if (fl0 & kNumber) {
                 flush_gap(pos);
                 if constexpr (RightAlignDigits) {
-                    pos = emit_digits_right3(s, size, table, pos, pos + len0, ends);
+                    pos = emit_numbers_right3(s, size, table, pos, ends);
                 } else {
                     pos = emit_digits_left3(s, size, table, pos + len0, ends);
                 }

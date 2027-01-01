@@ -5,11 +5,13 @@ import json
 import random
 import threading
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
 from serve.engine.mock import MockEngine
-from serve.frontend import openai_to_messages
+from serve.frontend import ChatTemplate, openai_to_messages
+from serve.handler import serve
 from serve.models import dialect_for, gemma4
 from serve.models.gemma4 import (BOS, CALL, CALL_END, CHANNEL, CLOSE, END_TURN, EOS, HEAD, IMAGE, IMAGE_END, IMAGE_PAD,
                                  OWN_TOKENS, QUOTE, RESPONSE, Gemma4, Gemma4Parser)
@@ -82,6 +84,46 @@ def call(name, body):
 class Reference(unittest.TestCase):
     """The template under the server's Jinja settings renders as the model's chat template is written."""
 
+    def test_a_required_that_is_no_list_names_no_parameter(self):
+        def tools(extra, **leaf):
+            inner = {"type": "object", "properties": {"required": {"type": "string", **leaf}}, **extra}
+            return [{"name": "f", "description": "d", "parameters": {
+                "type": "object", "properties": {"o": inner, "a": {"type": "array", "items": {
+                    **inner, "default": {"required": True}}}}, **extra}}]
+        want = render([USER], tools({}))
+        self.assertIn("required:{type:", want)          # the parameter of that name
+        self.assertIn('default:{<|"|>required<|"|>:true}', want)
+        for bad in (True, False, 1, 1.5, "required", None):
+            self.assertEqual(render([USER], tools({"required": bad})), want, bad)
+            self.assertEqual(render([USER], tools({}, required=bad)), want, bad)
+        self.assertEqual(render([USER], tools({"required": ["required"]})).count('required:[<|"|>required<|"|>]'), 3)
+        # a name of that spelling in any other map stays, and so does a value the schema only quotes
+        for key, held in (("$defs", {"required": {"type": "boolean"}}), ("patternProperties", {"required": {"type": "integer"}}),
+                          ("dependentSchemas", {"required": {"minProperties": 2}}), ("x-note", {"required": True})):
+            text = render([USER], tools({key: held, "required": True}))
+            self.assertIn(f'{key}:{{<|"|>required<|"|>:', text, key)
+            self.assertEqual(text, render([USER], tools({key: held})), key)
+        # an object with no properties: the template reads its other keys as its parameters
+        for bad in (True, 1, "required"):
+            bare = {"type": "object", "additionalProperties": {"type": "object", "required": bad, "properties": {}}}
+            want = render([USER], [{"name": "f", "parameters": {"type": "object", "properties": {"o": {
+                **bare, "additionalProperties": {"type": "object", "properties": {}}}}}}])
+            self.assertEqual(render([USER], [{"name": "f", "parameters": {"type": "object", "properties": {"o": bare}}}]), want)
+        for kind, tool in (("chat/completions", {"type": "function", "function": tools({"required": True})[0]}),
+                           ("messages", {"name": "f", "input_schema": tools({"required": True})[0]["parameters"]}),
+                           ("responses", {"type": "function", **tools({"required": True})[0]})):
+            server = serve(service("ok"), port=0)
+            try:
+                body = {"model": "gemma", "max_tokens": 50, "tools": [tool],
+                        **({"input": "hi"} if kind == "responses" else {"messages": [USER]})}
+                with urllib.request.urlopen(urllib.request.Request(
+                        f"http://127.0.0.1:{server.server_address[1]}/v1/{kind}", json.dumps(body).encode(),
+                        {"Content-Type": "application/json"}), timeout=30) as r:
+                    self.assertIn(b"ok", r.read(), kind)
+            finally:
+                server.shutdown()
+                server.server_close()
+
     def test_a_question(self):
         self.assertEqual(render([USER]), THINK + "<turn|>\n" + TURN_USER + "<|turn>model\n")
 
@@ -93,6 +135,29 @@ class Reference(unittest.TestCase):
         self.assertEqual(render(msgs), THINK + "Be brief.<turn|>\n" + TURN_USER + "<|turn>model\n")
         self.assertEqual(render(msgs, enable_thinking=False),
                          BOS + "<|turn>system\nBe brief.<turn|>\n" + TURN_USER + "<|turn>model\n" + EMPTY)
+
+    def test_a_long_conversation_renders_in_linear_steps(self):
+        turn = [USER, {"role": "assistant", "content": "", "tool_calls": [
+                    {"function": {"name": "f", "arguments": {}}}, {"function": {"name": "f", "arguments": {"n": 1}}}]},
+                {"role": "tool", "content": "one"}, {"role": "tool", "content": "two"}, {"role": "assistant", "content": "ok"}]
+        written = ChatTemplate(OFFICIAL)
+        steps = []
+        for turns in (10, 20):
+            template, seen = Gemma4().template(OFFICIAL), []
+
+            def counted(*args):
+                for i in range(*args):
+                    seen.append(i)
+                    yield i
+            msgs, plain = turn * turns, Gemma4().template(OFFICIAL)
+            plain.inner = written
+            template.inner.template.globals["range"] = counted
+            for kwargs in ({}, {"enable_thinking": True}, {"preserve_thinking": True}):
+                for end in range(len(turn)):            # the conversation ending on each kind of message
+                    part = msgs[:len(msgs) - end]
+                    self.assertEqual(template.render(part, tools=TOOLS, **kwargs), plain.render(part, tools=TOOLS, **kwargs))
+            steps.append(len(seen))
+        self.assertLess(steps[1], 2.2 * steps[0])
 
     def test_a_conversation_drops_earlier_thinking(self):
         msgs = [USER, {"role": "assistant", "content": "Hello.", "reasoning_content": "old thoughts"},
@@ -434,6 +499,16 @@ class Parse(unittest.TestCase):
             got = merged(parse(call("f", "x:[" + json.dumps(item) + "]"), 3, tools=[{"name": "f", "parameters": {}}]))
         self.assertEqual(got[-1], ("call", "f", {"x": [item]}))
         self.assertEqual(decode.call_count, 1)
+
+    def test_a_long_wrapped_string_in_a_list_is_searched_once(self):
+        items = ['say "hi" \\ <|x|> 😀\n' * 20, "", "b"]
+        reply = call("f", "x:[" + ",".join(QUOTE + x + QUOTE for x in items) + "]")
+        for stream in (True, False):
+            for chunk in (None, 1, 3, 7):
+                with mock.patch("serve.models.gemma4._scalar", wraps=gemma4._scalar) as scalar:
+                    got = merged(parse(reply, chunk, tools=[{"name": "f", "parameters": {}}], stream_tools=stream))
+                self.assertEqual(got[-1], ("call", "f", {"x": items}), (stream, chunk))
+                self.assertLessEqual(scalar.call_count, len(items) * len(QUOTE), (stream, chunk))   # each string once, and its marks as they arrive
 
     def test_truncated_and_aborted_long_string_tool_argument(self):
         # Truncated mid-string (and mid-QUOTE): the call stays open where the string was cut.

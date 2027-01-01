@@ -18,28 +18,33 @@ On Windows or Linux send `POST /pause` with `{"unload":true}`. New inference and
 Check `unload` even on HTTP 200. A `busy` value means previously admitted work may still use GPU resources.
 Wait for outstanding requests to drain and retry until `unloaded` or `not loaded`. Remain paused throughout
 external GPU use. Send `POST /wake` with `{}` to resume admission. Weights reload on demand.
-Unloading discards live engine state.
+Unloading discards live engine state. With [`--web-port`](#the-page-on-its-own-port---web-port), `/pause` and `/wake` are on the
+page's port, not the API's.
 
 ## Concurrent requests
 
-A model of several slots runs one request at a time unless `--max-running N` (config `"max-running"`) asks for more, up to its most
-slots (64): vLLM's `max_num_seqs`. `--max-running 1` is the same as leaving it out. It makes the N slots from its KV pool while the pool still holds one conversation of the whole
-`--max-context`, on one card or several alike, and admits a request when the pool backs its prompt; further requests wait in arrival
-order. A start pays for the N it is given: the batch windows and the slots' shared buffers are sized for N slots' rows, so 8 slots
-reserve less than 64 and one slot reserves least (the start log's expert cache or KV pool line is larger by what that leaves). One long agent session can hold most of the pool while short requests run beside it, and a
-lone request reaches the whole context as a single slot does; the start log's `KV pool` line states the pool's size and the positions
-it holds. When the pool runs short, idle conversations move to the conversation cache first (the longest idle first), then a new request
-waits for a running one to end, and a running slot that cannot grow is preempted (its cells go to RAM and come back as they were).
-`--kv-pool` (config `"kv-pool"`) sets how much of the pool is held from start. `on` (the default) grows and shrinks the pool with its
-conversations. `--kv-pool N` (a count of tokens: `300000`, `300k` or `1M`; k is x1000, M is x1000000) allocates the KV of N tokens at start
-and holds it until exit, a floor: above N the pool grows and shrinks as with `on`, never below N. `--kv-pool full` holds everything the
-pool could need, `--max-running` x `--max-context`, all allocated at start and never trimmed: no slot waits for room or parks, at N times the
-KV, and the process's VRAM stays flat. `--max-context` still caps every conversation, whatever N is. A start whose floor does not fit is
-refused with the numbers and the largest N that does (with that N the start runs). A floor held from start is VRAM the expert tier does not get:
-a small one fits the room the tier leaves for prompts and caches and changes nothing else, a larger one makes the tier smaller (the
-start log says by how much). Qwen4 and Qwen3.8-Flash-Next hold the floor at the end of the start, once the expert cache is placed: a floor
-that fits the VRAM left free beside the cache changes nothing else, a larger one takes the cache's last slots, as the conversations it
-stands for would (the start log says how many), and one that does not fit is refused there.
+A model of several slots runs one request at a time unless `--max-running N` (config `"max-running"`) asks for more, up to its most slots (64): vLLM's `max_num_seqs`.
+A request waits, in arrival order, until the KV pool backs its prompt. `--kv-pool` (config `"kv-pool"`) sets how much of that pool is held from start:
+
+| Setting | Held from start | VRAM cost | Choose it for |
+| --- | --- | --- | --- |
+| `--max-running N` | batch windows and shared buffers for N slots | grows with N: 8 slots reserve less than 64, one slot reserves least | N requests at once; `1` is the same as leaving it out |
+| `--kv-pool on` (default) | nothing: the pool grows and shrinks with its conversations | what the conversations hold | most servers |
+| `--kv-pool N` | the KV of N tokens, until exit: a floor the pool never goes below | that KV, which the expert tier does not get | room for N tokens that is always there |
+| `--kv-pool full` | `--max-running` x `--max-context`, never trimmed | N times the KV of one context, flat | no slot ever waiting for room or parking |
+
+- `--max-context` still caps every conversation, whatever N is.
+- A start whose floor does not fit is refused with the numbers and the largest N that does (with that N the start runs).
+- When the pool runs short, idle conversations move to the conversation cache first (the longest idle first), then a new request waits for a running one to end, and a running slot that cannot grow is preempted (its cells go to RAM and come back as they were).
+
+<details><summary>How the KV pool is sized</summary>
+
+- **Slots:** `--max-running 1` is the same as leaving it out. It makes the N slots from its KV pool while the pool still holds one conversation of the whole `--max-context`, on one card or several alike, and admits a request when the pool backs its prompt; further requests wait in arrival order. A start pays for the N it is given: the batch windows and the slots' shared buffers are sized for N slots' rows, so 8 slots reserve less than 64 and one slot reserves least (the start log's expert cache or KV pool line is larger by what that leaves).
+- **Long and short requests:** One long agent session can hold most of the pool while short requests run beside it, and a lone request reaches the whole context as a single slot does; the start log's `KV pool` line states the pool's size and the positions it holds.
+- **What is held from start:** `--kv-pool` (config `"kv-pool"`) sets how much of the pool is held from start. `on` (the default) grows and shrinks the pool with its conversations. `--kv-pool N` (a count of tokens: `300000`, `300k` or `1M`; k is x1000, M is x1000000) allocates the KV of N tokens at start and holds it until exit, a floor: above N the pool grows and shrinks as with `on`, never below N. `--kv-pool full` holds everything the pool could need, `--max-running` x `--max-context`, all allocated at start and never trimmed: no slot waits for room or parks, at N times the KV, and the process's VRAM stays flat.
+- **What a floor costs:** A floor held from start is VRAM the expert tier does not get: a small one fits the room the tier leaves for prompts and caches and changes nothing else, a larger one makes the tier smaller (the start log says by how much). Qwen4 and Qwen3.8-Flash-Next hold the floor at the end of the start, once the expert cache is placed: a floor that fits the VRAM left free beside the cache changes nothing else, a larger one takes the cache's last slots, as the conversations it stands for would (the start log says how many), and one that does not fit is refused there.
+
+</details>
 
 A request's tokens are the same alone and batched (greedy) when every routed expert is computed on one side: all on the GPU
 (Qwen4-35B-A3B resident) or all on the CPU. With experts split between VRAM and RAM (an expert cache, the CPU pool, the PCIe
@@ -89,19 +94,31 @@ the client sends back unchanged continues them even when the model wrote it in o
 
 ### Session affinity
 
-With several slots, a request that names its session goes to the slot that session's conversation sits in, so the next turn continues
-the K/V already there. A text turn that omits the previous reply's thinking still prefers its session's slot when it
-keeps the latest turn checkpoint. Sharing only the system prompt does not suffice.
-The session is the first of these headers that is set, then the request body's `session_id`: `x-llm-flow-id`,
-`x-claude-code-session-id`, `x-session-id`, `x-session-affinity`, `x-grok-conv-id`, `x-grok-session-id`. A request with none picks a
-slot by the longest shared prefix, then the least recently used; a conversation more than twice as long as that prefix keeps its slot while another one the request may take, the session's own included, is empty, or holds next to nothing beyond the prefix and taking it costs far less. A session may hold several slots: a client may send one session id for a
-session and its parallel subagents (Claude Code's `x-claude-code-session-id`, OpenCode's `X-Session-Id` and `x-session-affinity`, which
-name the parent session), and each conversation keeps the slot its K/V is in. A request that continues none of the session's own slots
-takes an unowned one first (but see the rule for a much longer conversation above), then an empty idle slot before displacing one of its own conversations.
-A request without a session that takes an owned slot clears its previous session binding.
-If a parallel agent shares only a short prefix with a long conversation, it can take a shorter slot from an older session that is entirely idle and has another slot left.
+With several slots, a request that names its session goes to the slot that session's conversation sits in, so the next turn continues the K/V already there.
 With `--max-running` above 1, agents cycling through more conversations than slots may have to read most of a displaced conversation again.
 If RAM permits, give displaced conversations a [RAM budget](configuration/index.md#conversation-cache) with `--conversation-cache-mib` (default 0, off).
+
+The session is the first of these that is set:
+
+1. the headers named by [`--session-headers`](configuration/index.md#server), in their order
+2. `x-opencode-session-id`
+3. `x-opencode-session`
+4. `x-llm-flow-id`
+5. `x-claude-code-session-id`
+6. `x-session-id`
+7. `x-session-affinity`
+8. `x-grok-conv-id`
+9. `x-grok-session-id`
+10. the request body's `session_id`
+
+<details><summary>How a slot is picked</summary>
+
+- **No session:** A request with none picks a slot by the longest shared prefix, then the least recently used; a conversation more than twice as long as that prefix keeps its slot while another one the request may take, the session's own included, is empty, or holds next to nothing beyond the prefix and taking it costs far less. A request without a session that takes an owned slot clears its previous session binding.
+- **Text turns:** A text turn that omits the previous reply's thinking still prefers its session's slot when it keeps the latest turn checkpoint. Sharing only the system prompt does not suffice.
+- **Several slots:** A session may hold several slots: a client may send one session id for a session and its parallel subagents (Claude Code's `x-claude-code-session-id`, OpenCode's `X-Session-Id` and `x-session-affinity`, which name the parent session), and each conversation keeps the slot its K/V is in. A request that continues none of the session's own slots takes an unowned one first (but see the rule for a much longer conversation above), then an empty idle slot before displacing one of its own conversations.
+- **Parallel agents:** If a parallel agent shares only a short prefix with a long conversation, it can take a shorter slot from an older session that is entirely idle and has another slot left.
+
+</details>
 
 ### Prompts beside decoding slots
 
@@ -244,12 +261,15 @@ no line when it parks (DeepSeek) shows them after its first restore, without evi
 ## The page on its own port: `--web-port`
 
 `--web-port N` puts the page on a listener of its own (`--web-host`, default `127.0.0.1`), so the APIs
-can be published (a tunnel, `--host 0.0.0.0`) while the page stays on this PC. The page's port serves the page, `/web/*`,
-the fonts, `/api-monitor`, `/status`, the page's data (`/api/state/stream`, `/api/logs`, `/api/monitor`, the chat's routes) and
-the model controls (`/load`, `/unload`, `/sleep`, `/wake`, `/v1/load`, `/v1/unload`, `/models/load`, `/models/unload`,
-`/v1/vram`, `/v1/trace`, `/v1/cache/clear`, `/api/pricing`, `/api/totals-reset`). `--port` serves everything else: `/v1/*`, the Anthropic
-paths, Kobold, the tokenizer routes, `/metrics`, `/props`, `/slots`. Each answers 404 for the other's routes;
-`/health` and `/api/health` answer on both. `--api-key` guards both as on one port: the page loads without it, its data
+can be published (a tunnel, `--host 0.0.0.0`) while the page stays on this PC. Each port answers 404 for the other's routes:
+
+| Answers on | Routes |
+| --- | --- |
+| the page's port only | the page, `/web/*`, the fonts, `/api-monitor`, `/status`; the page's data (`/api/state/stream`, `/api/logs`, `/api/logs/stream`, `/api/monitor`, `/api/monitor/clear`, `/api/pricing`, `/api/totals-reset`); the chat's routes (`/api/docs/*`, `/api/salty/*`) and the config editor's (`/api/config/*`); the model controls (`/load`, `/unload`, `/sleep`, `/wake`, `/pause`, `/v1/load`, `/v1/unload`, `/models/load`, `/models/unload`, `/v1/vram`, `/v1/trace`, `/v1/cache/clear`) |
+| `--port` only | everything else: the rest of `/v1/*`, the Anthropic paths, Kobold, the tokenizer routes, `/metrics`, `/props`, `/slots` |
+| both | `/health`, `/api/health`, `/openapi.json`, `/docs`, `/redoc` |
+
+`--api-key` guards both as on one port: the page loads without it, its data
 needs it. The chat, Salty and the Benchmark call `--port` at the host the browser opened the page by (or at `--host` when
 that is one address other than `--web-host`), and the API port lets the page in through CORS without a `--cors-origin`.
 `--open` opens the page's port. A port in use stops the start, naming its flag, and so do `--web-port` equal to `--port`
@@ -257,17 +277,16 @@ and `--web-host` without `--web-port`.
 
 ## Parked conversations hold their RAM
 
-The tier `--conversation-cache-mib` parks conversations in is ordinary host memory, and left alone the OS compresses it to swap the
-moment the machine needs room: the resident expert copy is page-locked through the driver and the checkpoint pool is page-locked for
-its device copies, so parked K/V was the one large host region here that reclaim was free to take. On a 59 GiB box serving one
-220k-token chat beside a 24 GiB resident expert copy, 8.63 of the engine's own 10.64 GiB in swap were parked K/V, and each conversation
-switch came back as 0.45-0.81 GiB/s of major faults for a few seconds (peak 212k pages/s), with memory pressure `full` at up to 33 %
-and the audio daemons faulting beside it. By default, parked K/V is page-locked for as long as it stays parked, up to the tier's own size less
-whatever the RAM budget will not spare, and the lock goes back the moment that conversation is restored, evicted or cleared, so the
-locked total follows the parked set. A range the OS refuses (`RLIMIT_MEMLOCK`, or RAM already committed elsewhere) simply stays
-pageable: the conversation parks identically, only slower to bring back, and the park line names the tier's page-locked
-total beside the bytes it parked. The cost is explicit: reclaim goes to the model's page cache instead, so a cold prefill waits on the disk a little
-more. Use `--conversation-cache-page-lock off` to leave parked K/V pageable without disabling the RAM cache.
+By default the RAM of parked conversations (`--conversation-cache-mib`) is page-locked, so the OS cannot swap it out and a parked chat comes back fast.
+The cost is explicit: reclaim goes to the model's page cache instead, so a cold prefill waits on the disk a little more. Use `--conversation-cache-page-lock off` to leave parked K/V pageable without disabling the RAM cache.
+
+<details><summary>Why it is locked, and how much</summary>
+
+- **Why:** The tier `--conversation-cache-mib` parks conversations in is ordinary host memory, and left alone the OS compresses it to swap the moment the machine needs room: the resident expert copy is page-locked through the driver and the checkpoint pool is page-locked for its device copies, so parked K/V was the one large host region here that reclaim was free to take. On a 59 GiB box serving one 220k-token chat beside a 24 GiB resident expert copy, 8.63 of the engine's own 10.64 GiB in swap were parked K/V, and each conversation switch came back as 0.45-0.81 GiB/s of major faults for a few seconds (peak 212k pages/s), with memory pressure `full` at up to 33 % and the audio daemons faulting beside it.
+- **How much:** By default, parked K/V is page-locked for as long as it stays parked, up to the tier's own size less whatever the RAM budget will not spare, and the lock goes back the moment that conversation is restored, evicted or cleared, so the locked total follows the parked set.
+- **When the OS refuses:** A range the OS refuses (`RLIMIT_MEMLOCK`, or RAM already committed elsewhere) simply stays pageable: the conversation parks identically, only slower to bring back, and the park line names the tier's page-locked total beside the bytes it parked.
+
+</details>
 
 A parked conversation destroyed to make room is logged with its size and what ran short: the tier's conversation count
 (`--conversation-cache-slots`, or the slots' own limit for an idle slot's), its byte budget (`--conversation-cache-mib`) or the host's free RAM. With no tier
@@ -277,9 +296,10 @@ on, the one kept is logged when a newer one replaces it. Its next turn may read 
 
 Off at 0. With a budget, conversations of at least 8,192 tokens are written to `conversations` in the model's cache folder when they leave
 RAM, a session, or at exit. All checkpoints in each saved conversation stay on disk until eviction. Files are bound to the model and settings
-they were made with, and checked by hash; a bad file is deleted. The folder is capped by the budget (least recently used first), and a
-write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
-A model that goes to sleep writes its conversations first.
+they were made with, and checked by hash; a bad file is deleted, one that cannot be opened is kept. The folder is capped by the budget
+(least recently used first), and a write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
+A model that goes to sleep writes its conversations first. At exit the conversations in RAM are written from there, whatever
+`conversation-cache-disk-queue-mib` is; when the budget cannot hold them all, the latest are kept.
 
 The disk budget and the write queue have separate limits. `--conversation-cache-disk-queue-mib` (default 4096)
 caps the RAM held by all queued snapshots, including the one being written. A whole snapshot must fit in the
@@ -290,21 +310,24 @@ RAM and disk space are available. The limit reserves no memory.
 Zero disables queueing; a supported session still writes directly over the queue cap unless `image` mode is forced ([configuration](configuration/index.md#conversation-cache)).
 To disable disk caching, set `--conversation-cache-disk-mib 0`. Check the log for the limit that prevented a save.
 
-Qwen3.8-Flash-Next writes a conversation whose whole image free RAM does not admit, or whose image is more than the RAM tier's whole
-budget could ever hold, to the disk tier from the session a few MiB at a time, and reads one that does not fit whole in free RAM with
-its K/V going from the files straight into the session: neither needs RAM for the whole conversation, only for the write buffer or the
-running states (a layer split copies whole images as before). The default `--conversation-cache-park-mode auto` streams in those
-two cases. On an integrated GPU it also tries to stream idle slots first because their RAM images would occupy the same memory
-pool. If the disk tier cannot start the stream, the idle slot can still use RAM. `stream` prefers streaming every park the disk
-tier will accept. `image` keeps the whole-image route. A streamed write
-holds no image in the writer's queue, so the queue's cap above does not apply to it; the budget does. Batch slots decode between the
-pieces of such a write made for a request (its park, or an idle conversation that leaves VRAM for its room), unless a layer of it is
-read where their windows write (the draft layer's K/V of a server without batch drafting); every slot waits for one made for a slot's
-window or between requests, and for the room made before a write. A conversation whose image RAM admits is captured, and the disk
-tier's writer thread writes it. When even the write buffer or the running states are not free above the RAM guard's floor, room is made
-first: the K/V kept for the next park is dropped, the queued images are written, and conversations parked in RAM leave it, the longest
-parked first, until there is room. Of those, one at most is written to disk for the step; the others leave only when the disk tier holds
-them already. A step that still finds no room is refused.
+On Qwen3.8-Flash-Next a conversation too large for RAM can go between the session and the disk a few MiB at a time, without a copy of the whole conversation in RAM.
+`--conversation-cache-park-mode` says when a park does that:
+
+| Value | What a park does |
+| --- | --- |
+| `auto` (default) | streams when RAM cannot hold the whole conversation |
+| `stream` | streams whenever the disk tier will accept it |
+| `image` | copies the whole conversation to RAM first |
+
+<details><summary>How streaming works</summary>
+
+- **What streams:** Qwen3.8-Flash-Next writes a conversation whose whole image free RAM does not admit, or whose image is more than the RAM tier's whole budget could ever hold, to the disk tier from the session a few MiB at a time, and reads one that does not fit whole in free RAM with its K/V going from the files straight into the session: neither needs RAM for the whole conversation, only for the write buffer or the running states (a layer split copies whole images as before).
+- **Modes:** The default `--conversation-cache-park-mode auto` streams in those two cases. On an integrated GPU it also tries to stream idle slots first because their RAM images would occupy the same memory pool. If the disk tier cannot start the stream, the idle slot can still use RAM. `stream` prefers streaming every park the disk tier will accept. `image` keeps the whole-image route.
+- **Queue:** A streamed write holds no image in the writer's queue, so the queue's cap above does not apply to it; the budget does. A conversation whose image RAM admits is captured, and the disk tier's writer thread writes it.
+- **Requests beside a write:** Batch slots decode between the pieces of such a write made for a request (its park, or an idle conversation that leaves VRAM for its room), unless a layer of it is read where their windows write (the draft layer's K/V of a server without batch drafting); every slot waits for one made for a slot's window or between requests, and for the room made before a write.
+- **Making room:** When even the write buffer or the running states are not free above the RAM guard's floor, room is made first: the K/V kept for the next park is dropped, the queued images are written, and conversations parked in RAM leave it, the longest parked first, until there is room. Of those, one at most is written to disk for the step; the others leave only when the disk tier holds them already. A step that still finds no room is refused.
+
+</details>
 
 ## Sleep: `--idle-sleep`
 
@@ -474,7 +497,7 @@ images a request may name: [image sources](configuration/image-sources.md). An i
 
 ## Video
 
-With image input on, Qwen4-35B-A3B, Qwen3.8-Flash-Next, Qwen3.8-27B and Muse Glimmer 1.5 30B read video (DeepSeek, Hy4-flash, Inkling 2 Mini, ERNIE-5.5-Flash, Gemma 4 and Mistral 5 Nano do not). A user message or a tool result names a video as it names an
+With image input on, Qwen4-35B-A3B, Qwen3.8-Flash-Next, Qwen3.8-27B, [Qwen3.6-35B-A3B](models/qwen36-35b-a3b.md) (opt-in) and Muse Glimmer 1.5 30B read video (DeepSeek, Hy4-flash, Inkling 2 Mini, ERNIE-5.5-Flash, Gemma 4, GLM-5.3-Flash and Mistral 5 Nano do not). A user message or a tool result names a video as it names an
 image, from the same [sources](configuration/image-sources.md):
 
 | API | Part |

@@ -12,6 +12,7 @@ from serve.config import PENALTY_WINDOW_MAX
 from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate
 from serve.handler import serve
+from serve.handler_raw import _chunks_of
 from serve.service import Service
 from serve.tests.test_lifecycle import ResidentEngine
 from serve.util.text import ByteTokenizer
@@ -85,6 +86,19 @@ class RawApi(unittest.TestCase):
         return self.tok.decode(ids), sampling
 
 
+class HalfAnEmoji(RawApi):
+    def test_it_is_read_as_the_replacement_character(self):
+        half, read = "cut \ud83d", "cut \ufffd"
+        status, b = self.completion(prompt=half, suffix=half, echo=True)
+        self.assertEqual((status, b["choices"][0]["text"]), (200, read + SCRIPT + read))
+        self.assertEqual(self.asked()[0], read + read)
+        self.assertEqual(self.kobold(prompt=half)[0], 200)
+        self.assertEqual(self.asked()[0], read)
+        for path, key in (("/tokenize", "content"), ("/api/extra/tokencount", "prompt")):
+            self.assertEqual(self.post(path, {key: half}), self.post(path, {key: read}))
+        self.assertEqual(next(_chunks_of([json.dumps({"prompt": half}).encode()])).prompt, read)
+
+
 class Completions(RawApi):
     def test_logit_bias_reaches_the_engine(self):
         for stream in (False, True):
@@ -111,6 +125,20 @@ class Completions(RawApi):
         self.assertEqual(body["choices"][0]["finish_reason"], "length")
         self.assertEqual(body["choices"][0]["text"], SCRIPT[:3])
         self.assertEqual(body["usage"]["completion_tokens"], 3)
+
+    def test_each_completion_counts_only_its_own_decode_windows(self):
+        generate = self.engine.generate
+
+        def counted(*args, **kw):
+            yield from generate(*args, **kw)
+            self.engine.last = {"generated": 8, "prompt_tokens": 16, "prompt_ms": 10.0, "decode_ms": 20.0,
+                                "finish": "length", "reused": 0, "prompt_read": 16, "windows": 2}
+
+        self.engine.generate = counted
+        for _ in range(3):
+            self.assertEqual(self.completion(max_tokens=8)[0], 200)
+            timings = self.svc.last_timings
+            self.assertEqual((timings["decode_windows"], timings["decode_window_tokens"]), (2, 8))
 
     def test_echo_puts_the_prompt_in_front(self):
         status, body = self.completion(echo=True)

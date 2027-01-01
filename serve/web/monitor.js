@@ -21,11 +21,12 @@ const roleLabel = role => (ROLE_KEYS[role] ? BTI18N.t(ROLE_KEYS[role]) : role);
 const live = r => r.state === "queued" || r.state === "generating";
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const int = n => typeof n === "number" ? BTI18N.num(Math.round(n)) : null;
-const sec = s => typeof s !== "number" ? null : s < 60 ? BTI18N.t('monitor.seconds', { n: s.toFixed(2) }) : BTI18N.t('monitor.minutesSeconds', { m: Math.floor(s / 60), s: String(Math.round(s % 60)).padStart(2, "0") });
-const ms = s => typeof s !== "number" ? null : s < 1 ? BTI18N.t('monitor.milliseconds', { n: Math.round(s * 1000) }) : BTI18N.t('monitor.seconds', { n: s.toFixed(2) });
+// each limit is where the rounded figure would reach the next unit
+const sec = s => typeof s !== "number" ? null : s < 59.995 ? BTI18N.t('monitor.seconds', { n: s.toFixed(2) }) : BTI18N.t('monitor.minutesSeconds', { m: Math.floor(Math.round(s) / 60), s: String(Math.round(s) % 60).padStart(2, "0") });
+const ms = s => typeof s !== "number" ? null : s < .9995 ? BTI18N.t('monitor.milliseconds', { n: Math.round(s * 1000) }) : BTI18N.t('monitor.seconds', { n: s.toFixed(2) });
 const clock = t => new Date(t * 1000).toLocaleTimeString(BTI18N.tag, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const wall = r => r.wallclock_s ?? Date.now() / 1000 - r.started_at;
-const set = (el, html) => { if (el._h !== html) { el.innerHTML = html; el._h = html; } };
+const set = (el, html) => { if (el._h !== html) { keepFocus(el, () => { el.innerHTML = html; }); el._h = html; } };
 const headers = () => apiKey() ? { Authorization: `Bearer ${apiKey()}` } : {};
 const phone = () => matchMedia("(max-width: 760px)").matches;
 // several models loaded (the state stream then carries each one's run): each row names its model
@@ -209,7 +210,8 @@ function side(d) {
     + row(esc(BTI18N.t('monitor.detail.request')), esc(d.id));
 }
 
-function copyable(d) { return view === "input" ? d.input : view === "response" ? d.response : d.output || d.reasoning; }
+// what Copy takes: the open tab's content, the answer where that is a request without tools; nothing to take, no Copy
+function copyable(d) { return view === "tools" && d.tools?.length ? JSON.stringify(d.tools, null, 2) : view === "input" ? d.input : view === "response" ? d.response : d.output || d.reasoning; }
 
 function drawDetail() {
   const d = detail;
@@ -218,6 +220,7 @@ function drawDetail() {
   set($("#d-kick"), [`<b>POST ${esc(d.path)}</b>`, esc(d.model), `${new Date(d.started_at * 1000).toLocaleDateString(BTI18N.tag, { day: "numeric", month: "short" })} ${clock(d.started_at)}`,
     `<span class="state" data-s="${esc(d.state)}">${esc(BTI18N.stateLabel(d.state))}</span>`].map(s => `<span>${s}</span>`).join(""));
   set($("#mtabs"), VIEWS().map(([k, label]) => `<button type="button" role="tab" data-t="${k}" aria-selected="${k === view}">${esc(label)}${k === "tools" && d.tools?.length ? ` (${d.tools.length})` : ""}</button>`).join(""));
+  $("#copy").hidden = !copyable(d);
   set($("#d-body"), view === "read" ? readView(d) : view === "tools" ? toolsView(d) : rawView(d));
   set($("#d-colo"), esc(colophon(d)));
   set($("#d-side"), side(d));
@@ -264,8 +267,17 @@ async function refresh() {
 function select(id, open) {
   if (id !== selected) { selected = id; detail = null; drawDetail(); pull(id); }
   drawList();
-  $(`.mon-row[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
-  if (open) { $("#read").classList.add("open"); $("#read").scrollTop = 0; }
+  const row = $(`.mon-row[data-id="${id}"]`);
+  row?.scrollIntoView({ block: "nearest" });
+  if (document.activeElement?.closest?.("#rows")) row?.focus({ preventScroll: true });     // the keys move the focus with the selection
+  if (open) { const read = $("#read"); read.classList.add("open"); read.scrollTop = 0; if (phone()) read.focus({ preventScroll: true }); }
+}
+// on a phone: from the request back to its row
+function back() {
+  const read = $("#read");
+  if (!read.classList.contains("open")) return;
+  read.classList.remove("open");
+  if (phone()) $(`.mon-row[data-id="${selected}"]`)?.focus();
 }
 function move(step) {
   const list = shown(); if (!list.length) return;
@@ -296,7 +308,7 @@ $("#mfilter").addEventListener("click", e => {
   drawList();
 });
 $("#search").addEventListener("input", drawList);
-$("#copy").addEventListener("click", e => { if (detail) copy(e.currentTarget, copyable(detail) || ""); });
+$("#copy").addEventListener("click", e => { if (detail) copy(e.currentTarget, copyable(detail)); });
 $("#clear").addEventListener("click", async () => {
   try {
     const r = await fetch("api/monitor/clear", { method: "POST", headers: { ...headers(), "Content-Type": "application/json" }, body: "{}" });
@@ -307,10 +319,10 @@ $("#clear").addEventListener("click", async () => {
   $("#read").classList.remove("open");
   drawList(); drawDetail(); refresh();                 // requests still running come straight back
 });
-$("#back").addEventListener("click", () => $("#read").classList.remove("open"));
+$("#back").addEventListener("click", back);
 // the list's keys are for the page itself: a key typed in a field (the search, the chat's message) or inside a dialog is left alone
 const onKey = e => {
-  if (e.target?.closest?.("input, textarea, select, [contenteditable], .top, #chat, .chat-drawer, dialog, [role=\"dialog\"], .scrim")) {
+  if (e.target?.closest?.(OWN_KEYS)) {
     if (e.target.id === "search" && e.key === "Escape") e.target.blur();
     return;
   }
@@ -318,9 +330,9 @@ const onKey = e => {
   if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); move(1); }
   else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); move(-1); }
   else if (/^[1-4]$/.test(e.key)) { view = VIEWS()[+e.key - 1][0]; drawDetail(); }
-  else if (e.key === "c" && detail) copy($("#copy"), copyable(detail) || "");
+  else if (e.key === "c" && detail && copyable(detail)) copy($("#copy"), copyable(detail));
   else if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
-  else if (e.key === "Escape") $("#read").classList.remove("open");
+  else if (e.key === "Escape") back();
 };
 
 /* ---- a language switch: the list, the open request and the footer redraw from the records held ---- */

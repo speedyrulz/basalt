@@ -596,7 +596,7 @@ def has_vision(ck: C.Checkpoint) -> bool:
 def mmproj(ck: C.Checkpoint, out: pathlib.Path, name: str) -> None:
     """The vision tower as the clip GGUF the engine's encoder reads (llama.cpp's gemma4v layout)."""
     vc = ck.config["vision_config"]
-    pp = json.loads((ck.dir / "processor_config.json").read_text(encoding="utf-8")).get("image_processor", {})
+    pp = C.processor_settings(ck)
     for k, want in (("model_type", "gemma4_vision"), ("hidden_activation", "gelu_pytorch_tanh"), ("attention_bias", False),
                     ("use_clipped_linears", False), ("standardize", True)):
         if vc.get(k) != want:
@@ -693,6 +693,9 @@ def build(a, Job, fingerprint, die) -> None:
     ok = False
     try:
         with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool:
+            mp = pathlib.Path(tmp) / "mmproj.gguf"
+            if vision:
+                mmproj(ck, mp, name)     # first: a tower it refuses ends the run before the weights
             tokenizer.extract_metadata(kv, pathlib.Path(tmp))
             print("writing sections:", flush=True)
             for p in sorted(q for q in (pathlib.Path(tmp) / "tokenizer").iterdir() if q.is_file()):
@@ -711,8 +714,6 @@ def build(a, Job, fingerprint, die) -> None:
             offs = w.add_parts("gguf", parts, TENSOR_ALIGN)
             job._report("gguf", w.entries[-1][2], time.time() - t)
             if vision:
-                mp = pathlib.Path(tmp) / "mmproj.gguf"
-                mmproj(ck, mp, name)
                 job.file("vision/mmproj", mp)
             tens = {}
             for n, off in zip(names, offs):

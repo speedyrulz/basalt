@@ -1,6 +1,7 @@
 // tests/program/session_spill_test.cpp - SessionRuntime::spill_to_disk and restart restore across undersized disk
 // write queues (CPU only): exercises pre-capture streaming, post-capture vector-capacity fallback, forced park modes,
-// reopened ConversationStore verification, and continuation parity against the ample-queue restore control.
+// reopened ConversationStore verification, and continuation parity against the ample-queue restore control. Also what the
+// end of the engine writes of the conversations parked in RAM, and which of them the disk budget keeps.
 #include "session_runtime.hpp"
 
 #include "basalt/core/conversation_cache.hpp"
@@ -614,6 +615,81 @@ void test_post_capture_vector_capacity_fallback_and_restart(const std::string& b
     CHECK(image1.follow_reply == cold.follow_reply);
 }
 
+// A parked conversation of `tokens` tokens and 2 KiB of K/V a token: the first `shared` tokens and their K/V are every
+// conversation's, the rest is conversation `which`'s. Its one checkpoint is a token before its end, where a turn leaves it.
+basalt::core::SavedConversation parked_image(int which, size_t tokens, size_t shared = 0) {
+    basalt::core::SavedConversation s;
+    s.layer_hi = 1;
+    for (size_t i = 0; i < tokens; ++i) s.live.ids.push_back((int32_t) i + (i < shared ? 0 : which * 100000));
+    s.live.state_a.assign(4096, (uint8_t) which);
+    s.checkpoints.push_back(s.live);
+    s.checkpoints[0].ids.pop_back();
+    basalt::core::ConversationKv kv;
+    kv.cells = (int64_t) tokens;
+    kv.heads = kv.page_size = 1;
+    kv.head_dim = 512;
+    for (auto* b : {&kv.k, &kv.v}) {
+        b->resize(tokens * 1024);
+        b->visit(0, tokens * 1024, [&](uint8_t* p, size_t n, size_t at) {
+            for (size_t i = 0; i < n; ++i) p[i] = (uint8_t) ((at + i) / 1024 < shared ? 77 : which);
+            return true;
+        });
+    }
+    s.kv.push_back(std::move(kv));
+    return s;
+}
+
+// The engine ends with conversations 1 (parked first) to `count` in RAM and no session's own. `before`: on disk already,
+// in this order. Returns which of them a store opened afterwards holds.
+std::vector<int> parked_at_exit(const std::string& dir, int count, size_t tokens, size_t shared, int disk_mib,
+                                int queue_mib, const std::vector<int>& before, size_t written, size_t evicted) {
+    remove_dir(dir);
+    {
+        EngineCfg cfg;
+        cfg.cache_dir = dir;
+        cfg.disk_mib = disk_mib;
+        cfg.queue_mib = queue_mib;
+        EngineInstance e(cfg);
+        std::string err;
+        for (int c : before) {
+            const auto image = parked_image(c, tokens, shared);
+            CHECK(e.rt->disk.write(basalt::core::conversation_image_source(image), err));
+        }
+        e.rt->conversations.emplace((size_t) 1 << 30, 16);
+        for (int c = 1; c <= count; ++c) CHECK(e.rt->conversations->put(parked_image(c, tokens, shared)));
+        CHECK(e.rt->spill_to_disk(/*at_exit=*/true, SIZE_MAX) == written);
+        CHECK(e.rt->conversations->size() == 0);
+        const auto st = e.rt->disk.stats();
+        CHECK(st.written == before.size() + written && st.evicted == evicted);
+    }
+    std::vector<int> held;
+    basalt::core::ConversationStore again;
+    std::string err;
+    CHECK(again.open(dir, kIdentity, (uint64_t) 1 << 30, err));
+    for (int c = 1; c <= 9; ++c) {
+        auto prompt = parked_image(c, tokens, shared).live.ids;
+        prompt.push_back(1);
+        const auto m = again.best(prompt.data(), prompt.size(), {}, 0);
+        basalt::core::SavedConversation got;
+        if (m.tokens == (int64_t) tokens - 1 && again.load(m, got, err)) held.push_back(c);
+    }
+    remove_dir(dir);
+    return held;
+}
+
+void test_parked_at_exit(const std::string& dir) {
+    using Held = std::vector<int>;
+    // 2 MiB each and 5 MiB on disk: the two parked last stay, and none is written to be evicted
+    CHECK(parked_at_exit(dir, 5, 1024, 0, 5, 256, {}, 2, 0) == (Held{4, 5}));
+    // larger than the writer's queue, or with no queue: written from their images
+    CHECK(parked_at_exit(dir, 3, 1024, 0, 64, 1, {}, 3, 0) == (Held{1, 2, 3}));
+    CHECK(parked_at_exit(dir, 3, 1024, 0, 64, 0, {}, 3, 0) == (Held{1, 2, 3}));
+    // one on disk already is as recent as its park: the budget evicts conversation 9, written after it
+    CHECK(parked_at_exit(dir, 2, 1024, 0, 5, 256, {1, 9}, 1, 1) == (Held{1, 2}));
+    // 10 MiB each, 8 of them shared: their files fit in 16 MiB though their images do not
+    CHECK(parked_at_exit(dir, 3, 5120, 4096, 16, 256, {}, 3, 0) == (Held{1, 2, 3}));
+}
+
 }  // namespace
 
 int main() {
@@ -624,6 +700,7 @@ int main() {
 
     test_pre_capture_queue_cap_spill_and_restart(base_dir);
     test_post_capture_vector_capacity_fallback_and_restart(base_dir);
+    test_parked_at_exit(base_dir + "-parked");
     for (bool pool : {false, true}) {
         const auto dir = base_dir + "-idle";
         test_idle_park(dir, pool, true, ParkMode::Auto, 128, true);

@@ -56,7 +56,7 @@ class Dialect:
 
     def control_mark(self, tag: str) -> str:
         """The mark the Detokenizer writes for `tag`, one of `marked_controls`."""
-        return frontend.LITERAL_TAGS[tag]
+        raise NotImplementedError
 
     def openai_to_messages(self, req: dict) -> tuple[list[dict], list[dict] | None, dict]:
         """Parse Chat Completions input for both generation and /apply-template."""

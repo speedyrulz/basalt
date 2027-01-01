@@ -29,7 +29,14 @@ OWN_TOKENS = ("<|endoftext|>", "<|message_user|>", HEADER, "<|message_system|>",
 MARK0 = 0xF2400                         # the marks of the dialect's own tokens while a message is rendered
 MAX_EFFORT = 0.99
 _NAME = re.compile(r'\s*\{\s*"name"\s*:\s*("(?:[^"\\]|\\.)*")')   # a call object's own name, first key
-_ARGS = re.compile(r'"args"\s*:')
+# ... and up to its arguments, as its first key or right behind the name: the same key deeper in the object is another's
+_ARGS = re.compile(r'\s*\{\s*(?:"name"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"arg(?:ument)?s"\s*:')
+
+
+def _args_of(obj: dict):
+    """A call object's arguments, under either of the names the model gives them: none when it holds nothing but the call's
+    name, and None when what it holds beside the name is under neither, so the arguments cannot be told."""
+    return next((v for k, v in obj.items() if k in ("args", "arguments")), {} if obj.keys() <= {"name"} else None)
 
 
 class _Blocks:
@@ -158,7 +165,7 @@ class _Blocks:
     def _args_text(self) -> str | None:
         """The arguments' JSON text read so far, once the `{"name":...,"args":` prefix has passed."""
         if not self.head:
-            m = _ARGS.search(self.raw)
+            m = _ARGS.match(self.raw)
             if not m:
                 return None
             self.head = self.raw[:m.end()]
@@ -198,16 +205,15 @@ class _Blocks:
 
     def _end_call(self, out: list) -> None:
         try:
-            obj = json.loads(self.raw)
-        except ValueError:
+            obj = frontend.FINITE_JSON.decode(self.raw)
+        except (ValueError, RecursionError):
             obj = None
         name = obj.get("name") if isinstance(obj, dict) and isinstance(obj.get("name"), str) else ""
         name = name or self.call.name
-        args = obj.get("args", {}) if isinstance(obj, dict) else {}
-        if not isinstance(args, dict):
-            args = {}
-        if not name or (not self.call.name and not isinstance(obj, dict)):
-            out.append(Event("content", TOOL_JSON + self.raw))      # a marker whose JSON names no function: text
+        args = _args_of(obj) if isinstance(obj, dict) else None if self.raw.strip() else {}
+        if not name or not isinstance(args, dict):
+            # no name, or arguments that cannot be read: text. What was streamed of the arguments stays open
+            out.append(Event("content", TOOL_JSON + self.raw))
             self.call = None
             return
         self.call.name = name
@@ -223,10 +229,10 @@ class _Blocks:
     def _whole(self) -> bool:
         """The call's JSON parses whole: a name and an object of arguments."""
         try:
-            obj = json.loads(self.raw)
-        except ValueError:
+            obj = frontend.FINITE_JSON.decode(self.raw)
+        except (ValueError, RecursionError):
             return False
-        return isinstance(obj, dict) and isinstance(obj.get("args"), dict) \
+        return isinstance(obj, dict) and isinstance(_args_of(obj), dict) \
             and bool(obj.get("name") if isinstance(obj.get("name"), str) else self.call.name)
 
     # ------------------------------------------------------------------ interface
@@ -334,7 +340,7 @@ def _json_whole(s: str, scan: _JsonScan):
     # a first look is the decoder's, which stops where the object ends: what follows a whole one is not read
     if fresh or scan.closed:
         try:
-            return json.JSONDecoder().raw_decode(s)
+            return frontend.FINITE_JSON.raw_decode(s)
         except ValueError:
             pass
     if s[1:].strip() and not frontend._starts_json_object(s):    # a brace of prose, LaTeX or code
@@ -369,9 +375,9 @@ def _function_wait(rest: str) -> str:
     return MORE if "<functions.".startswith(rest) else NO
 
 
-def _params(s: str, pos: int, close: str, final: bool):
+def _params(s: str, pos: int, close: str, final: bool, scans: dict):
     """The <parameter name=...> values up to `close` (which is consumed): (params, pos), or (MORE,)/(NO,) as parse_xml
-    returns. params: [(key, text, string flag or None)]."""
+    returns. params: [(key, text, string flag or None)]. `scans`: parse_xml's; how far each value was searched."""
     params = []
     while True:
         pos = _skip(s, pos)
@@ -382,10 +388,12 @@ def _params(s: str, pos: int, close: str, final: bool):
         m, wait = _open_tag(s[pos:], _PARAM, "<parameter name=")
         if m is None:
             return (NO,) if final or wait == NO else (MORE,)
-        start = at = pos + m.end()
+        start = pos + m.end()
+        at = scans.get(start, start)
         while True:         # a close counts when a parameter or the close of the call follows it
             i = s.find("</parameter>", at)
             if i < 0:
+                scans[start] = max(at, len(s) - len("</parameter>") + 1)
                 return (NO,) if final else (MORE, ">")
             tail = s[_skip(s, i + len("</parameter>")):]
             if tail.startswith(("<parameter ", close)):
@@ -403,7 +411,7 @@ def parse_xml(s: str, tools: dict, final: bool, scans: dict):
     """The calls written at the start of `s` (which begins with an opener): ("call", [(name, params or args)], consumed),
     (MORE,) when the text may still grow into one, or (NO,). params: [(key, text, string flag or None)]; args: the
     object a JSON call carries. `final`: no more text follows, so calls that are whole are calls even where more could
-    have followed. `scans`: the JSON objects read so far by their position, kept while `s` only grows."""
+    have followed. `scans`: the JSON objects and the values read so far by their position, kept while `s` only grows."""
     pos, wrap, calls = 0, [], []
     for tag in ("<tool_call>", "<function_calls>"):     # the wrappers, in this order
         if s.startswith(tag, pos):
@@ -445,7 +453,7 @@ def parse_xml(s: str, tools: dict, final: bool, scans: dict):
                 return (NO,) if final else (wait,)
         if name not in tools:
             return (NO,)
-        r = _params(s, at, close, final)
+        r = _params(s, at, close, final, scans)
         if r[0] == MORE or r[0] == NO:  # the values are not whole yet, or are not values
             return r
         params, pos = r
@@ -490,8 +498,8 @@ class _XmlCalls(frontend.CodeTracker):
                     args[key] = text
                 elif flag == "false":
                     try:
-                        args[key] = json.loads(text)
-                    except ValueError:
+                        args[key] = frontend.FINITE_JSON.decode(text)
+                    except (ValueError, RecursionError):
                         args[key] = text
                 else:
                     args[key] = frontend._decode_param(text, props.get(key))
@@ -574,9 +582,9 @@ class Inkling2Parser(_Blocks):
             return events
         out: list[Event] = []
         for e in events:
-            if e.kind == "content":
+            if e.kind == "content" and not e.text.startswith(TOOL_JSON + "{"):
                 out += self.xml.push(e.text)
-            else:                       # another kind of event ends the text before it
+            else:                       # another kind of event, or a call passed on as text, ends the text before it
                 out += self.xml.push("", final=True)
                 out.append(e)
         if final:

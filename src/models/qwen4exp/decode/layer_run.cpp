@@ -408,14 +408,14 @@ bool block_layer_pre(const WeightTable& tables, const ModelGeometry& g, int64_t 
     // `hidden + gated + silu(conv)` on the RESIDUAL STACK ITSELF, so it is a residual update applied BEFORE layer 1's
     // own `gr_read` - which is what the architecture means by the gathered rows arriving "before layer 2".
     //
-    // **THE HASH AND THE GATHER ARE *NOT* HERE, AND THAT IS THE WHOLE REASON `ple_stage_token` EXISTS.**  Both are
+    // **THE HASH AND THE GATHER ARE *NOT* HERE, AND THAT IS WHY `ple_issue_token` AND `ple_finish_token` EXIST.**  Both are
     // HOST operations - the hash is a 64-bit multiply/xor that is host-side because "ggml has no int64 and no xor",
     // and the table is a host mapping.  This function is CAPTURED, so anything host side in it runs ONCE, at capture
     // time, and the graph then replays that result for every token: the engine would gather the capture-time token's
     // rows forever and produce a perfectly finite, perfectly stable, completely wrong answer.  It is the same bug as
     // the doorbell's cloned literal, and it is silent.
     //
-    // So the driver calls `ple_stage_token` once per token, BEFORE the graphs, and what is captured here is only the
+    // So the driver calls those two once per token, BEFORE the graphs, and what is captured here is only the
     // device half: `ple_block` reading `emb_dev`, and the history shift.
     const bool fused = g_fused_gr && stage_prefix == 0 && half == 0 &&
                        basalt::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr);
@@ -533,11 +533,6 @@ bool ple_finish_token(const PleRun& p, void* stream, std::string& err) {
         return false;
     }
     return true;
-}
-
-bool ple_stage_token(const PleRun& p, void* stream, std::string& err) {
-    if (!ple_issue_token(p, err)) return false;
-    return ple_finish_token(p, stream, err);
 }
 
 uint64_t ple_run_scratch_bytes() {

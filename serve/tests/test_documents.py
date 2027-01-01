@@ -9,6 +9,9 @@ import json
 import os
 import struct
 import tempfile
+import threading
+import time
+import tracemalloc
 import unittest
 import zipfile
 from pathlib import Path
@@ -216,6 +219,50 @@ class PdfText(unittest.TestCase):
         self.assertEqual(reader.call_count, 1)
         self.assertEqual(first[0]["text"].replace('"paper.pdf"', '"other.pdf"'), again[0]["text"])
 
+    def test_a_small_pdf_with_a_huge_character_map_stays_small_in_memory(self):
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import DecodedStreamObject, NameObject
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(PAPER)))
+        cmap = DecodedStreamObject()
+        cmap.set_data(b"beginbfrange\n<0000> <FFFF> [" + b"41 " * 1_000_000 + b"]\nendbfrange")
+        font = writer.pages[0]["/Resources"]["/Font"]["/F1"]
+        font[NameObject("/ToUnicode")] = writer._add_object(cmap.flate_encode())
+        out = io.BytesIO()
+        writer.write(out)
+        self.assertLess(out.tell(), 20_000)
+        documents._cache.clear()
+        tracemalloc.start()
+        try:
+            messages, _, _ = anthropic_to_messages({"messages": [{"role": "user", "content": [
+                anthropic_doc(out.getvalue())]}]})
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertIn("Routing picks 8 of 256 experts.", messages[0]["content"])
+        self.assertLess(peak, 30 << 20)
+
+    def test_the_documents_kept_stay_within_their_bytes(self):
+        from PIL import Image
+        scans = []
+        for color in ("red", "green", "blue", "gray"):
+            out = io.BytesIO()
+            Image.new("RGB", (1240, 1754), color).save(out, format="JPEG")
+            scans.append(make_pdf([out.getvalue()]))
+        documents.expand_documents([anthropic_doc(scans[0])])
+        one = documents._held(documents._cache)
+        with mock.patch.object(documents, "_CACHE_BYTES", one * 5 // 2):
+            for scan in scans:
+                documents.expand_documents([anthropic_doc(scan)])
+            self.assertEqual(len(documents._cache), 2)
+            with mock.patch.object(documents, "_read_pdf", side_effect=AssertionError("parsed again")):
+                documents.expand_documents([anthropic_doc(scans[3])])
+                documents.expand_documents([anthropic_doc(scans[2])])
+        with mock.patch.object(documents, "_CACHE_BYTES", one // 2):    # larger than all of it: kept alone, for the next turn
+            items = documents.expand_documents([anthropic_doc(scans[0])])
+            self.assertEqual(sum(i["type"] == "image_url" for i in items), 1)
+            self.assertEqual(len(documents._cache), 1)
+            with mock.patch.object(documents, "_read_pdf", side_effect=AssertionError("parsed again")):
+                self.assertEqual(documents.expand_documents([anthropic_doc(scans[0])]), items)
 
 class Pages(unittest.TestCase):
     """A Basalt extension: "pages" on a document names the PDF pages to read."""
@@ -556,6 +603,37 @@ class OfficeFiles(unittest.TestCase):
         self.assertEqual(self.read(DOCX, name="spec.docx"),
                          '<document name="spec.docx">\nSpec\nPort 9473\tfixed\nkey | value\nworkers | 6\n</document>')
 
+    def test_a_resent_file_is_parsed_once(self):
+        documents._cache.clear()
+        for data, name in ((DOCX, "a.docx"), (PPTX, "a.pptx"), (XLSX, "a.xlsx")):
+            with self.subTest(name), mock.patch.object(documents, "_archive", wraps=documents._archive) as opened:
+                first, opens = self.read(data, name=name), opened.call_count
+                again = self.read(data, name="b")
+                self.assertEqual((opened.call_count, again), (opens, first.replace(f'"{name}"', '"b"')))
+
+    def test_files_are_parsed_two_at_a_time(self):
+        together, most, lock, real = 0, 0, threading.Lock(), documents._docx
+
+        def slow(root):
+            nonlocal together, most
+            with lock:
+                together += 1
+                most = max(most, together)
+            time.sleep(0.1)
+            with lock:
+                together -= 1
+            return real(root)
+
+        files = [office({"word/document.xml": f"<w:document {W}><w:body><w:p/></w:body></w:document>", "n": str(n)})
+                 for n in range(5)]
+        with mock.patch.object(documents, "_docx", slow):
+            readers = [threading.Thread(target=self.read, args=(data,)) for data in files]
+            for t in readers:
+                t.start()
+            for t in readers:
+                t.join(20)
+        self.assertEqual(most, 2)
+
     def test_word_text_arrives_once_and_in_place(self):
         def p(text: str) -> str:
             return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
@@ -691,6 +769,22 @@ class OfficeFiles(unittest.TestCase):
             with self.assertRaises(ValueError) as e:
                 self.read(multi_slide, name="entries.pptx")
             self.assertIn("too many entries", str(e.exception))
+
+    def test_the_element_cap_holds_before_the_tree_is_built(self):
+        def word(body: str, head: str = "", encoding: str = "utf-8") -> bytes:
+            return office({"word/document.xml": f"{head}<w:document {W}><w:body>{body}</w:body></w:document>".encode(encoding)})
+        dtd = '<!DOCTYPE d [<!ENTITY e "<a/><a/>">]>'
+        declared = '<?xml version="1.0" encoding="UTF-16"?>'
+        with mock.patch.object(documents, "MAX_OFFICE_NODES", 100):
+            self.assertIn("kept", self.read(word("<w:p><w:r><w:t>kept</w:t></w:r></w:p>" + "<a/>" * 80)))
+            with mock.patch.object(documents.ElementTree, "fromstring", side_effect=AssertionError("parsed")):
+                for data, words in ((word("<a/>" * 100), "more than 100 XML elements"),
+                                    (word("<a b='' c=''/>" * 40), "more than 100 XML elements"),
+                                    (word("&e;", dtd), "has a DTD"),
+                                    (word("&e;", declared + dtd, "utf-16"), "has a DTD")):
+                    with self.subTest(words), self.assertRaises(ValueError) as e:
+                        self.read(data)
+                    self.assertIn(words, str(e.exception))
 
     def test_the_entry_cap_holds_before_the_central_directory_is_read(self):
         # A central directory of 12000 records whose end record claims one: the cap is on what is in the

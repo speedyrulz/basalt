@@ -22,12 +22,13 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from serve.api.documents import expand_documents, has_document
 from serve.output_parser import CodeTracker, JsonPrefix, OutputParser, ends_in_a_quote  # noqa: F401
-from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START,  # noqa: F401
+from serve.tool_calls import (CALL_END, CALL_START, FINITE_JSON, FUNC_END, FUNC_START, PARAM_END, PARAM_START,  # noqa: F401
                               THINK_END, THINK_QUOTE_WINDOW, Event, ToolCall, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS,
                               _QUOTED_OPEN, _closes_again, _decode_param, _deref, _full_close_end, _hold_prefixes,
                               _is_string_choice_union, _param_end_info, _starts_json_object, _string_object_union, _tail, _text_kinds,
-                              _tool_properties, _union_variants, call_end, forced_call, hold_back, param_end, parse_tool_call,
-                              tool_choice_of)
+                              _tool_properties, _union_variants, call_end, finite_number, forced_call, hold_back, param_end,
+                              parse_tool_call, tool_choice_of)
+from serve.util.text import without_surrogates
 
 
 # ------------------------------------------------------------------------------------------------ template
@@ -263,18 +264,19 @@ def media_of(messages) -> list[dict]:
 
 
 # Literal think and vision tags in message text must stay plain text, but the tokenizer would turn them into
-# special tokens. Before rendering they are swapped for these private-use marks and encoded as ordinary text.
-THINK_TAGS = {"<think>": "\U000F0E01", "</think>": "\U000F0E02"}
+# special tokens. Before rendering they are swapped for these private-use marks and encoded as ordinary text. Icon fonts
+# draw glyphs at U+F0001 to U+F1AF0, so the marks sit above that range.
+THINK_TAGS = {"<think>": "\U000F3E01", "</think>": "\U000F3E02"}
 # vision markers are special only where the template writes them for an image item
-VISION_TAGS = {"<|vision_start|>": "\U000F0E03", "<|image_pad|>": "\U000F0E04", "<|vision_end|>": "\U000F0E05",
-               "<|video_pad|>": "\U000F0E06"}
+VISION_TAGS = {"<|vision_start|>": "\U000F3E03", "<|image_pad|>": "\U000F3E04", "<|vision_end|>": "\U000F3E05",
+               "<|video_pad|>": "\U000F3E06"}
 # The tool-call tags are special tokens the tokenizer matches in any text; a quoted one would hand the model the real
 # marker. An assistant message keeps its own, since a client replaying raw call text sends the tokens the model wrote.
-TOOL_LITERAL_TAGS = {"</tool_call>": "\U000F0E07", "<tool_call>": "\U000F0E08", "<tool_response>": "\U000F0E09",
-                     "</tool_response>": "\U000F0E0A"}
+TOOL_LITERAL_TAGS = {"</tool_call>": "\U000F3E07", "<tool_call>": "\U000F3E08", "<tool_response>": "\U000F3E09",
+                     "</tool_response>": "\U000F3E0A"}
 LITERAL_TAGS = {**THINK_TAGS, **VISION_TAGS, **TOOL_LITERAL_TAGS}
 THINK_MARKS = {v: k for k, v in LITERAL_TAGS.items()}
-CONTROL_MARK0 = 0xF0E10      # control-token marks start here
+CONTROL_MARK0 = 0xF3E10      # control-token marks start here
 
 
 def literal_tags(controls) -> dict[str, str]:
@@ -633,7 +635,7 @@ def _tool_list(value, wrapper: str | None) -> list[dict]:
     shape = ('{"type": "function", "function": {"name": ..., "parameters": {...}}}' if wrapper else
              '{"name": ..., "input_schema": {...}}')
     try:
-        tools = _object_list(value, "tools").copy()
+        tools = without_surrogates(_object_list(value, "tools"))      # the model and the reply's calls name them as the prompt does
     except ValueError:
         raise ValueError(f"tools must be a list of tool objects, each {shape}") from None
     key = "parameters" if wrapper else "input_schema"
@@ -725,11 +727,11 @@ def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict]
                     raise ValueError("tool_calls must be a list of objects (each with a \"function\" object)")
                 args = fn.get("arguments")
                 if isinstance(args, str):               # the template needs a mapping
-                    # a call the model left unparsable (cut off, unescaped) is history like any other: it goes to
-                    # the template as written, beside the client's error result, so the model sees what it sent
+                    # a call the model left unparsable (cut off, unescaped, nested too deep) is history like any other:
+                    # it goes to the template as written, beside the client's error result, so the model sees what it sent
                     try:
                         args = json.loads(args) if args.strip() else {}
-                    except json.JSONDecodeError:
+                    except (json.JSONDecodeError, RecursionError):
                         pass
                 calls.append(_checked_tool_call(
                     {"function": {"name": fn.get("name"), "arguments": args}, "_call_id": c.get("id")},

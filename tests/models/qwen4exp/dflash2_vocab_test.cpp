@@ -16,8 +16,10 @@ static void check(bool ok, const char* what) {
     if (!ok) ++failures;
 }
 
+static std::vector<std::string> fixtures;   // removed at the end
 static std::string fixture(const std::string& name, const void* data, size_t bytes) {
     const std::string path = "dflash2_vocab_test_" + name + ".bin";
+    fixtures.push_back(path);
     FILE* f = std::fopen(path.c_str(), "wb");
     if (f == nullptr) {
         std::printf("FAIL   cannot write the fixture %s\n", path.c_str());
@@ -229,6 +231,7 @@ int main() {
     std::printf("qwen4exp_dflash2_vocab_test:\n");
     lists();
     rows();
+    for (const std::string& f : fixtures) std::remove(f.c_str());
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

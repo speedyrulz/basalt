@@ -601,6 +601,278 @@ static void test_required_text_or_object() {
           !call_ok(kg, kcall("{ \n\"type\":\"bogus\"}")) && !call_ok(kg, kcall("{</parameter>")));
 }
 
+// An inline property of one definition whose rule name is also the name of a $ref still being converted
+// ("node" + "child", "node_child"): each keeps its own rule.
+static void test_ref_rule_names() {
+    auto g = build(R"({"$defs":{
+        "node_child":{"type":"object","properties":{"id":{"type":"integer"},"parent":{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]}},"required":["id","parent"]},
+        "node":{"type":"object","properties":{"name":{"type":"string"},
+            "child":{"type":"object","properties":{"x":{"type":"integer"},"back":{"anyOf":[{"$ref":"#/$defs/node_child"},{"type":"null"}]}},"required":["x","back"]}},
+            "required":["name","child"]}},
+        "type":"object","properties":{"r":{"$ref":"#/$defs/node_child"}},"required":["r"]})");
+    const std::string head = R"({"r":{"id":1,"parent":{"name":"a","child":{"x":1,"back":)";
+    CHECK(g && ok(g, head + R"({"id":2,"parent":null}}}}})") && ok(g, head + "null}}}}"));
+    CHECK(g && !pre(g, head + R"({"x")") && !pre(g, R"({"r":{"x")"));
+}
+
+// a0 -> a1 -> ... -> an integer. The chain is as long as the client likes, and no stack is spent on it; one that has to
+// be followed in place is refused.
+static void test_long_ref_chains() {
+    const int n = 20000;
+    const auto chain = [&](const std::string& before, const std::string& after) {
+        std::string s = R"({"$ref":"#/$defs/a0","$defs":{)";
+        for (int i = 0; i < n; ++i)
+            s += "\"a" + std::to_string(i) + "\":" + before + R"({"$ref":"#/$defs/a)" + std::to_string(i + 1) + "\"}" + after + ",";
+        return s + "\"a" + std::to_string(n) + R"(":{"type":"integer"}}})";
+    };
+    auto objects = build(chain(R"({"type":"object","properties":{"p":)", "}}"));
+    CHECK(objects && ok(objects, R"({"p":{"p":{}}})") && !pre(objects, R"({"p":1)") && !pre(objects, R"({"q")"));
+    auto unions = build(chain(R"({"anyOf":[{"type":"null"},{"type":"array","items":)", "}]}"));
+    CHECK(unions && ok(unions, "[[null],[[null]]]") && !pre(unions, "1"));
+    std::string err;
+    CHECK(json_schema_to_gbnf(chain(R"({"allOf":[)", "]}"), err).empty() && err.find("nests too deeply") != std::string::npos);
+}
+
+// The rules for the optional properties are written once each, in a loop, however many there are.
+static void test_many_optional_properties() {
+    std::string s = R"({"type":"object","properties":{)";
+    for (int i = 0; i < 40000; ++i) s += (i ? ",\"p" : "\"p") + std::to_string(i) + R"(":{"type":"integer"})";
+    std::string err;
+    const std::string gbnf = json_schema_to_gbnf(s + "}}", err);
+    CHECK(gbnf.find("\np39998-rest ::= ( \",\" space p39999-kv )?\n") != std::string::npos);
+    CHECK(gbnf.find("\np0-rest ::= ( \",\" space p1-kv )? p1-rest\n") != std::string::npos);
+}
+
+// A $ref is a URI fragment: a definition's name may come percent-encoded. A name that really holds a '%' is found as written.
+static void test_percent_encoded_refs() {
+    const auto value = [](const std::string& ref) {
+        return build(R"({"type":"object","properties":{"v":{"$ref":"#/$defs/)" + ref + R"("}},"required":["v"],"$defs":{
+            "List[Item]":{"type":"integer"},"a%20b":{"type":"boolean"},"a b":{"type":"integer"},"x/y":{"type":"integer"},"100%":{"type":"integer"}}})");
+    };
+    for (const char* ref : {"List[Item]", "List%5BItem%5d", "a b", "x~1y", "x%7E1y", "x%2Fy", "100%", "100%25"}) {
+        auto g = value(ref);
+        CHECK(g && ok(g, R"({"v":1})") && !pre(g, R"({"v":t)"));
+    }
+    auto literal = value("a%20b");
+    CHECK(literal && ok(literal, R"({"v":true})") && !pre(literal, R"({"v":1)"));
+    std::string err;
+    CHECK(json_schema_to_gbnf(R"({"$ref":"#/$defs/a%20c","$defs":{"a b":{}}})", err).empty() && err.find("a%20c not found") != std::string::npos);
+    auto tool = Grammar::parse(tool_call_gbnf(R"([{"name":"w","parameters":{"type":"object","properties":{"p":{"$ref":"#/$defs/a%20b"}},
+        "required":["p"],"$defs":{"a b":{"type":"integer"}}}}])", ToolGrammarOptions{}, err), err);
+    const std::string head = "<tool_call>\n<function=w>\n<parameter=p>\n", tail = "\n</parameter>\n</function>\n</tool_call>";
+    CHECK(tool && call_ok(tool, head + "7" + tail) && !pre(tool, head + "x"));
+}
+
+// "prefixItems" describes the first items and "items" the ones after them; the bounds count both.
+static void test_prefix_items_then_items() {
+    const auto arr = [](const std::string& rest) { return build(R"({"type":"array","prefixItems":[{"type":"string"},{"type":"boolean"}],)" + rest + "}"); };
+    auto open = arr(R"("items":{"type":"integer"})");
+    CHECK(open && ok(open, R"(["a",true])") && ok(open, R"(["a",true,1])") && ok(open, R"(["a",true,1,2,3])"));
+    CHECK(open && ok(open, "[]") && ok(open, R"(["a"])"));   // no position is required by itself
+    CHECK(open && !pre(open, "[1") && !pre(open, R"(["a",1)") && !pre(open, R"(["a",true,"b)") && !pre(open, R"(["a",true,])"));
+    auto any = arr(R"("items":{})");
+    CHECK(any && ok(any, R"(["a",true,null,"x"])") && !pre(any, "[1"));
+    auto bounds = arr(R"("items":{"type":"integer"},"minItems":3,"maxItems":4)");
+    CHECK(bounds && !ok(bounds, R"(["a",true])") && ok(bounds, R"(["a",true,1])") && ok(bounds, R"(["a",true,1,2])") && !pre(bounds, R"(["a",true,1,2,)"));
+    auto one = arr(R"("items":{"type":"integer"},"minItems":1)");
+    CHECK(one && !ok(one, "[]") && ok(one, R"(["a"])") && ok(one, R"(["a",true])") && ok(one, R"(["a",true,1])") && !pre(one, R"(["a",1)"));
+    auto two = arr(R"("items":{"type":"integer"},"minItems":2,"maxItems":3)");
+    CHECK(two && !ok(two, R"(["a"])") && ok(two, R"(["a",true])") && ok(two, R"(["a",true,1])") && !pre(two, R"(["a",true,1,)"));
+    auto full = arr(R"("items":{"type":"integer"},"maxItems":2)");
+    CHECK(full && ok(full, R"(["a",true])") && !pre(full, R"(["a",true,)"));
+    auto cut = arr(R"("items":{"type":"integer"},"maxItems":1)");
+    CHECK(cut && ok(cut, R"(["a"])") && !pre(cut, "[1") && !pre(cut, R"(["a",)"));
+    auto none = arr(R"("items":{"type":"integer"},"maxItems":0)");
+    CHECK(none && ok(none, "[]") && !pre(none, "[\""));
+    // a position no value satisfies ends the array before it
+    auto never = build(R"({"prefixItems":[{"type":"string"},false],"items":{"type":"integer"}})");
+    CHECK(never && ok(never, R"(["a"])") && !pre(never, R"(["a",)"));
+    auto ref = build(R"({"$ref":"#/$defs/row","$defs":{"row":{"type":"array","prefixItems":[{"type":"string"}],"items":{"$ref":"#/$defs/row"}}}})");
+    CHECK(ref && ok(ref, R"(["a",["b"],["c",["d"]]])") && !pre(ref, R"(["a","b)"));
+}
+
+// An allOf of arrays keeps the leading items of its branches.
+static void test_prefix_items_all_of() {
+    const std::string pre_items = R"({"type":"array","prefixItems":[{"type":"string"}],"items":{"type":"integer"}})";
+    for (const std::string& s : {"{\"allOf\":[" + pre_items + R"(,{"type":"array","minItems":1}]})", R"({"allOf":[{"type":"array","minItems":1},)" + pre_items + "]}",
+                                 R"({"allOf":[{"$ref":"#/$defs/P"},{"type":"array","minItems":1}],"$defs":{"P":)" + pre_items + "}}"}) {
+        auto g = build(s);
+        CHECK(g && ok(g, R"(["a"])") && ok(g, R"(["a",1])") && ok(g, R"(["a",1,2])") && !pre(g, "[1") && !pre(g, R"(["a","b)") && !ok(g, "[]"));
+    }
+    // each position takes what some branch says about it; the bounds of all hold
+    auto both = build(R"({"allOf":[{"type":"array","prefixItems":[{},{"type":"boolean"}],"items":{}},{"type":"array","prefixItems":[{"type":"string"}],"items":{},"maxItems":3},
+        {"type":"array","minItems":2}]})");
+    CHECK(both && ok(both, R"(["a",true])") && ok(both, R"(["a",true,null])") && !pre(both, "[1") && !pre(both, R"(["a",1)") && !pre(both, R"(["a",true,1,)") && !ok(both, R"(["a"])"));
+    // a position two branches describe is left to the items: no array is written that one of them alone allows
+    auto two = build(R"({"allOf":[{"type":"array","items":{"type":"integer"}},{"type":"array","prefixItems":[{"type":"string"}],"items":{}}]})");
+    CHECK(two && ok(two, "[]") && !pre(two, "[\""));
+    auto cut = build(R"({"allOf":[{"type":"array","prefixItems":[{"type":"string"},{"type":"boolean"}],"items":{"type":"integer"}},{"type":"array","maxItems":1}]})");
+    CHECK(cut && ok(cut, "[]") && ok(cut, R"(["a"])") && !pre(cut, R"(["a",)"));
+}
+
+// An anyOf/oneOf of nothing but required lists completes the object beside it ("at least one of a and b").
+static void test_required_choices() {
+    for (const char* key : {"anyOf", "oneOf"}) {
+        for (const char* type : {R"("type":"object",)", "", R"("type":["object","null"],)"}) {
+            auto g = build("{" + std::string(type) + R"("properties":{"c":{"type":"boolean"},"a":{"type":"integer"},"b":{"type":"array","items":{"type":"string"}}},"required":["c"],")" +
+                           key + R"(":[{"required":["a"]},{"required":["b"],"title":"B"}]})");
+            CHECK(g && ok(g, R"({"c":true,"a":1})") && ok(g, R"({"c":true,"b":["x"]})") && ok(g, R"({"c":true,"a":1,"b":[]})"));
+            CHECK(g && !ok(g, R"({"c":true})") && !pre(g, R"({"c":true,"a":"no)") && !pre(g, R"({"c":1)") && !pre(g, "5") && !pre(g, "{}"));
+            CHECK(g && !pre(g, "\"x"));
+            CHECK(g && ok(g, "null") == (std::string(type).find("null") != std::string::npos));
+        }
+    }
+    auto additional = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"additionalProperties":{"type":"boolean"},
+        "anyOf":[{"required":["a"]},{"required":["b"]},{"required":["a","b"]}]})");
+    CHECK(additional && ok(additional, R"({"a":1,"z":true})") && ok(additional, R"({"b":2})") && ok(additional, R"({"a":1,"b":2,"z":false})"));
+    CHECK(additional && !pre(additional, R"({"z")") && !pre(additional, R"({"a":1,"z":1)"));
+    // an alternative that asks for nothing more leaves the object as it is
+    auto same = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a"],"anyOf":[{"required":["a"]},{"required":["b"]}]})");
+    CHECK(same && ok(same, R"({"a":1})") && ok(same, R"({"a":1,"b":2})") && !pre(same, "5") && !pre(same, R"({"b")"));
+    // nested choices share their schemas: two at each of 40 levels stay small
+    std::string deep = R"({"type":"integer"})";
+    for (int i = 0; i < 40; ++i) deep = R"({"type":"object","properties":{"a":)" + deep + R"(,"b":{"type":"integer"}},"anyOf":[{"required":["a"]},{"required":["b"]}]})";
+    std::string err;
+    const std::string gbnf = json_schema_to_gbnf(deep, err);
+    CHECK(!gbnf.empty() && gbnf.size() < 1000000);
+    // many alternatives, some of them twice or holding another one, stay a single rule set
+    std::string props, alts;
+    for (int i = 0; i < 200; ++i) {
+        props += (i ? ",\"p" : "\"p") + std::to_string(i) + R"(":{"type":"integer"})";
+        alts += (i ? R"(,{"required":["p)" : R"({"required":["p)") + std::to_string(i) + "\"]}," + R"({"required":["p0","p)" + std::to_string(i) + "\"]}";
+    }
+    const std::string wide = R"({"type":"object","properties":{)" + props + R"(},"anyOf":[)" + alts + "]}";
+    auto many = build(wide);
+    CHECK(many && ok(many, R"({"p7":1,"p150":2})") && !ok(many, "{}") && !pre(many, "5") && !pre(many, R"({"p7":"x)"));
+    CHECK(json_schema_to_gbnf(wide, err).size() < 100000);
+    // lists of several keys: each key counts towards every list that names it
+    auto lists = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"},"d":{"type":"integer"}},
+        "anyOf":[{"required":["a","b"]},{"required":["c","d"]},{"required":["a","b","c"]}]})");
+    CHECK(lists && ok(lists, R"({"a":1,"b":1})") && ok(lists, R"({"c":1,"d":1})") && ok(lists, R"({"a":1,"c":1,"d":1})") && ok(lists, R"({"a":1,"b":1,"d":1})"));
+    CHECK(lists && !ok(lists, "{}") && !ok(lists, R"({"a":1})") && !ok(lists, R"({"a":1,"c":1})") && !ok(lists, R"({"b":1,"d":1})"));
+    auto three = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"},"d":{"type":"integer"},"e":{"type":"integer"},"f":{"type":"integer"}},
+        "anyOf":[{"required":["a","b"]},{"required":["c","d"]},{"required":["e","f"]}]})");
+    CHECK(three && ok(three, R"({"e":1,"f":1})") && ok(three, R"({"a":1,"c":1,"d":1})") && !ok(three, "{}") && !ok(three, R"({"a":1,"c":1,"e":1})"));
+    auto all = build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"}},"anyOf":[{"required":["c","b","a"]}]})");
+    CHECK(all && ok(all, R"({"a":1,"b":1,"c":1})") && !ok(all, "{}") && !ok(all, R"({"a":1,"b":1})") && !pre(all, R"({"a":1,"c")") && !pre(all, R"({"b")"));
+    // long lists beside many single ones cost no time of their own: the properties still hold
+    std::string long_props, singles, long_lists;
+    for (int i = 0; i < 6000; ++i) {
+        long_props += (i ? ",\"p" : "\"p") + std::to_string(i) + R"(":{"type":"integer"})";
+        if (i < 3000) singles += R"({"required":["p)" + std::to_string(i) + "\"]},";
+    }
+    for (int j = 0; j < 8; ++j) {
+        long_lists += j ? R"(,{"required":["p3000")" : R"({"required":["p3000")";
+        for (int i = 3001; i < 6000; ++i)
+            if (i % 9 != j) long_lists += ",\"p" + std::to_string(i) + "\"";
+        long_lists += "]}";
+    }
+    auto wide_lists = build(R"({"type":"object","properties":{)" + long_props + R"(},"anyOf":[)" + singles + long_lists + "]}");
+    CHECK(wide_lists && ok(wide_lists, R"({"p4000":1})") && !pre(wide_lists, "5"));
+    // more combinations than are written out: the properties still hold
+    std::string pair_props, pairs;
+    for (int i = 0; i < 40; ++i) {
+        pair_props += (i ? ",\"p" : "\"p") + std::to_string(i) + R"(":{"type":"integer"})";
+        if (i % 2) pairs += (i > 1 ? R"(,{"required":["p)" : R"({"required":["p)") + std::to_string(i - 1) + R"(","p)" + std::to_string(i) + "\"]}";
+    }
+    auto open_pairs = build(R"({"type":"object","properties":{)" + pair_props + R"(},"anyOf":[)" + pairs + "]}");
+    CHECK(open_pairs && ok(open_pairs, R"({"p4":1,"p5":2})") && ok(open_pairs, "{}") && !pre(open_pairs, R"({"p4":"x)"));
+    // alternatives that say more are still the whole schema
+    auto whole = build(R"({"type":"object","anyOf":[{"properties":{"a":{"type":"integer"}},"required":["a"]},{"type":"null"}]})");
+    CHECK(whole && ok(whole, R"({"a":1})") && ok(whole, "null"));
+}
+
+// The alternatives of required lists are not followed side by side: in an object that holds itself, the parses would
+// double at every level.
+static void test_required_choices_recursive() {
+    const std::string body = R"("type":"object","properties":{"child":{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]},"a":{"type":"integer"},"b":{"type":"integer"}},
+        "required":["child"],"anyOf":[{"required":["a"]},{"required":["b"]}])";
+    const std::string root = "{" + body + R"(,"$defs":{"node":{)" + body + "}}}";
+    std::string err;
+    ToolForm f = tool_form();
+    f.json_args = true;
+    const ToolForm before = tool_form();
+    set_tool_form(f);
+    auto tool = Grammar::parse(tool_call_gbnf(R"([{"name":"w","parameters":)" + root + "}]", ToolGrammarOptions{}, err), err);
+    set_tool_form(before);
+    const std::string head = f.call_open + f.fn_open + "w" + f.fn_mid;
+    std::string deep, end;
+    for (int i = 0; i < 12; ++i) {
+        deep += R"({"child":)";
+        end += R"(,"a":1})";
+    }
+    for (const auto& [g, lead] : {std::pair{build(root), std::string()}, std::pair{tool, head}}) {
+        CHECK(g && pre(g, lead + deep + "null" + end) && !pre(g, lead + deep + "null}"));
+        GrammarState st(g);
+        CHECK(st.accept(lead + deep) && st.stack_elements().size() < 20);
+    }
+    CHECK(tool && pre(tool, head + R"({"a":1,"child":null})") && pre(tool, head + R"({"b":1,"a":2,"child":null})") && !pre(tool, head + R"({"b":1})"));
+    // six required keys in any order, and one of two more anywhere among them
+    std::string props, required;
+    for (const char* name : {"q", "r", "s", "t", "u", "v"}) {
+        props += std::string("\"") + name + R"(":{"type":"integer"},)";
+        required += std::string(required.empty() ? "\"" : ",\"") + name + "\"";
+    }
+    set_tool_form(f);
+    auto six = Grammar::parse(tool_call_gbnf(R"([{"name":"w","parameters":{"type":"object","properties":{)" + props +
+        R"("a":{"type":"integer"},"b":{"type":"integer"}},"required":[)" + required + R"(],"anyOf":[{"required":["a"]},{"required":["b"]}]}}])", ToolGrammarOptions{}, err), err);
+    set_tool_form(before);
+    CHECK(six && pre(six, head + R"({"v":1,"b":1,"u":1,"t":1,"s":1,"r":1,"q":1})") && pre(six, head + R"({"q":1,"r":1,"s":1,"t":1,"u":1,"v":1,"a":1,"b":1})"));
+    CHECK(six && !pre(six, head + R"({"q":1,"r":1,"s":1,"t":1,"u":1,"v":1})") && !pre(six, head + R"({"a":1,"r":1,"s":1,"t":1,"u":1,"v":1})"));
+}
+
+// The choice belongs to the object: an allOf that merges the object keeps it, written in place or behind a $ref.
+static void test_required_choices_all_of() {
+    const std::string base = R"({"type":"object","properties":{"c":{"type":"integer"},"a":{"type":"integer"},"b":{"type":"integer"}},"required":["c"],"anyOf":[{"required":["a"]},{"required":["b"]}]})";
+    const std::string more = R"({"type":"object","properties":{"z":{"type":"integer"}}})";
+    for (const std::string& s : {"{\"allOf\":[" + base + "," + more + "]}", R"({"allOf":[{"$ref":"#/$defs/B"},)" + more + R"(],"$defs":{"B":)" + base + "}}"}) {
+        auto g = build(s);
+        CHECK(g && ok(g, R"({"c":1,"a":1,"z":1})") && ok(g, R"({"c":1,"b":1})") && ok(g, R"({"c":1,"a":1,"b":1,"z":1})"));
+        CHECK(g && !pre(g, R"({"z")") && !pre(g, R"({"a")") && !pre(g, "{}") && !ok(g, R"({"c":1})") && !ok(g, R"({"c":1,"z":1})"));
+    }
+    // a list may name what another branch declares or requires, and every branch has its own choice
+    auto both = build(R"({"allOf":[{"type":"object","properties":{"a":{"type":"integer"}},"anyOf":[{"required":["a"]},{"required":["z"]}]},
+        {"type":"object","properties":{"z":{"type":"integer"},"y":{"type":"integer"},"x":{"type":"integer"}},"oneOf":[{"required":["x"]},{"required":["y"]}]}]})");
+    CHECK(both && ok(both, R"({"a":1,"x":1})") && ok(both, R"({"z":1,"y":1})") && !ok(both, R"({"a":1,"z":1})") && !ok(both, R"({"y":1,"x":1})") && !ok(both, "{}"));
+}
+
+// A closed object cannot hold a property it does not declare, so a list that names one is never met.
+static void test_required_choices_undeclared() {
+    const auto choice = [](const std::string& additional) {
+        return build(R"({"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},)" + additional + R"("anyOf":[{"required":["a"]},{"required":["c"]},{"required":["b","c"]}]})");
+    };
+    for (const char* closed : {"", R"("additionalProperties":false,)"}) {
+        auto g = choice(closed);
+        CHECK(g && ok(g, R"({"a":1})") && ok(g, R"({"a":1,"b":1})") && !ok(g, "{}") && !ok(g, R"({"b":1})") && !pre(g, R"({"c")"));
+    }
+    auto open = choice(R"("additionalProperties":true,)");
+    CHECK(open && ok(open, R"({"a":1})") && ok(open, R"({"c":1})") && ok(open, R"({"b":1,"c":1})"));
+    auto never = build(R"({"type":"object","properties":{"a":{"type":"integer"}},"anyOf":[{"required":["c"]}]})");
+    CHECK(never && ok(never, R"({"a":1})"));
+}
+
+// A part of a schema that used to be left out and has no grammar costs the request only that part, not its grammar.
+static void test_loose_schema_reading() {
+    const std::string none = R"({"allOf":[{"type":"boolean"},{"type":"string"}]})";   // a conversion the converter refuses
+    const std::string endless = R"({"$ref":"#/$defs/e"})";                            // a grammar the parser refuses
+    std::string err;
+    for (const std::string& bad : {none, endless}) {
+        const std::string defs = R"(,"$defs":{"e":{"$ref":"#/$defs/e"}}})";
+        const std::string tuple = R"({"type":"array","prefixItems":[)" + bad + R"(],"items":{"type":"integer"})" + defs;
+        const std::string choice = R"({"type":"object","properties":{"a":)" + bad + R"(},"anyOf":[{"required":["a"]}])" + defs;
+        for (const std::string& s : {tuple, choice}) {
+            auto r = grammar_from_request(R"({"kind":"json_schema","schema":)" + s + "}", err);
+            CHECK(r.grammar && err.empty() && ok(r.grammar, s == tuple ? "[1,2]" : R"({"a":1})"));
+            r = grammar_from_request(R"({"kind":"tools","tool_choice":"auto","tools":[{"name":"w","parameters":{"type":"object","properties":{"p":)" + s + R"(},"required":["p"])" + defs + "}]}", err);
+            CHECK(r.grammar && err.empty());
+        }
+        // an encoded $ref used to dangle in a tool, which took any value there
+        auto r = grammar_from_request(R"({"kind":"tools","tool_choice":"auto","tools":[{"name":"w","parameters":{"type":"object","properties":{"p":{"$ref":"#/$defs/b%20d"}},"required":["p"],"$defs":{"e":{"$ref":"#/$defs/e"},"b d":)" + bad + "}}}]}", err);
+        CHECK(r.grammar && err.empty());
+        CHECK(!grammar_from_request(R"({"kind":"json_schema","schema":{"type":"array","items":)" + bad + defs + "}", err).grammar && !err.empty());
+    }
+}
+
 }  // namespace grammar_schema_test
 
 using namespace grammar_schema_test;
@@ -635,6 +907,17 @@ int run_grammar_schema_test() {
     test_mixed_union_and_param_close_exclusion();
     test_strict_keeps_required_enum();
     test_required_text_or_object();
+    test_ref_rule_names();
+    test_long_ref_chains();
+    test_many_optional_properties();
+    test_percent_encoded_refs();
+    test_prefix_items_then_items();
+    test_prefix_items_all_of();
+    test_required_choices();
+    test_required_choices_recursive();
+    test_required_choices_all_of();
+    test_required_choices_undeclared();
+    test_loose_schema_reading();
     if (g_fail) { std::printf("grammar_schema_test: %d failures\n", g_fail); return 1; }
     std::printf("grammar_schema_test: ok\n");
     return 0;

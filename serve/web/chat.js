@@ -356,15 +356,17 @@ if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatS
 
 const BTChat = typeof document === "undefined" ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p);
-  const KEY = "basalt.chat";
+  const KEY = "basalt.chat", DRAFT = "basalt.draft";          // apart: a key typed writes the draft alone
   const get = k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } };
-  const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (_) { /* private mode */ } };
-  let S = { msgs: [], think: true, ctx: false, open: false, draft: "" };
+  // false when the value is over what the browser keeps; private mode keeps nothing and is no news
+  const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (e) { return e.name !== "QuotaExceededError"; } return true; };
+  let S = { msgs: [], think: true, ctx: false, open: false };
   try { Object.assign(S, JSON.parse(get(KEY) || "{}")); } catch (_) { /* a damaged copy starts fresh */ }
   if (!Array.isArray(S.msgs)) S.msgs = [];
   S.ctx = S.ctx === true;
   S.open = false;                                 // a load or refresh never opens the drawer
-  const save = () => put(KEY, JSON.stringify(S));
+  let kept = true;                                // the last save held the whole conversation
+  const save = () => { kept = put(KEY, JSON.stringify(S)); if (root) note(); };
   let root, log, ta, ctl = null, streaming = false, streamingSalty = false;
   let sending = "";       // the model a reply under way goes to: every round of it names this one, whatever loads meanwhile
   let picking = false;    // the header's model menu is open
@@ -515,7 +517,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
         }
       }
       if (m.error) h += `<p class="er">${chatEsc(m.error)}</p>`;
-      else if (m.stopped && !live) h += `<p class="mu">${chatEsc(t("chat.stopped"))}</p>`;
+      else if ((m.stopped || m.cut) && !live) h += `<p class="mu">${chatEsc(t(m.stopped ? "chat.stopped" : m.cut))}</p>`;
     }
     // the config changes this turn proposed: a card each, under the answer's words
     const cards = g.filter(i => S.msgs[i].card).map(i => chatCard(S.msgs[i].card, i, t)).join("");
@@ -574,16 +576,25 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     wasTop = log.scrollTop;
     atEnd = left() <= 1 || !up && (atEnd || left() < 60);
   }
+  // the whole reply is drawn again at every step, so a growing one waits three times as long as its last draw took: the page keeps
+  // most of its time however long the reply is
+  let wait = 0, cost = 0, drawnAt = 0;
   function draw(follow = true) {
+    clearTimeout(wait);
+    const rest = streaming && follow ? drawnAt + 3 * cost - performance.now() : 0;
+    if (rest > 0) { if (!frame) wait = setTimeout(draw, rest); return; }
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
+      const from = performance.now();
+      frame = 0;
       const loc = S.msgs.length ? localeSig() : "";
       if (left() <= 1) atEnd = true;
-      patch(S.msgs.length ? turns().map(g => msgHtml(g, loc)) : [`<p class="nil">${chatEsc(t("chat.empty"))}</p>`]);
+      keepFocus(log, () => patch(S.msgs.length ? turns().map(g => msgHtml(g, loc)) : [`<p class="nil">${chatEsc(t("chat.empty"))}</p>`]));
       if (!follow) atEnd = left() < 60;                 // a row was opened or shut: the reader stays with it
       else if (atEnd) log.scrollTop = log.scrollHeight;
       buddy(); usage();
       if (typeof BTConfig !== "undefined") BTConfig.cards();
+      drawnAt = performance.now(); cost = drawnAt - from;
     });
   }
   const key = () => (typeof BTLock !== "undefined" && BTLock ? BTLock.key() : get("basalt.key")) || "";
@@ -680,7 +691,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   function usage() {
     const el = root && root.querySelector(".cu"); if (!el) return;
     const max = chatSnapshotInput(BTBar.snapshot(), null, "").ctx;
-    let used = S.msgs.reduce((a, m) => a + chatTokens(m.content) + (m.tool_calls || []).reduce((n, c) => n + chatTokens(c.function.arguments), 0), 0) + chatTokens(S.draft || "");
+    let used = S.msgs.reduce((a, m) => a + chatTokens(m.content) + (m.tool_calls || []).reduce((n, c) => n + chatTokens(c.function.arguments), 0), 0) + chatTokens(ta.value);
     if (on()) used += saltyTokens;
     el.textContent = max ? `~${kfmt(used)} / ${kfmt(max)}` : used ? `~${kfmt(used)}` : "";
   }
@@ -700,6 +711,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     line.textContent = on() ? t("chat.ctxLine", { n: `~${saltyTokens >= 1000 ? `${(saltyTokens / 1000).toFixed(1)}k` : saltyTokens}` }) : "";
     header();
     usage();
+    note();
   }
   // the model the chat sends to, kept current by the state stream; with several loaded it is a menu of them, shut while a reply streams
   function header() {
@@ -720,7 +732,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   // a state frame: a picked model that is no longer loaded gives way to the default, and the header follows
   function sync() {
     if (S.pick && BTBar.snapshot() && !choices().some(m => m.id === S.pick)) { S.pick = ""; save(); }
-    if (root) header();
+    if (root) { header(); if (blocked && target()) note(""); }
     if (root && S.open) buddy();
   }
   function pickMenu(open) {
@@ -736,7 +748,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     if (tools) body.tools = tools;
     if (!S.think) body.reasoning_effort = "none";
     const t0 = performance.now(), acc = [];
-    let first = 0, chunks = 0, usage = null, timings = null, end = 0, finish = null;
+    let first = 0, chunks = 0, usage = null, timings = null, end = 0, finish = null, ended = false;
     try {
       const r = await fetch((typeof window !== "undefined" && window.BT_API_ORIGIN || "") + "v1/chat/completions", { method: "POST", signal,
         headers: { "Content-Type": "application/json", ...auth() }, body: JSON.stringify(body) });
@@ -746,7 +758,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       }
       const reader = r.body.getReader(), dec = new TextDecoder();
       const feed = chatFrames(d => {
-        if (!d) return;
+        if (!d) { ended = true; return; }
         if (d.error) throw new Error(d.error.message);       // a failure after the headers: the status was already 200
         if (d.usage) usage = d.usage;
         if (d.timings) timings = d.timings;
@@ -768,6 +780,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
         if (done) break;
         feed(dec.decode(value, { stream: true }));
       }
+      if (finish === "length") m.cut = "chat.cutLength"; else if (!finish && !ended) m.cut = "chat.cutEnded";
     } finally {
       const n = usage && usage.completion_tokens != null ? usage.completion_tokens : chunks;
       const s = {};
@@ -781,20 +794,27 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     return { finish, calls: chatCalls(acc) };
   }
 
+  // the line under the field: why a press on Send did nothing, else that a reload would not bring the conversation back
+  let blocked = "";
+  function note(key = blocked) {
+    blocked = key;
+    const el = root.querySelector(".cno"), text = key ? t(key) : kept ? "" : t("chat.notKept");
+    if (el.textContent !== text) el.textContent = text;
+  }
   async function send() {
     if (streaming) { ctl?.abort(); return; }
     const model = target(), text = ta.value.trim();
     if (!text) return;
-    if (!model) return;
-    sending = model;
+    if (!model) { note(BTBar.snapshot() ? "bench.noModel" : "ui.disconnectedRetrying"); return; }
+    note(""); sending = model;
     S.msgs.push({ role: "user", content: text }); ended = false;
-    ta.value = ""; S.draft = ""; resize();
-    streaming = true; ctl = new AbortController();
+    ta.value = ""; put(DRAFT, ""); resize();
+    streaming = true; cost = 0; ctl = new AbortController();
     const signal = ctl.signal, salty = on();
     streamingSalty = salty;
     chrome(); draw();
     await chatRun({ msgs: S.msgs, on: salty, max: SALTY_MAX_ROUNDS,
-      stream: (m, messages, last) => { draw(); return streamOnce(m, messages, signal, last ? undefined : chatTools(salty)); },
+      stream: (m, messages, last) => { save(); draw(); return streamOnce(m, messages, signal, last ? undefined : chatTools(salty)); },
       exec: c => runTool(c, signal), change: () => draw(),
       capText: t("chat.toolsCap"), failText: e => t("chat.failed", { error: e.message }) });
     streaming = false; streamingSalty = false; ctl = null; ended = true;
@@ -803,28 +823,29 @@ const BTChat = typeof document === "undefined" ? null : (function () {
 
   function resize() { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`; ta.style.overflowY = ta.scrollHeight > 160 ? "auto" : "hidden"; }
   function setOpen(v) {
+    const held = !v && root.contains(document.activeElement);
     S.open = !!v; picking = false; root.classList.toggle("open", S.open); root.inert = !S.open; save();
     if (typeof BTBar !== "undefined") BTBar.refresh();
-    if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); } else buddy();
+    if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); } else { buddy(); if (held) document.querySelector('#top [data-k="chat"]')?.focus(); }
   }
-  function newChat() { ctl?.abort(); ended = false; S.msgs = []; S.draft = ""; ta.value = ""; resize(); save(); chrome(); draw(); ta.focus(); }
+  function newChat() { ctl?.abort(); ended = false; S.msgs = []; put(DRAFT, ""); ta.value = ""; cost = 0; resize(); save(); chrome(); draw(); ta.focus(); }
 
   function build() {
     root = document.createElement("aside");
-    root.id = "chat"; root.inert = true; root.setAttribute("data-i18n-aria-label", "chat.title");
+    root.id = "chat"; root.inert = true; root.tabIndex = -1; root.setAttribute("data-i18n-aria-label", "chat.title");
     root.innerHTML = `<div class="chd"><span class="mw"><span class="mdl"></span><span class="pk" hidden></span><span class="cx" hidden></span></span><span class="grow"></span>`
       + `<button type="button" class="x nw" data-new data-i18n-aria-label="chat.newChat" data-i18n-title="chat.newChat"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>`
       + `<button type="button" class="x" data-close data-i18n-aria-label="chat.close" data-i18n-title="chat.close"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`
-      + `</div><div class="clog" role="log" aria-live="off"></div>`
+      + `</div><div class="clog" role="log" aria-live="off" tabindex="-1"></div>`
       + `<button type="button" class="bub" data-buddy></button>`
-      + `<div class="cin"><div class="cbox"><textarea rows="1" data-i18n-aria-label="chat.message" data-i18n-placeholder="chat.placeholder"></textarea></div><button type="button" class="btn sm" data-send></button></div><div class="copt"><button type="button" class="tg" data-think aria-pressed="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .5 6.6A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.5 6.6A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span data-i18n="chat.thinking"></span></button><button type="button" class="tg" data-ctx aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.48 9.21L22.11 10.72L22.11 13.76L19.48 15.27L16.85 13.76L16.85 10.72Z M15.74 15.69L18.37 17.20L18.37 20.24L15.74 21.75L13.12 20.24L13.12 17.20Z M8.26 15.69L10.88 17.20L10.88 20.24L8.26 21.75L5.63 20.24L5.63 17.20Z M4.52 9.21L7.15 10.72L7.15 13.76L4.52 15.27L1.89 13.76L1.89 10.72Z M8.26 2.73L10.88 4.24L10.88 7.28L8.26 8.79L5.63 7.28L5.63 4.24Z M15.74 2.73L18.37 4.24L18.37 7.28L15.74 8.79L13.12 7.28L13.12 4.24Z" stroke-linejoin="round"/><path d="M12.00 9.21L14.62 10.72L14.62 13.76L12.00 15.27L9.38 13.76L9.38 10.72Z" fill="currentColor" stroke-linejoin="round"/></svg><span>Salty</span></button><span class="grow"></span><span class="cu" data-i18n-title="chat.ctxUse"></span></div>`;
+      + `<div class="cin"><div class="cbox"><textarea rows="1" data-i18n-aria-label="chat.message" data-i18n-placeholder="chat.placeholder"></textarea></div><button type="button" class="btn sm" data-send></button></div><p class="cno" role="status"></p><div class="copt"><button type="button" class="tg" data-think aria-pressed="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .5 6.6A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.5 6.6A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span data-i18n="chat.thinking"></span></button><button type="button" class="tg" data-ctx aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.48 9.21L22.11 10.72L22.11 13.76L19.48 15.27L16.85 13.76L16.85 10.72Z M15.74 15.69L18.37 17.20L18.37 20.24L15.74 21.75L13.12 20.24L13.12 17.20Z M8.26 15.69L10.88 17.20L10.88 20.24L8.26 21.75L5.63 20.24L5.63 17.20Z M4.52 9.21L7.15 10.72L7.15 13.76L4.52 15.27L1.89 13.76L1.89 10.72Z M8.26 2.73L10.88 4.24L10.88 7.28L8.26 8.79L5.63 7.28L5.63 4.24Z M15.74 2.73L18.37 4.24L18.37 7.28L15.74 8.79L13.12 7.28L13.12 4.24Z" stroke-linejoin="round"/><path d="M12.00 9.21L14.62 10.72L14.62 13.76L12.00 15.27L9.38 13.76L9.38 10.72Z" fill="currentColor" stroke-linejoin="round"/></svg><span>Salty</span></button><span class="grow"></span><span class="cu" data-i18n-title="chat.ctxUse"></span></div>`;
     document.body.append(root);
     BTI18N.apply(root);
     log = root.querySelector(".clog"); ta = root.querySelector("textarea");
     BTBuddy.attach(root, { log, box: root.querySelector(".cbox"), send: root.querySelector("[data-send]"), bub: root.querySelector(".bub"), tip: nextTip, changed: buddy });
     log.addEventListener("scroll", scrolled, { passive: true });
-    ta.value = S.draft || "";
-    ta.addEventListener("input", () => { S.draft = ta.value; save(); resize(); usage(); BTBuddy.typed(ta); });
+    ta.value = get(DRAFT) || "";
+    ta.addEventListener("input", () => { put(DRAFT, ta.value); resize(); usage(); BTBuddy.typed(ta); });
     ta.addEventListener("keydown", e => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!streaming) send(); }
     });
@@ -856,7 +877,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
         items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
         return;
       }
-      if (e.key !== "Escape" || !S.open) return;
+      if (e.key !== "Escape" || !S.open || document.querySelector("dialog[open], #top .pp")) return;     // a dialog or a top bar menu over it shuts first
       if (picking) { pickMenu(false); return; }          // Escape shuts the menu first, then the drawer
       setOpen(false);
     });

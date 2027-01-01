@@ -32,7 +32,7 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
     started = tokens_known(ids)
     if started:
         yield start()
-    index, open_kind, used_tool = -1, None, False
+    index, open_kind, whole = -1, None, False      # whole: a call's final tool_call came
     # Basalt's logprobs (the Messages API has none): each delta carries the entries of its tokens, the thinking's,
     # the text's or its call's; what is left rides message_delta
     want_lp = req.get(LOGPROBS_KEY) is not None
@@ -50,7 +50,7 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
                 lps[channel] = []
         return "content_block_delta", e
 
-    streamed, finished = set(), set()              # calls sent piece by piece; those whose final tool_call came
+    streamed = set()                               # calls sent piece by piece
     for kind, x in svc.run(ids, thinking, tools, max_new, req, cancel, force=force, session=session, live=live,
                            pin_session=pin_session, on_taken=on_taken,
                            stream_tools=bool(req.get("stream"))):
@@ -68,7 +68,7 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
                     yield "content_block_delta", {"type": "content_block_delta", "index": index, "delta": d}
                 continue
             if ev_kind == "tool_call" and ev.call.id in streamed:
-                finished.add(ev.call.id)
+                whole = True
                 continue
             want = _EVENT_BLOCK_KIND[ev_kind]
             if want != "tool_use":
@@ -100,7 +100,6 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
                 continue
             if ev_kind == "tool_start":
                 streamed.add(ev.call.id)
-                used_tool = True
             if open_kind is not None:
                 yield close()
             index += 1
@@ -111,7 +110,7 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
             calls += 1
             yield "content_block_start", {"type": "content_block_start", "index": index, "content_block": block}
             if ev_kind != "tool_start":            # tool_start's input follows as tool_args pieces
-                used_tool = True
+                whole = True
                 d = {"type": "input_json_delta", "partial_json": json.dumps(call.arguments, ensure_ascii=False)}
                 if want_lp:
                     yield delta(d, "tool")
@@ -126,7 +125,7 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
             if open_kind is not None:
                 yield close()
             stop = "stop_sequence" if x.get("stop_sequence") is not None else \
-                "tool_use" if used_tool and streamed <= finished and x["finish"] == "stop" else \
+                "tool_use" if whole and x["finish"] == "stop" else \
                 _STOP_REASON.get(x["finish"], "end_turn")   # cancel, error, disconnect
             # input_tokens excludes the cached part, which is cache_read_input_tokens
             reused = min(x.get("reused") or 0, len(ids))

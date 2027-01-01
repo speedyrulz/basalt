@@ -2,7 +2,7 @@
 // read back, list with sizes and write times, replace by rename, touch, remove, nested directories and free space, on a
 // directory with a non-ASCII name (the bytes must reach the OS as UTF-8 on both platforms); where files have modes, the
 // new directories and files are owner-only and an existing directory keeps its mode; on Linux the scratch directory
-// follows $TMPDIR. CPU only.
+// follows $TMPDIR, and a listing that the volume cuts short with an error is reported as a failure. CPU only.
 #include "basalt/platform/direct_file.hpp"
 #include "basalt/platform/clock.hpp"
 #include "basalt/platform/file.hpp"
@@ -10,6 +10,8 @@
 #include "basalt/platform/system.hpp"
 
 #if !defined(_WIN32)
+#include <dirent.h>
+#include <dlfcn.h>
 #include <sys/stat.h>
 #endif
 
@@ -23,6 +25,20 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+
+#if defined(__GLIBC__)
+// The C library's readdir as the standard library calls it: fails once `good_entries` more entries were read (-1: never).
+static int good_entries = -1;
+extern "C" dirent* readdir(DIR* d) {
+    static const auto real = reinterpret_cast<dirent* (*)(DIR*)>(dlsym(RTLD_NEXT, "readdir"));
+    if (good_entries == 0) {
+        errno = EIO;
+        return nullptr;
+    }
+    if (good_entries > 0) --good_entries;
+    return real(d);
+}
+#endif
 
 namespace {
 int failures = 0;
@@ -122,6 +138,11 @@ int main() {
     check(list_files(dir, files) && files.size() == 2 && find(files, "a.bin") && find(files, "b.bin") &&
               find(files, "a.bin")->bytes == data.size() && find(files, "b.bin")->bytes == 100,
           "the listing names both with their sizes");
+#if defined(__GLIBC__)
+    good_entries = 3;   // ".", ".." and one of the two files
+    check(!list_files(dir, files), "a listing cut short by a read error fails");
+    good_entries = -1;
+#endif
     const int64_t now = file_time_now();
     check(find(files, "a.bin") && now - find(files, "a.bin")->mtime >= -2 && now - find(files, "a.bin")->mtime < 600,
           "a write time is on the listing's clock");

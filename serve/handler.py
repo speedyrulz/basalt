@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
 import time
@@ -14,6 +13,7 @@ from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
 from serve import web_files
 from serve.api.documents import sources as document_sources
+from serve.config import _num
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
 from serve.security import (frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
@@ -26,8 +26,9 @@ from serve.session_dates import session_date_kw
 from serve.startup import RETRY_AFTER_S
 from serve.service_core import QUEUE_BEAT_S
 from serve.service import Service
+from serve.util.text import json_utf8, without_surrogates
 from serve.util.ui_state import stream_state
-from serve.handler_body import HTTP_HEAD_S, BadBody, _json_object, body_reading
+from serve.handler_body import HTTP_HEAD_S, TOO_DEEP, BadBody, _json_object, body_reading
 from serve.handler_chat import ChatRoutes
 from serve.handler_pages import CONFIG_ROUTES, CONTROL_BODY_MAX, page_routes
 from serve.handler_raw import RawRoutes, stream_request
@@ -378,12 +379,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             path = request_path(self.path)
             err = obj.get("error") if isinstance(obj.get("error"), dict) else {"message": str(obj)}
             if path == "/v1/messages":
-                data = b"event: error\ndata: " + json.dumps({"type": "error", "error": err}, ensure_ascii=False).encode() + b"\n\n"
+                data = b"event: error\ndata: " + json_utf8({"type": "error", "error": err}) + b"\n\n"
             elif path == "/v1/responses":
-                data = b"event: error\ndata: " + json.dumps({"type": "error", "code": err.get("code"), "message": err.get("message")},
-                                                            ensure_ascii=False).encode() + b"\n\n"
+                data = b"event: error\ndata: " + json_utf8({"type": "error", "code": err.get("code"), "message": err.get("message")}) + b"\n\n"
             else:
-                data = b"data: " + json.dumps({"error": err}, ensure_ascii=False).encode() + b"\n\ndata: [DONE]\n\n"
+                data = b"data: " + json_utf8({"error": err}) + b"\n\ndata: [DONE]\n\n"
             self.wfile.write(data)
             self.wfile.flush()
 
@@ -408,7 +408,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.monitor.json(code, obj)
             if self.sse_open:
                 return self._stream_error(obj)
-            body = json.dumps(obj, ensure_ascii=False).encode()
+            body = json_utf8(obj)
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self._cors()
@@ -426,9 +426,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             """Read and drop a body this route will not read, up to the control-body cap: a connection closed
             with unread bytes in its receive buffer is reset on Windows, and the client can lose the answer
             owed to it; a body above the cap is left unread rather than held. A body already read is not read
-            again, and a body that stops arriving, or drips, holds the refusal for the control-body deadline in all,
-            not the socket's."""
-            if getattr(self, "_body_read", False):
+            again, one the client still holds back is not asked for, and a body that stops arriving, or drips, holds the
+            refusal for the control-body deadline in all, not the socket's."""
+            if getattr(self, "_body_read", False) or self._awaits_continue():
                 return
             timeout = self.connection.gettimeout()
             self.connection.settimeout(DRAIN_BODY_S)
@@ -491,6 +491,13 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 return self._json(200, openapi_spec(build["version"] if build else None))
             if path in ("/docs", "/redoc"):
                 return self._html(docs_page(path).encode())
+            asked, mark, query = self.path.partition("?")
+            if path == "/api-monitor" and asked.endswith("/"):  # the page's own files are named beside it, not under it
+                self.send_response(307)
+                up = len(asked) - len(asked.rstrip("/"))
+                self.send_header("Location", "../" * up + "api-monitor" + mark + query)     # relative: a proxy may add a prefix
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
             if path in ("", "/api-monitor"):                # one shell serves both views; it is inert without the data, so it needs no key
                 asset = web_files.page(api_script)          # api_script: split ports, before any script, where the client APIs are
                 if asset is None:
@@ -723,7 +730,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                             if v is not None:
                                 if isinstance(v, bool) or not isinstance(v, (int, float)):
                                     raise ValueError(f"{field}: a number or null")
-                                if not math.isfinite(v):
+                                if not _num(v):
                                     raise ValueError(f"{field}: a finite number or null")
                                 if v < 0:
                                     raise ValueError(f"{field}: a non-negative number or null")
@@ -832,7 +839,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         text = req.get("prompt")
                         if not isinstance(text, str):
                             raise ValueError("prompt: a string")
-                        self._json(200, {"results": [{"value": len(self.svc.tok.encode(text, parse_special=True))}]})
+                        self._json(200, {"results": [{"value": len(self.svc.tok.encode(without_surrogates(text), parse_special=True))}]})
                     elif path == "/v1/messages":
                         self._anthropic(req)
                     elif path == "/v1/messages/count_tokens":
@@ -870,6 +877,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(400, {"error": {"type": "invalid_request_error", "message": e.anthropic_text()}})
                 else:
                     self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+            except RecursionError:                           # parsed, but too deep to check or to render
+                self._json(400, responses_error_body(TOO_DEEP) if path == "/v1/responses"
+                           else {"error": {"type": "invalid_request_error", "message": TOO_DEEP}})
             except ModelBusy as e:
                 self._json(409, {"error": {"type": "model_busy", "message": str(e)}})
             except ServerStarting as e:

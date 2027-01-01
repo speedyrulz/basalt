@@ -162,7 +162,11 @@ def settings_checks(argv: list[str]) -> list[Check]:
     try:
         web_host = check_web_listener(a)
     except ValueError as e:
-        checks.append(("web_port", False, str(e)))
+        web_host = a.web_host or "127.0.0.1"
+        if isinstance(e.__context__, OSError) and serves_basalt(web_host, a.web_port):   # taken, and /health answers there too
+            checks.append(("web_port", True, f"port {a.web_port} on {web_host}: this server"))
+        else:
+            checks.append(("web_port", False, str(e)))
     else:
         if a.web_port is not None:
             checks.append(("web_port", True, f"port {a.web_port} on {web_host} is free"))

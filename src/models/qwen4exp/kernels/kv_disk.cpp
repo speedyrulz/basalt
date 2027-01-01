@@ -822,11 +822,6 @@ bool KvDiskBacking::truncate_backing_for_test(uint64_t bytes, std::string& err) 
     return file_.truncate(bytes, err);
 }
 
-void KvDiskBacking::note_ring_copies(uint64_t n) {
-    std::lock_guard<std::mutex> lk(cnt_mu_);
-    counters_.ring_copies += n;
-}
-
 void KvDiskBacking::latch_error(const std::string& msg) {
     {
         std::lock_guard<std::mutex> lk(err_mu_);

@@ -97,6 +97,32 @@ vm.runInNewContext(page() + `
 assert.deepEqual(JSON.parse(JSON.stringify(ctx.emptyState)), { logCount: 0, warnCount: 0, placeholder: ["No log lines yet."] });
 assert.deepEqual(JSON.parse(JSON.stringify(ctx.loadedState)), { logCount: 3, warnCount: 2, classes: ["", "warn", "err"], tickerLvl: "err" });
 
+// The Warnings filter over a log without any says so, until such a line arrives or the filter is lifted.
+{
+  const filterCtx = { ...ctx }, filter = getEl("#lfilter"), none = getEl("#log-none"), on = {};
+  filter.addEventListener = (type, fn) => { on[type] = fn; };
+  vm.runInNewContext(page() + "\nglobalThis.append = append; globalThis.clearLog = clearLog;", filterCtx);
+  const pick = f => { on.click({ target: { closest: () => ({ dataset: { f } }) } }); return none.hidden; };
+  const add = lvl => { filterCtx.append([{ id: 1, t: 1, src: "srv", lvl, msg: "m" }]); return none.hidden; };
+  filterCtx.clearLog("No log lines yet.");
+  assert.equal(pick("warn"), true, "an empty log has its own note");
+  assert.equal(add("info"), false);
+  assert.equal(pick("all"), true);
+  assert.equal(pick("warn"), false);
+  assert.equal(add("err"), true);
+  pick("all");
+}
+
+// A redraw of the tabs hands the focus to the new button with the same key.
+{
+  const asked = [], focusCtx = { ...ctx, makeEl, CSS: { escape: x => x } };
+  focusCtx.document = { ...ctx.document, activeElement: { dataset: { t: "slots" }, isConnected: false } };
+  Object.assign(getEl("#tabs"), { contains: () => true, lastElementChild: makeEl(), querySelector: q => { asked.push(q); return null; } });
+  vm.runInNewContext(page() + `drawTabs({ queued: 1 }, [], [], 1, []);`, focusCtx);
+  assert.deepEqual(asked, ['[data-t="slots"]']);
+  els.delete("#tabs");
+}
+
 // Verify app.js tolerates restricted sessionStorage (private mode / sandboxed iframe).
 const restrictedCtx = {
   ...ctx,
@@ -109,6 +135,19 @@ vm.runInNewContext(page() + `
   setTab("logs");
   globalThis.restrictedTab = tab;`, restrictedCtx);
 assert.equal(restrictedCtx.restrictedTab, "logs");
+
+// The tab keys are the page's: a key pressed in a field, the chat or a dialog leaves the tab alone.
+{
+  const keysCtx = { ...ctx };
+  vm.runInNewContext(page() + `
+    globalThis.pressed = held => {
+      setTab("stats");
+      for (const key of ["1", "l"]) onKey({ key, target: { closest: sel => sel.split(", ").includes(held) } });
+      return tab;
+    };`, keysCtx);
+  for (const held of ["input", "textarea", ".top", "#chat", "dialog", ".scrim"]) assert.equal(keysCtx.pressed(held), "stats", held);
+  assert.equal(keysCtx.pressed(""), "logs");
+}
 
 // A dictionary string with markup characters shows escaped wherever it goes into html.
 {
@@ -156,6 +195,13 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
     vm.runInContext(`BTViews.console.start(); BTViews.console.state(${JSON.stringify(snapshot)});`, pageCtx);
     const pane = { req: "#p-req", stats: "#p-stats", slots: "#p-slots", hw: "#p-hw" }[tabName];
     if (pane) assert.ok(getEl(pane).innerHTML.length > 100, `${tabName}: the pane was not drawn`);
+    if (tabName === "hw") {
+      assert.match(getEl(pane).innerHTML, />8 <span class="u">of 16<\/span>/);
+      pageCtx.BTI18N = { ...ctx.BTI18N, t: (k, p) => k === "tabs.activeOf" ? `${p.active} de ${p.total}` : ctx.BTI18N.t(k, p) };
+      pageCtx.BTViews.console.state({ ...snapshot });
+      finishDraw();
+      assert.match(getEl(pane).innerHTML, />8 <span class="u">de 16<\/span>/, "in the page's language");
+    }
     if (tabName === "slots") {
       assert.doesNotMatch(getEl(pane).innerHTML, /class="reps"/);
       // The same offloaded share on two cards: a peer card's own experts, then, on independent replicas, a bus copy.

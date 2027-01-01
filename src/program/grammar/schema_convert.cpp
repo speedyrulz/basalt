@@ -94,12 +94,17 @@ std::string SchemaConverter::Impl::excl_prim(const std::string& name) {
 
 std::string SchemaConverter::Impl::add_rule(const std::string& name, const std::string& rule) {
     std::string esc_name = sanitize(name);
-    if (rules.find(esc_name) == rules.end() || rules[esc_name] == rule) {
+    // a name holding other content, or promised to a $ref whose rule is not written yet
+    const auto taken = [&](const std::string& key) {
+        const auto it = rules.find(key);
+        return it != rules.end() ? it->second != rule : key != open_ref && reserved_ref_names.count(key) != 0;
+    };
+    if (!taken(esc_name)) {
         rules[esc_name] = rule;
         return esc_name;
     }
     int i = 0;
-    while (rules.find(esc_name + std::to_string(i)) != rules.end() && rules[esc_name + std::to_string(i)] != rule) i++;
+    while (taken(esc_name + std::to_string(i))) i++;
     std::string key = esc_name + std::to_string(i);
     rules[key] = rule;
     return key;
@@ -210,9 +215,16 @@ std::string SchemaConverter::add_schema(const std::string& name, const SchemaNod
         ~ScopeClear() {
             impl.ref_rule_names.clear();
             impl.reserved_ref_names.clear();
+            impl.queued_refs.clear();
         }
     } scope(*impl_);
-    return impl_->visit(schema, name == "root" ? "" : name);
+    const std::string rule = impl_->visit(schema, name == "root" ? "" : name);
+    while (!impl_->queued_refs.empty()) {
+        const auto [target, ref_name] = std::move(impl_->queued_refs.back());
+        impl_->queued_refs.pop_back();
+        impl_->visit_ref_target(*target, ref_name);
+    }
+    return rule;
 }
 
 void SchemaConverter::set_excluded_string_tag(const std::string& tag) {

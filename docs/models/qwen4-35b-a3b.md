@@ -38,7 +38,7 @@ STQ-Trellis (`PAIR1`, `experts.layout` v8) packs apply Hadamard-rotated trellis 
 | `Qwen4-35B-A3B-STQ-2.500bpw-8GB.basalt` | 2.50 | 9.52 GiB | 24.68 GiB | 8 GB |
 | `Qwen4-35B-A3B-STQ-2.000bpw-6GB-8GB.basalt` | 2.00 | 7.65 GiB | 22.80 GiB | 6–8 GB |
 
-Fixed non-expert VRAM overhead is about 4.5 GiB with DFlash 2 or 4.0 GiB with `--drafter mtp` before KV cache; experts that do not fit on the card stay in host RAM. With `--ple-io direct` (the default), the `10.73 GiB` n-gram table stays on NVMe (`0 GiB` extra RAM/VRAM); `--ple-io ram` locks it in host RAM.
+Fixed non-expert VRAM overhead is about 4.5 GiB with DFlash 2 or 4.0 GiB with `--drafter mtp` before KV cache; experts that do not fit on the card stay in host RAM. With `--ple-io direct` (the default on a discrete card), the `10.73 GiB` n-gram table stays on NVMe (`0 GiB` extra RAM/VRAM); `--ple-io ram` locks it in host RAM.
 
 EXL3/STQ packs run on one GPU or with `--gpu-mode peer`: a peer holds experts and computes their rows in every decode window (uniform-rate layers on the device-planned tail through the peer's persistent kernel; mixed-rate layers and windows wider than that tail's table run their share through the host-planned path, then the CPU pool); during prompts the peer's experts are computed on the main card from their blobs (no peer prompt share yet). `split` is refused at start (see [precision](../precision/qwen4-35b-a3b.md#stq-packs) for fp16-scored quality numbers vs. int8 serving examples). On one GPU:
 
@@ -59,30 +59,25 @@ layer (top-8) plus one shared expert. Partial rotary (a quarter of each head) wi
 
 ## Chat
 
-The pack names its chat protocol (`tokenizer.chat_protocol = qwen4`), and the server renders conversations with Qwen's own
-encoder (`encoding_qwen4.py`, in `serve/models/qwen4_encoding.py`) rather than the compatibility Jinja template: tool
-schemas, tool results in their own role, and the reasoning effort (`xhigh`, `high`, `low`, `off`) in the system turn.
-The serve frontend already accepts the client effort spellings `none` and `disabled` (off), `medium` (high), and `max`,
-`maximum` and `extreme` (xhigh), and lets `enable_thinking: false` win over an effort; Qwen4 maps those onto the
-encoder's `off`, `low`, `high` and `xhigh` levels (`minimal` is thinking off, the model has no such level).
-The encoder can append the [Qwen Sharp](https://huggingface.co/peculiar-ragdoll/Qwen-Sharp-Chat-Templates) terse block
-to the last leading client system message (trimmed content, two newlines, the block), or as its own system turn after
-the effort/tools turn when none leads: `chat_template_kwargs.terse: true` asks for it, off by default; the server's
-`--terse` (config `"terse": true`) makes it the default for requests that set no `terse` switch. The Sharp card reports
-answers about 37 % shorter and thinking 21 % shorter with the block, and lists MMLU-Pro 86.3 -> 81.7 with it on.
-If the server cannot identify the Qwen4 protocol from the pack's metadata and the pack has no chat template, it reports
-that it uses the bundled compatibility template. The protocol can also be inferred from the pack's pre-tokenizer.
-With thinking on, that template defaults to `xhigh` reasoning effort; the Qwen4 encoder defaults to `high`.
-The prompt is tokenized segment by segment, as the model's tokenizer reads the encoder's output: message text is data
-(a control tag in it stays text) and no token spans two segments. Replies are read by token id, as the model's own
-parser reads them: only the control tokens `</think>`, `<tool_call>` and `</tool_call>` end the thinking or open and
-close a call, so the same characters written as ordinary text (prose about tool calling) stay text. When the request
-offers no tools (including `tool_choice: "none"`), even a call written with control tokens stays in the reasoning or
-answer as text. With tools enabled, a call written inside the thinking runs when the thinking ends on it.
-If the thinking continues after the call, the call stays in the reasoning as text.
-Generation stops on both `<|im_end|>` and `<|endoftext|>`. Sampling defaults are
-the checkpoint's `generation_config.json` (temperature
-1.0, top-p 0.95, top-k 20); request fields win.
+The pack names its chat protocol (`tokenizer.chat_protocol = qwen4`), and the server renders conversations with Qwen's own encoder (`encoding_qwen4.py`, in `serve/models/qwen4_encoding.py`) rather than the compatibility Jinja template: tool schemas, tool results in their own role, and the reasoning effort (`xhigh`, `high`, `low`, `off`) in the system turn. Generation stops on both `<|im_end|>` and `<|endoftext|>`. Sampling defaults are the checkpoint's `generation_config.json` (temperature 1.0, top-p 0.95, top-k 20); request fields win.
+
+| Request or server setting | Effect |
+| --- | --- |
+| `reasoning_effort`: `xhigh`, `high` (default), `low`, `none` | thinking level; `none` turns it off |
+| `enable_thinking: false` | turns thinking off, whatever the effort says |
+| `chat_template_kwargs.terse: true`, or `--terse` for every request | asks for shorter answers, at a quality cost (MMLU-Pro 86.3 -> 81.7 on its card); off by default |
+| no tools, or `tool_choice: "none"` | a call the model writes stays text |
+
+<details><summary>Effort spellings, the terse block, templates and how replies are read</summary>
+
+- **Effort spellings:** The serve frontend already accepts the client effort spellings `none` and `disabled` (off), `medium` (high), and `max`, `maximum` and `extreme` (xhigh), and lets `enable_thinking: false` win over an effort; Qwen4 maps those onto the encoder's `off`, `low`, `high` and `xhigh` levels (`minimal` is thinking off, the model has no such level).
+- **Terse block:** The encoder can append the [Qwen Sharp](https://huggingface.co/peculiar-ragdoll/Qwen-Sharp-Chat-Templates) terse block to the last leading client system message (trimmed content, two newlines, the block), or as its own system turn after the effort/tools turn when none leads: `chat_template_kwargs.terse: true` asks for it, off by default; the server's `--terse` (config `"terse": true`) makes it the default for requests that set no `terse` switch. The Sharp card reports answers about 37 % shorter and thinking 21 % shorter with the block, and lists MMLU-Pro 86.3 -> 81.7 with it on.
+- **Template:** If the server cannot identify the Qwen4 protocol from the pack's metadata and the pack has no chat template, it reports that it uses the bundled compatibility template. The protocol can also be inferred from the pack's pre-tokenizer. With thinking on, that template defaults to `xhigh` reasoning effort; the Qwen4 encoder defaults to `high`.
+- **Tokens:** The prompt is tokenized segment by segment, as the model's tokenizer reads the encoder's output: message text is data (a control tag in it stays text) and no token spans two segments. Replies are read by token id, as the model's own parser reads them: only the control tokens `</think>`, `<tool_call>` and `</tool_call>` end the thinking or open and close a call, so the same characters written as ordinary text (prose about tool calling) stay text.
+- **Calls:** With tools enabled, a call written inside the thinking runs when the thinking ends on it. If the thinking continues after the call, the call stays in the reasoning as text.
+- **No tools:** When the request offers no tools (including `tool_choice: "none"`), even a call written with control tokens stays in the reasoning or answer as text.
+
+</details>
 
 With `reasoning_effort: "none"`, the prompt closes the thinking block. Any explanation the model writes
 afterward appears in `content`. The parser cannot tell an explanation from a quotation by its wording.
@@ -114,7 +109,7 @@ Given on the command line or in a config file ([configuration](../configuration/
 
 | Setting | What it does here |
 | --- | --- |
-| `--ple-io direct` or `ram` | `direct` (the default) reads the n-gram table's rows from the SSD, so it takes no RAM of its own; `ram` locks the table in RAM at start and reads its rows faster. A rotational disk needs `ram`. |
+| `--ple-io direct` or `ram` | `direct` (the default, except on an [integrated GPU](../arm64.md#memory) with room for the table, where `ram` is) reads the n-gram table's rows from the SSD, so it takes no RAM of its own; `ram` locks the table in RAM at start and reads its rows faster. A rotational disk needs `ram`. |
 | `--kv` | `fp16` (default), `int8` (recommended) or `nvfp4` (7.0 KB a token against int8's 11.8; opt-in, [KV cache](#kv-cache-formats)). `k8v4` and `k8v5` are accepted as on Flash-Next and are not measured on this model. |
 | `--max-context` | Default 8,192, up to 1,048,576. |
 | `--drafter`, `--spec` | `dmtp` when the pack has DMTP and MTP on one card or beside a peer, otherwise `dflash2` if present, then `mtp`. `--spec` defaults to 8 and `0` turns drafting off ([drafting](#drafting)). |
@@ -176,24 +171,17 @@ releases it. Set the limit to zero to skip caching.
 
 ## Drafting
 
-On by default (`--spec` default 8; `--spec 0` turns it off): with the pack's DMTP drafter when it has one and runs on
-one card or beside a peer (below), else with its DFlash 2 block drafter when it has one, else with its MTP drafter. Greedy output is bitwise the same
-with drafting on or off. The converter gives the drafter a draft vocabulary (`data/draft-vocab/qwen4-mtp.txt`, the
-`mtp/draft_vocab` section): its draft steps score those tokens' head rows, plus the conversation's own tokens that the list
-lacks, instead of the whole 248,320-row head: an int8 head (`head_i8`, the published pack) or a Q6_K one is read in place
-through the list, other heads from a copy of those rows. A pack converted without it drafts over the whole head and is
-slower.
-`--draft-vocab FILE` replaces the pack's list at load, without converting again. FILE holds int32 token ids in the
-converter's `--draft-vocab` form: a base tier in strictly ascending order, then optionally an added tier in strictly
-ascending order, no id twice, and at least 1,024 vocabulary tokens left out. It is read and checked once at start (a
-malformed file is refused even with drafting off). The MTP scores the base tier and its 512 context rows, and the added
-tier too for 32 rounds after a window holds one of its tokens; the block drafters (DFlash 2, DMTP) score the base tier
-and their 1,024 context rows. A drafter whose head scores the whole vocabulary (a block drafter without the int8 head,
-the MTP's whole-head diagnostic modes) refuses the flag. Each draft step reads one head row per listed token, so a
-shorter base tier makes the steps cheaper; tokens it lacks are proposed only from the context rows. Greedy output is
-the same with any list. Exactly sampled output keeps the model's distribution, but a seeded reply can differ, since the
-drafts decide which draws are made. Under `--relaxed-drafting` the list changes which drafts can be kept, so no
-equivalence holds.
+On by default (`--spec` default 8; `--spec 0` turns it off): with the pack's DMTP drafter when it has one and runs on one card or beside a peer (below), else with its DFlash 2 block drafter when it has one, else with its MTP drafter. Greedy output is bitwise the same with drafting on or off. `--draft-vocab FILE` replaces the pack's list at load, without converting again.
+
+<details><summary>The draft vocabulary, and a list of your own</summary>
+
+- **In the pack:** The converter gives the drafter a draft vocabulary (`data/draft-vocab/qwen4-mtp.txt`, the `mtp/draft_vocab` section): its draft steps score those tokens' head rows, plus the conversation's own tokens that the list lacks, instead of the whole 248,320-row head: an int8 head (`head_i8`, the published pack) or a Q6_K one is read in place through the list, other heads from a copy of those rows. A pack converted without it drafts over the whole head and is slower.
+- **File format:** FILE holds int32 token ids in the converter's `--draft-vocab` form: a base tier in strictly ascending order, then optionally an added tier in strictly ascending order, no id twice, and at least 1,024 vocabulary tokens left out. It is read and checked once at start (a malformed file is refused even with drafting off).
+- **What each drafter scores:** The MTP scores the base tier and its 512 context rows, and the added tier too for 32 rounds after a window holds one of its tokens; the block drafters (DFlash 2, DMTP) score the base tier and their 1,024 context rows. A drafter whose head scores the whole vocabulary (a block drafter without the int8 head, the MTP's whole-head diagnostic modes) refuses the flag.
+- **Speed:** Each draft step reads one head row per listed token, so a shorter base tier makes the steps cheaper; tokens it lacks are proposed only from the context rows.
+- **Output:** Greedy output is the same with any list. Exactly sampled output keeps the model's distribution, but a seeded reply can differ, since the drafts decide which draws are made. Under `--relaxed-drafting` the list changes which drafts can be kept, so no equivalence holds.
+
+</details>
 
 `--mtp-window` limits MTP attention to the last N cells (default 32768, or 0 for every cell). A window shorter than the
 configured context can keep the draft KV in a GPU ring backed by pinned host RAM, independent of the target's

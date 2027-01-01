@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from serve.engine.process_control import _WAKE
+from serve.engine.process_control import _WAKE, EngineControl
 from serve.engine.process_solo import EngineSolo
 from serve.frontend import ChatTemplate
 from serve.service import Service
@@ -41,6 +41,8 @@ class _FakeRun:
 
 
 class _DummySolo(EngineSolo):
+    _write = EngineControl._write
+
     def __init__(self, lines, max_context=CTX):
         self._run = _FakeRun(lines)
         self.max_context = max_context

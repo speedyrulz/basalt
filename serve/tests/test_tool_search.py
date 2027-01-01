@@ -42,7 +42,7 @@ class ToolSearchPassthrough(unittest.TestCase):
              "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}},
             decl, {"type": "web_search"}]})
         self.assertIn("tool_search", [t["name"] for t in tools])
-        self.assertIs([t for t in tools if t["name"] == "tool_search"][0]["parameters"], decl["parameters"])
+        self.assertEqual([t for t in tools if t["name"] == "tool_search"][0]["parameters"], decl["parameters"])
         self.assertEqual(names["tool_search"], (None, "tool_search", "tool_search"))
         self.assertEqual(names["exec_command"], (None, "exec_command", "function"))
         self.assertEqual(skipped, ["web_search"])
@@ -79,6 +79,10 @@ class SearchArguments(unittest.TestCase):
 
 
 class ToolSearchCallItem(unittest.TestCase):
+    def test_arguments_nested_too_deep_are_the_query(self):
+        deep = '{"query": ' + "[" * 200_000 + "]" * 200_000 + "}"
+        self.assertTrue(_search_arguments(deep) == {"query": deep})
+
     def test_dedicated_item_shape(self):
         names = request_tools({"tools": [TS_DECL]})[1]
         asm = Assembler({}, "qwen4:latest", 0, names, False)

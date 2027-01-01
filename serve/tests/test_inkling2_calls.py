@@ -8,7 +8,7 @@ import urllib.request
 from unittest import mock
 
 from serve.handler import serve
-from serve.models.inkling2 import END, HEADER, TEXT, THINK, TOOL_JSON, Inkling2Parser
+from serve.models.inkling2 import END, HEADER, MORE, TEXT, THINK, TOOL_JSON, Inkling2Parser, parse_xml
 from serve.tests.test_inkling2_dialect import merged, service
 
 ARGS = {"path": "src/app.py", "old_string": 'x = "a"\n    y = 1', "new_string": "x = 'b'\n    y = 2 < 3"}
@@ -88,6 +88,41 @@ class Native(unittest.TestCase):
                 events = run(TOOL_JSON + body + end)
                 self.assertFalse([e for e in events if e.kind == "tool_call"], body)
                 self.assertEqual("".join(e.text for e in events if e.kind == "content"), TOOL_JSON + body, body)
+
+    def test_a_call_whose_arguments_do_not_parse_is_text(self):
+        inner = '{"name":"edit_file","args":{"path":"b"}}'      # text of the broken call, never one of its own
+        for args in ('{"path":"grep "foo" a.txt"}', '{"path":"a\nb"}', '{"path":"C:\\dev"}', '{"path":"a" ' + inner + "}",
+                     '["a"]', '"a"', "null"):
+            body = '{"name":"edit_file","args":' + args + "}"
+            reply = HEADER + TEXT + "On it." + END + HEADER + "edit_file" + TOOL_JSON + body + END + HEADER + TEXT + "Done." + END
+            for stream in (True, False):
+                for cut in range(len(reply) + 1):
+                    p = Inkling2Parser(tools=TOOLS, stream_tools=stream)
+                    events = p.feed(reply[:cut]) + p.feed(reply[cut:]) + p.finish()
+                    self.assertFalse([e for e in events if e.kind == "tool_call"], (args, stream, cut))
+                    self.assertEqual("".join(e.text for e in events if e.kind == "content"),
+                                     "On it." + TOOL_JSON + body + "Done.", (args, stream, cut))
+
+    def test_the_arguments_under_their_other_name(self):
+        for body, want in (('{"name":"edit_file","arguments":{"path":"b"}}', {"path": "b"}),
+                           ('{"arguments":{"path":"b"},"name":"edit_file"}', {"path": "b"}),
+                           ('{"name":"edit_file","arguments":{"args":{"path":"b"}}}', {"args": {"path": "b"}}),
+                           ('{"name":"edit_file","id":1,"args":{"path":"b"}}', {"path": "b"}), ('{"name":"edit_file"}', {})):
+            for end in (END, ""):
+                for stream in (True, False):
+                    for width in WIDTHS:
+                        events = run(HEADER + "edit_file" + TOOL_JSON + body + end, width, stream_tools=stream)
+                        self.assertEqual([e.call.arguments for e in events if e.kind == "tool_call"], [want], body)
+                        if stream:
+                            self.assertEqual(json.loads("".join(e.text for e in events if e.kind == "tool_args")), want, body)
+
+    def test_a_call_with_no_arguments_to_be_told_is_text(self):
+        for body in ('{"path":"b"}', '{"name":"edit_file","path":"b"}', '{"name":"edit_file","input":{"args":{"path":"b"}}}'):
+            for stream in (True, False):
+                for width in WIDTHS:
+                    events = run(HEADER + "edit_file" + TOOL_JSON + body + END, width, stream_tools=stream)
+                    self.assertFalse([e for e in events if e.kind in ("tool_call", "tool_args")], body)
+                    self.assertEqual("".join(e.text for e in events if e.kind == "content"), TOOL_JSON + body)
 
     def test_a_call_cut_off_inside_its_arguments_is_not_a_call(self):
         for reply in (HEADER + "edit_file" + TOOL_JSON + '{"name":"edit_file","args":{"path":"a', ENVELOPE[:-9]):
@@ -273,6 +308,18 @@ class JsonText(unittest.TestCase):
             for width in WIDTHS:
                 self.assertEqual([g for g in merged(run(body, width)) if g[0] != "args"], [CALL], (body, width))
 
+    def test_a_long_xml_value_is_searched_once(self):
+        value = "<b>x</b> </parameter> y\n" * 30
+        reply = invoke({"path": value, "new_string": value})
+        for stream in (True, False):
+            for width in WIDTHS:
+                self.assertEqual([g for g in merged(run(reply, width, stream_tools=stream)) if g[0] != "args"],
+                                 [("call", "edit_file", {"path": value, "new_string": value})], (stream, width))
+        opened = reply[:reply.index(value)]
+        scans = {}
+        self.assertEqual(parse_xml(opened + value, {"edit_file": TOOLS[0]}, False, scans)[0], MORE)
+        self.assertGreater(scans[len(opened)], len(opened) + len(value) - len("</parameter>"))
+
     def test_a_long_json_call_is_decoded_once(self):
         args = {"path": "a", "new_string": 'd = {"k": [1]} \\ ")"\n' * 100}
         body = json.dumps({"name": "edit_file", "arguments": args})
@@ -365,6 +412,28 @@ class Routes(unittest.TestCase):
                 with self.subTest(route=route[0], stream=stream):
                     text, calls = read(self.ask(reply, route, stream), stream)
                     self.assertEqual((text, calls), ("", [("edit_file", ARGS)]))
+
+    def test_a_call_that_is_no_call_does_not_hide_the_whole_ones(self):
+        bad = HEADER + "edit_file" + TOOL_JSON + '{"name":"edit_file","args":{"path":"grep "foo" a"}}' + END
+        good = HEADER + "edit_file" + ENVELOPE + END
+        responses = ("/v1/responses", {"input": "edit it", "tools": [{"type": "function", "name": "edit_file",
+                                                                      "parameters": TOOLS[0]["parameters"]}]})
+        for replies, whole in ((bad + good, True), (good + bad, True), (bad, False)):
+            for stream in (False, True):
+                with self.subTest(whole=whole, first=replies[:60], stream=stream):
+                    raw = self.ask(replies, self.OPENAI, stream)
+                    events = [json.loads(x[6:]) for x in raw.splitlines() if x.startswith("data: {")] or [json.loads(raw)]
+                    self.assertEqual([c["finish_reason"] for e in events for c in e["choices"] if c["finish_reason"]],
+                                     ["tool_calls" if whole else "stop"])
+                    raw = self.ask(replies, self.ANTHROPIC, stream)
+                    events = [json.loads(x[6:]) for x in raw.splitlines() if x.startswith("data: {")] or [json.loads(raw)]
+                    self.assertEqual([r for e in events if (r := e.get("stop_reason") or e.get("delta", {}).get("stop_reason"))],
+                                     ["tool_use" if whole else "end_turn"])
+            raw = self.ask(replies, responses, True)
+            last = json.loads([x for x in raw.splitlines() if x.startswith("data: {")][-1][6:])["response"]
+            self.assertEqual(last["status"], "completed")
+            self.assertEqual(sorted(i["status"] for i in last["output"] if i["type"] == "function_call"),
+                             ["completed", "incomplete"] if whole else ["incomplete"])
 
     def test_a_mention_is_content_on_both_routes(self):
         talk = "Use <invoke name=\"edit_file\"> for that, inside <tool_call> tags."

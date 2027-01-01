@@ -277,10 +277,12 @@ bool ConversationStore::load_checked(const Match& m, SavedConversation& out, std
     // the files of the read: the conversation's, then each block and state file it needs
     std::vector<Opened> opened;
     opened.reserve(3 + blocks.size());   // no reallocation: parts point into the tables
+    bool unopened = false;
     auto fail = [&](const std::string& why, size_t bad) {
         for (auto& f : opened) f.rf->close();
         error = "conversation store: " + name + ": " + why;
-        drop_read(name, entry_id, bad > 0 && bad < opened.size() ? opened[bad].name : "", error);
+        // a file that is there and did not open (no descriptor left) failed no check: it stays, and so does the entry
+        if (!unopened) drop_read(name, entry_id, bad > 0 && bad < opened.size() ? opened[bad].name : "", error);
         return false;
     };
     auto open_file = [&](const std::string& fname, uint32_t kind, uint64_t key) -> bool {
@@ -289,8 +291,10 @@ bool ConversationStore::load_checked(const Match& m, SavedConversation& out, std
         const std::string path = dir_ + "/" + fname;
         f.rf = std::make_unique<ReadFd>(path);
         uint64_t file_bytes = 0;
-        std::string why;
-        const bool ok = f.rf->fd >= 0 && basalt::platform::file_size(path, file_bytes) &&
+        const bool there = basalt::platform::file_size(path, file_bytes);
+        unopened = there && f.rf->fd < 0;
+        std::string why = unopened ? "cannot open " + fname : "";
+        const bool ok = f.rf->fd >= 0 && there &&
                         read_index(f.rf->fd, file_bytes, f.h, f.tab, f.hashes, why) && f.h.identity == identity_ &&
                         f.h.file_kind == kind && f.h.key == key;
         opened.push_back(std::move(f));

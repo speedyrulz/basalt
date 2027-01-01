@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from serve.frontend import OutputParser, parse_tool_call  # noqa: E402
+from serve.models import deepseek41 as ds, dialect_for  # noqa: E402
 
 NULLABLE = {"anyOf": [{"type": "string", "minLength": 1, "maxLength": 1000}, {"type": "null"}]}
 TOOL = {"name": "write_note", "parameters": {"type": "object", "properties": {
@@ -63,6 +64,48 @@ class ParseToolCall(unittest.TestCase):
             with self.subTest(properties=bad):
                 self.assertEqual(_tool_properties({"name": "f", "parameters": {"type": "object", "properties": bad}}),
                                  {})
+
+
+class NumbersJsonCannotWrite(unittest.TestCase):
+    """NaN, Infinity and a number past a float's range have no JSON form: the value stays the text the model wrote, and a
+    call that is one JSON object, or a Gemma 4 value, is not a call."""
+
+    TOOLS = [{"name": "w", "parameters": {"type": "object", "properties": {"n": {"type": "number"}, "o": {"type": "object"}}}}]
+    CALLS = {
+        "qwen35": "<tool_call>\n<function=w>\n<parameter={k}>\n{v}\n</parameter>\n</function>\n</tool_call>",
+        "glm5next": "<tool_call>w<arg_key>{k}</arg_key><arg_value>{v}</arg_value></tool_call>",
+        "ernie55": '<ernie:tool_call>\n<invoke name="w"><parameter name="{k}">{v}</parameter></invoke>\n</ernie:tool_call>',
+        "deepseek41": (f'{ds.CALLS_START}\n{ds.INVOKE_START} name="w">\n{ds.PARAM_START} name="{{k}}" string="false">{{v}}'
+                       f"{ds.PARAM_END}\n{ds.INVOKE_END}\n{ds.CALLS_END}"),
+    }
+    WHOLE = {"gemma4": "<|tool_call>call:w{{{k}:{v}}}<tool_call|>",
+             "inkling2": '<|message_model|>w<|content_invoke_tool_json|>{{"name":"w","args":{{"{k}":{v}}}}}<|end_message|>'}
+
+    def calls(self, arch, form, key, value):
+        """The arguments of each call, the same in every cut, whole and streamed."""
+        text, found = form.format(k=key, v=value), set()
+        for stream in (True, False):
+            for at in range(len(text) + 1):
+                parser = dialect_for(arch).parser(False, self.TOOLS, stream_tools=stream)
+                events = parser.feed(text[:at]) + parser.feed(text[at:]) + parser.finish()
+                args = [e.call.arguments for e in events if e.kind == "tool_call"]
+                if stream and args:
+                    self.assertEqual(json.loads("".join(e.text for e in events if e.kind == "tool_args")), args[0])
+                found.add(json.dumps(args))
+        self.assertEqual(len(found), 1, (arch, value))
+        return json.loads(found.pop())
+
+    def test_the_value_stays_text(self):
+        for arch, form in self.CALLS.items():
+            for key, value in (("n", "NaN"), ("n", "-Infinity"), ("n", "1e999"), ("o", '{"a": [1, -1e999]}')):
+                self.assertEqual(self.calls(arch, form, key, value), [{key: value}], (arch, value))
+            self.assertEqual(self.calls(arch, form, "n", "1e300"), [{"n": 1e300}], arch)
+
+    def test_a_whole_json_call_is_not_one(self):
+        for arch, form in self.WHOLE.items():
+            for value in ("NaN", "1e999"):
+                self.assertEqual(self.calls(arch, form, "n", value), [], (arch, value))
+            self.assertEqual(self.calls(arch, form, "n", "1e300"), [{"n": 1e300}], arch)
 
 
 class StreamedCall(unittest.TestCase):
@@ -269,6 +312,17 @@ class RefParameters(unittest.TestCase):
         for name in ("int", "empty", "true", "dangling", "loop"):
             self.check(name, "7", 7)
             self.assertEqual(_tool_properties(REFS)[name], REFS["parameters"]["properties"][name])
+
+    def test_percent_encoded_refs(self):
+        # the cases of test_percent_encoded_refs in tests/program/grammar_schema_test.cpp
+        defs = {"List[Item]": {"type": "string"}, "a%20b": {"type": "integer"}, "a b": {"type": "string"},
+                "x/y": {"type": "string"}, "100%": {"type": "string"}, "\u00e9": {"type": "string"}}
+        for ref, want in (("List[Item]", "7"), ("List%5BItem%5d", "7"), ("a b", "7"), ("x~1y", "7"), ("x%7E1y", "7"),
+                          ("x%2Fy", "7"), ("100%", "7"), ("100%25", "7"), ("%C3%A9", "7"),
+                          ("a%20b", 7), ("a%20c", 7)):               # a name as written comes first; no such name
+            tool = {"name": "pin", "parameters": {"type": "object", "$defs": defs, "properties": {
+                "p": {"$ref": "#/$defs/" + ref}}}}
+            self.check("p", "7", want, tool)
 
     def test_choices_behind_a_union_ref_are_quoted(self):
         for name in ("choice_null", "choices", "enums", "consts"):

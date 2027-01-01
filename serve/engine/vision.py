@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -254,6 +255,7 @@ class Vision:
 
         args, log, env = self.spawn
         t0 = time.time()
+        self.stopped = True                             # until READY
         proc = lifeline.popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log or subprocess.DEVNULL,
                               text=True, encoding="utf-8", bufsize=1, env=env)
         self.proc = proc
@@ -266,7 +268,6 @@ class Vision:
             if not line.startswith("READY"):
                 raise RuntimeError("the vision encoder did not start: " + line.strip())
         except BaseException:
-            self.stopped = True
             self._cleanup_proc(proc)
             raise
         self.ready_s = time.time() - t0
@@ -276,6 +277,8 @@ class Vision:
         """One line from the encoder, waiting at most `timeout` s. On a timeout the encoder is killed, so the next
         request starts a fresh one, and the read raises RuntimeError instead of holding the request turn."""
         proc = self.proc
+        if proc is None:                                # ended between two lines
+            return ""
         got: queue.Queue = queue.Queue()
 
         def read():
@@ -377,6 +380,27 @@ class Vision:
             return Vision._converted(data)
 
     @staticmethod
+    def _eight_bit(im):
+        """A grayscale image of wider samples (16 or 32 bits, float) scaled to 8 bits, which Pillow would clip to 0..255.
+        16-bit samples span 0..65535, a PGM's too (Pillow reads it as mode I). The others have no set range: samples
+        that fit 8 bits stay as they are, else the image's own darkest and brightest become black and white."""
+        if im.mode not in ("I", "F") and not im.mode.startswith("I;16"):
+            return im
+        if im.mode.startswith("I;16") or (im.mode == "I" and im.format == "PPM"):
+            lo, hi = 0, 65535
+        else:
+            lo, hi = im.getextrema()
+            if not (math.isfinite(lo) and math.isfinite(hi)):
+                raise ValueError("the image could not be read: its samples are not all finite numbers")
+            if lo >= 0 and 1 < hi <= 255:
+                lo, hi = 0, 255
+        scale = 255 / (hi - lo) if hi > lo else 0.0
+        exif = im.getexif()
+        im = im.convert("F").point(lambda v: v * scale + (0.5 - lo * scale)).convert("L")
+        im.getexif().update(exif)                        # its orientation is still to be applied
+        return im
+
+    @staticmethod
     def _converted(data: bytes) -> bytes:
         """The image through Pillow, as a PNG."""
         try:
@@ -393,6 +417,7 @@ class Vision:
                 raise ValueError(f"the image is {width}x{height} pixels; the limit is "
                                  f"{IMAGE_MAX_PIXELS >> 20} megapixels")
             im.load()
+            im = Vision._eight_bit(im)
             from PIL import ImageOps
             im = ImageOps.exif_transpose(im)             # the camera's orientation tag, applied
         except ValueError:
@@ -698,7 +723,8 @@ class Vision:
             if proc is None:
                 return
             try:
-                if proc.poll() is None:
+                # one that still loads reads no QUIT before READY and has nothing to finish: it is killed
+                if proc.poll() is None and not getattr(self, "stopped", False):
                     proc.stdin.write("QUIT\n")
                     proc.stdin.flush()
                     proc.stdin.close()

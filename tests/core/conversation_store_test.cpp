@@ -10,7 +10,8 @@
 // and the budget counts what a read still holds open and what a write has queued; one that fails before its entry is
 // indexed leaves the copy it would replace. A match reads the entry it matched or none, and one touched is evicted
 // last. A read buffer that could not be allocated is allocated again by the next read, and the conversation stays. A
-// write asked from within a write on the same thread is refused instead of waiting for itself.
+// write asked from within a write on the same thread is refused instead of waiting for itself. A read that can start no
+// thread runs on its caller.
 #include "conversation_store_fixture.hpp"
 
 #include <filesystem>
@@ -562,6 +563,7 @@ int main() {
     ram_tier_to_store(dir + "-tiers", id);
     put_room_names_the_check(dir + "-room", id);
     read_without_buffers(dir + "-buffers", id);
+    unopened_files_stay(dir + "-unopened", id);
     bad_block_after_its_reader_left(dir + "-reader-left", id);
     shared_by_stores(dir + "-shared", id);
     kept_apart_by_adapter(dir + "-shared", id);

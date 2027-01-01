@@ -4,18 +4,61 @@
 #include "park_due.hpp"
 #include "session_runtime.hpp"
 
+#include <algorithm>
+
 namespace basalt::program::serve {
+
+// The conversations parked in RAM go to the disk tier as the engine ends; how many were written. The budget evicts what
+// was written or used longest ago, so they are written the longest parked first.
+size_t SessionRuntime::write_parked() {
+    // What the budget keeps of them, the latest parked first: one it would evict again behind the later ones is not
+    // written. Each counts for the least its files take: its K/V up to its last checkpoint, past what it shares with a
+    // later one.
+    std::vector<basalt::core::SavedConversation> leaving;
+    uint64_t later = 0;
+    size_t over = 0;
+    const int64_t shortest = std::max<int64_t>({1, disk_min_floor(), o.conversation_cache_min_tokens});
+    while (conversations->size() > 0) {
+        basalt::core::SavedConversation s = conversations->take(conversations->size() - 1);
+        const auto& ids = s.live.ids;
+        if ((int64_t) ids.size() < shortest || !s.stage_images.empty()) continue;   // the store takes no split images
+        size_t stored = s.checkpoints.empty() ? ids.size() : 0, shared = 0;
+        for (const auto& c : s.checkpoints) stored = std::max(stored, c.ids.size());
+        for (const auto& l : leaving) {
+            const auto end = std::mismatch(ids.begin(), ids.end(), l.live.ids.begin(), l.live.ids.end()).first;
+            shared = std::max(shared, (size_t) (end - ids.begin()));
+        }
+        uint64_t kv = 0;
+        for (const auto& k : s.kv) kv += k.k.size() + k.v.size() + k.k_scale.size() + k.v_scale.size() + k.pooled.size();
+        const uint64_t least = kv / ids.size() * (stored - std::min(stored, shared));
+        if (later + least > disk.budget()) { ++over; continue; }
+        later += least;
+        leaving.push_back(std::move(s));
+    }
+    size_t written = 0;
+    disk.flush();   // what is queued was parked before them
+    for (; !leaving.empty(); leaving.pop_back()) {
+        const basalt::core::SavedConversation& s = leaving.back();
+        if (disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.adapter)) {
+            disk.touch(disk.best(s.live.ids.data(), s.live.ids.size(), s.live.imgs, s.adapter));
+            continue;
+        }
+        // from the image to its files: the writer's queue holds none of it, so its cap does not apply
+        std::string e;
+        if (disk.write(basalt::core::conversation_image_source(s), e, [] { basalt::core::progress_beat(); })) ++written;
+        else basalt::log::warn("basalt serve", "conversation cache: %zu tokens not written to disk (%s)",
+                               s.live.ids.size(), e.c_str());
+    }
+    if (over > 0)
+        basalt::log::info("basalt serve", "conversation cache: %zu parked conversations not written to disk: the later "
+                          "ones fill its budget (--conversation-cache-disk-mib)", over);
+    return written;
+}
 
 size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
     ckd_finish();   // a turn checkpoint's state may still be on its way to the host
     size_t written = 0;
-    if (at_exit)
-        while (conversations->size() > 0) {
-            basalt::core::SavedConversation s = conversations->take(conversations->size() - 1);
-            if (disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.adapter)) continue;
-            disk.flush();   // each alone in the writer's queue, so none is lost to the ones ahead of it
-            if (disk.put(std::move(s), disk_queue_cap())) ++written;
-        }
+    if (at_exit) written = write_parked();
     const auto floor = basalt::core::ConversationFloor::combine(
         basalt::core::ConversationFloor::exact((uint64_t) o.conversation_cache_min_free_mib << 20), disk_floor);
     const auto spill = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, uint64_t adapter) {

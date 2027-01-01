@@ -4,7 +4,7 @@ name: release-discord
 # (repository secret DISCORD_RELEASE_WEBHOOK). The announcement is a plain message: the release name, its link, the Summary line of its
 # changelog entry (docs/changelog/X.Y.Z.md at the tag, read by tools/check_changelog.py) and a link to the full notes. A release without
 # a valid Summary line is not announced: the job fails. `workflow_dispatch` announces an existing release again, and is how release.yml
-# announces a draft it published (a publish by the workflow's own token starts no workflow).
+# announces a draft it published (a publish by the workflow's own token starts no workflow). A fork skips the job.
 on:
   release:
     types: [published]
@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   announce:
-    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    if: github.repository == 'jesdga95/basalt' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
     runs-on: ubuntu-24.04
     steps:
       # the checker is the workflow's own; the entry is read at the release's tag

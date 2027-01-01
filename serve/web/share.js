@@ -197,6 +197,18 @@ function drawSalty(c, d, k, frame) {
 // how wide the card may be: 62% of the window on a wide one, with room above and below for the close button, the buttons and the note
 const shareWidth = (w, h) => Math.min(900, w > 900 ? .65 * w : w - 20, (h - (w > 900 ? 130 : 180)) * 1200 / 630);
 
+// puts the page behind a modal dialog out of reach of the keyboard; the returned function gives it back, and the focus to what
+// held it: a top bar that redrew meanwhile has the same button again under its key
+function coverPage(host) {
+  const from = document.activeElement, key = from?.dataset?.k;
+  const behind = [...document.body.children].filter(el => el !== host && !el.inert);
+  behind.forEach(el => { el.inert = true; });
+  return () => {
+    behind.forEach(el => { el.inert = false; });
+    (from?.isConnected || !key ? from : document.querySelector(`#top [data-k="${CSS.escape(key)}"]`))?.focus();
+  };
+}
+
 const BTShare = (function () {
   const t = (k, p) => BTI18N.t(k, p);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -207,7 +219,7 @@ const BTShare = (function () {
     down: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.5"/><path d="M4.8 7.2L8 10.4l3.2-3.2"/><path d="M3 13.5h10"/></svg>`,
     swap: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.5h10l-2.5-2.5"/><path d="M13.5 10.5h-10l2.5 2.5"/></svg>`,
   };
-  let host = null, blob = null, timer = 0, moving = 0, resize = null, returnTo = null, lastPose = "", art = null;
+  let host = null, blob = null, timer = 0, moving = 0, resize = null, uncover = null, lastPose = "", art = null;
 
   // the mark without its tile, cropped to the columns
   async function markImage() {
@@ -226,9 +238,9 @@ const BTShare = (function () {
     clearTimeout(timer);
     if (on) timer = setTimeout(() => setCopied(false), 1500);
   }
-  // the note under the card: a dictionary key, or none
-  let noted = "";
-  function note(key) { noted = key; const n = host && host.querySelector("#sh-note"); if (n) n.textContent = key ? t(key) : ""; }
+  // the note under the card: a dictionary key, else the card's own (a Bench with rates the page had to time), or none
+  let noted = "", own = "";
+  function note(key) { noted = key; const n = host && host.querySelector("#sh-note"), k = key || own; if (n) n.textContent = k ? t(k) : ""; }
   async function copyImage() {
     try {
       if (!(navigator.clipboard && window.ClipboardItem && blob)) throw new Error("no clipboard");
@@ -246,23 +258,21 @@ const BTShare = (function () {
   function close() {
     if (!host) return;
     clearTimeout(timer); clearTimeout(moving); removeEventListener("resize", resize);
-    clearDownload(); host.remove(); host = null;
+    clearDownload(); host.remove(); host = null; uncover();
     document.removeEventListener("keydown", onKey, true);
-    if (returnTo && document.contains(returnTo)) returnTo.focus();
   }
   function onKey(e) { if (e.key === "Escape") { e.stopPropagation(); close(); } }
 
   async function open(d) {
     close();
-    returnTo = document.activeElement;
     host = document.createElement("div");
     host.className = "scrim";
-    noted = "";
+    own = d.bench && Object.values(d.bench.rows).some(r => r.est) ? "bench.wallNote" : "";
     host.innerHTML = `<div class="shr" role="dialog" aria-modal="true" data-i18n-aria-label="${d.bench ? "topbar.bench" : "topbar.bestSession"}"><button type="button" class="xb" id="sh-close" data-i18n-aria-label="topbar.close">${ICON.close}</button><div class="cv"><canvas id="sh-card" width="1200" height="630"></canvas>`
       + `<div class="bs">${d.again?`<button type="button" class="btn q" id="sh-again" data-i18n="bench.again"></button>`:""}<button type="button" class="btn q" id="sh-style">${ICON.swap}<span data-i18n="topbar.switchStyle"></span></button><button type="button" class="btn" id="sh-copy">${ICON.copy}<span data-i18n="topbar.copyImage"></span></button>`
       + `<a class="btn q" id="sh-dl" aria-disabled="true" download="basalt-card.png">${ICON.down}<span data-i18n="topbar.download"></span></a></div></div><p class="note" id="sh-note" role="status"></p></div>`;
-    BTI18N.apply(host);
-    document.body.append(host);
+    BTI18N.apply(host); note("");
+    document.body.append(host); uncover = coverPage(host);
     host.addEventListener("mousedown", e => { if (e.target === host) close(); });
     host.querySelector("#sh-close").onclick = close;
     host.querySelector("#sh-copy").onclick = copyImage;

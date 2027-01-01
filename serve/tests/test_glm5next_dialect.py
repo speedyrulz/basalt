@@ -201,6 +201,51 @@ class Parser(unittest.TestCase):
         self.assertEqual([c.arguments for c in calls], [{"city": "Paris"}])
         self.assertEqual(json.loads(streamed), {"city": "Paris"})
 
+    def agree(self, text, want, thinking=False, tools=TOOLS):
+        """`text` parsed in two pieces cut at every position, and character by character, with and without streaming."""
+        for stream in (True, False):
+            for pieces in ([text[:at], text[at:]] for at in range(len(text) + 1)), [list(text)]:
+                for chunks in pieces:
+                    parser = GlmParser(thinking=thinking, tools=tools, stream_tools=stream)
+                    events = [e for c in chunks for e in parser.feed(c)] + parser.finish()
+                    got = ("".join(e.text for e in events if e.kind == "reasoning"),
+                           "".join(e.text for e in events if e.kind == "content"),
+                           [(e.call.name, e.call.arguments) for e in events if e.kind == "tool_call"])
+                    self.assertEqual(got, want, (stream, chunks))
+
+    def test_an_opener_the_answer_names_is_text(self):
+        for text in (f"The {CALL} tag opens a call. Done.", f"Tags:\n\n{CALL}\n opens a call, {CALL_END} closes.",
+                     f"The {CALL}{CALL_END} pair and {CALL}{KEY}.", f"It is called {CALL}.", f"{CALL} and <b>",
+                     f"{CALL}x<b>y"):
+            self.agree(text, ("", text, []))
+
+    def test_an_answer_that_ends_on_an_opener_keeps_it(self):
+        for text in (f"The tag is {CALL}", f"Write {CALL}\n", f"Calls open with\n\n{CALL}"):
+            self.agree(text, ("", text, []))
+            parser = GlmParser(thinking=False, tools=TOOLS)
+            events = parser.feed(text) + parser.finish(capped=True)      # the cap cut a call off at its opener
+            self.assertEqual("".join(e.text for e in events), text[:text.index(CALL)].rstrip("\n"))
+        self.assertTrue(dialect_for("glm5next").capped_finish)
+
+    def test_an_offered_call_cut_inside_a_tag_is_dropped(self):
+        for cut in ("", "<", KEY[:-2], CALL_END[:-3]):
+            self.agree(f"ok\n{CALL}get_weather{cut}", ("", "ok", []))
+
+    def test_a_call_after_a_named_opener_is_the_call(self):
+        self.agree(f"Use {CALL} to call.\nNow:\n" + call("get_weather", city="Paris"),
+                   ("", f"Use {CALL} to call.\nNow:", [("get_weather", {"city": "Paris"})]))
+        self.agree(f"{CALL}{CALL}\nping\n{CALL_END}", ("", CALL, [("ping", {})]))
+
+    def test_an_offered_name_of_several_words_is_a_name(self):
+        self.agree(call("get the weather", city="Paris"), ("", "", [("get the weather", {"city": "Paris"})]),
+                   tools=[dict(TOOLS[0], name="get the weather")])
+
+    def test_only_the_opening_of_the_thinking_is_dropped(self):
+        for text, reasoning in ((f"I see the {THINK} tag", f"I see the {THINK} tag"), (f"<{{{THINK}", f"<{{{THINK}"),
+                                (f"{THINK}{THINK} twice", f"{THINK} twice"), (f"{THINK}once", "once")):
+            self.agree(text + THINK_END + "ok", (reasoning, "ok", []), thinking=True)
+        self.agree(f"A{THINK}{THINK} b{THINK_END}", (" b", "A", []))
+
     def test_a_call_cut_off_mid_markup_does_not_leak_raw_tags(self):
         cases = (
             CALL + "get_wea",
