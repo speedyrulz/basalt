@@ -4,6 +4,8 @@ from __future__ import annotations
 import collections
 import threading
 
+from serve.api_keys import scoped
+
 FINISHED_KEPT = 1024                # finished ids remembered, so a late call hears "finished" rather than "unknown"
 
 # What a request is doing.  "queued": waiting for its turn; "prompt": the engine reads the prompt; "thinking" and
@@ -14,10 +16,11 @@ STATES = ("queued", "prompt", "thinking", "answering", "finished")
 class LiveRequest:
     """One request's id, session and state, and its answer-now signal, which Service.run reads in its token loop."""
 
-    def __init__(self, rid: str, session: str | None, client_id: str | None):
+    def __init__(self, rid: str, session: str | None, client_id: str | None, owner: str = ""):
         self.id = rid
         self.session = session
         self.client_id = client_id
+        self.owner = owner                       # the named API key it came with, "" for any other
         self.state = "queued"
         self.thinking = None                     # whether the reply thinks; None until the prompt is rendered
         self.answer_now = threading.Event()
@@ -39,15 +42,16 @@ class AnswerNowRefused(Exception):
 
 
 class LiveRequests:
-    """Every running request across the served models, and the ids of the last ones that finished."""
+    """Every running request across the served models, and the ids of the last ones that finished. A named API key (`owner`)
+    finds only its own; the server's own key finds all, its own first, since clients choose ids and sessions themselves."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.live: dict[str, LiveRequest] = {}
-        self.finished: collections.OrderedDict[str, str] = collections.OrderedDict()   # id -> its request id
+        self.finished: collections.OrderedDict[tuple[str, str], str] = collections.OrderedDict()   # (owner, id) -> its request id
 
-    def open(self, rid: str, session: str | None = None, client_id: str | None = None) -> LiveRequest:
-        req = LiveRequest(rid, session, client_id)
+    def open(self, rid: str, session: str | None = None, client_id: str | None = None, owner: str = "") -> LiveRequest:
+        req = LiveRequest(rid, session, client_id, owner)
         with self.lock:
             self.live[rid] = req
         return req
@@ -57,36 +61,40 @@ class LiveRequests:
             req.state = "finished"
             if self.live.get(req.id) is req:
                 del self.live[req.id]
-            for key in (req.id, req.client_id):
-                if key:
-                    self.finished[key] = req.id
-                    self.finished.move_to_end(key)
+            for name in (req.id, req.client_id):
+                if name:
+                    self.finished[req.owner, name] = req.id
+                    self.finished.move_to_end((req.owner, name))
             while len(self.finished) > FINISHED_KEPT:
                 self.finished.popitem(last=False)
 
-    def _find(self, request_id: str | None, session: str | None) -> LiveRequest:
+    def _find(self, request_id: str | None, session: str | None, owner: str) -> LiveRequest:
         """The live request named by its id (Basalt's or the client's x-client-request-id), else the session's newest."""
+        seen = [r for r in reversed(self.live.values()) if not owner or r.owner == owner]
+        seen.sort(key=lambda r: r.owner != owner)
         if request_id:
-            req = self.live.get(request_id) or next((r for r in reversed(self.live.values())
-                                                     if r.client_id == request_id), None)
+            req = next((r for r in seen if r.id == request_id), None) or next((r for r in seen if r.client_id == request_id), None)
             if req is not None:
                 return req
-            if request_id in self.finished:
-                raise AnswerNowRefused(409, "not_thinking", f"request {self.finished[request_id]} has finished",
-                                       "finished")
+            ended = self.finished.get((owner, request_id))
+            if ended is None and not owner:
+                ended = next((rid for (_, name), rid in self.finished.items() if name == request_id), None)
+            if ended is not None:
+                raise AnswerNowRefused(409, "not_thinking", f"request {ended} has finished", "finished")
             raise AnswerNowRefused(404, "unknown_request", f"no running or recent request {request_id}")
-        req = next((r for r in reversed(self.live.values()) if r.session == session), None)
+        req = next((r for r in seen if r.session == scoped(r.owner, session)), None)
         if req is None:
             raise AnswerNowRefused(404, "unknown_session", f"no running request in session {session}")
         return req
 
-    def answer_now(self, request_id: str | None = None, session: str | None = None) -> dict:
+    def answer_now(self, request_id: str | None = None, session: str | None = None, owner: str = "") -> dict:
         """Ask a request to end its thinking and answer; the reply names its state.  A request still queued or reading
-        its prompt takes it too: its thinking closes at its first token.  AnswerNowRefused when it cannot apply."""
+        its prompt takes it too: its thinking closes at its first token.  AnswerNowRefused when it cannot apply.
+        `session` is the id as the client sent it, `owner` the named API key that asks."""
         if not request_id and not session:
             raise AnswerNowRefused(400, "no_target", "name the request: request_id, or session_id (or a session header)")
         with self.lock:
-            req = self._find(request_id, session)
+            req = self._find(request_id, session, owner)
             state = req.state
             if req.thinking is False:
                 raise AnswerNowRefused(409, "not_thinking", f"request {req.id} runs with thinking off", state)

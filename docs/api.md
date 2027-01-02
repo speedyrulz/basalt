@@ -88,7 +88,8 @@ check that both pages still render.
   `"length"` can describe the next step and run out of tokens before the call starts. Treat that step as incomplete.
   If `fit-max-tokens` shortened the output cap, compact the conversation before retrying. If the requested
   `max_tokens` was too small, raise it within the available context. Keep the results of tools already run.
-- Authentication follows the server's `--api-key`: `Authorization: Bearer KEY` or `x-api-key`. The document and
+- Authentication follows the server's `--api-key`: `Authorization: Bearer KEY` or `x-api-key`. A
+  [named API key](configuration/api-keys.md) works the same way on the model routes and gets a 403 everywhere else. The document and
   the two pages need no key; they carry none of the server's state.
 - On `/v1/chat/completions`, `/v1/responses`, `/v1/messages` and `/v1/messages/count_tokens`, an image part may
   name a `uuid`. On Responses use `input_image` in a message or in a function or custom tool's output.

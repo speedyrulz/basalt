@@ -203,8 +203,9 @@
 .bnp .bv { color: var(--fg); font-variant-numeric: tabular-nums; }
 .bnp .bu, .bnp .bd, .bnp .bw { color: var(--fg-3); }
 .bnp .br[data-s="running"] .bv { color: var(--accent); }
-.bnp .bf { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 16px; min-height: 32px; }
-.bnp .bs { margin: 0; font: 400 12.5px/1.4 var(--font-sans); color: var(--fg-3); }
+.bnp .bf { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 16px; min-height: 32px; }
+.bnp .bs { flex: 1 1 140px; margin: 0; font: 400 12.5px/1.4 var(--font-sans); color: var(--fg-3); }   /* a line of its own where the buttons leave it no room */
+.bnp .bs:empty { flex-basis: 0; }
 .shr .bs .btn.q { background: #090B0D; }
 /* very wide windows (a 4K screen at 100%): the whole console scales up, so it lays out as a 1920-2560 px window would */
 @media (min-width: 2600px) { :root { zoom: 1.33; --vw: calc(1vw / 1.33); --vh: calc(1vh / 1.33); } }

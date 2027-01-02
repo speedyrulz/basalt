@@ -5,6 +5,7 @@ import threading
 import time
 
 from serve.service_core import done_line, prompt_tokens_seen, request_timings
+from serve.totals import new_totals
 
 
 _COUNTER_GROUPS = (("drafts_offered", "drafts_accepted"), ("hits", "lookups"), ("offloaded",), ("file_reads",))
@@ -123,9 +124,16 @@ class ServiceFinish:
         seen = prompt_tokens_seen(len(ids), last)   # less than len(ids) when cancelled mid-read
         account = self.accounting
         account.requests_done += 1
+        counts = [account.totals]
+        key_id = getattr(self.request_ctx, "key", "")
+        if key_id:
+            own = account.key_totals.setdefault(key_id, {"requests": 0, **new_totals()})
+            own["requests"] += 1
+            counts.append(own)
         for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n),
                          ("prompt_ms", last.get("prompt_ms") or 0.0), ("decode_ms", last.get("decode_ms") or 0.0)):
-            account.totals[key] += add
+            for sums in counts:
+                sums[key] += add
         account._save_totals()
         if st.get("slot") is not None:
             self.slot_last[st["slot"]] = {"ctx": seen + n, "offered": last.get("drafts_offered"),

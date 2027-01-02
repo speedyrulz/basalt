@@ -1,13 +1,13 @@
 # The web console
 
 The server's address opens the console. The live numbers and the tabs are on [the stats page](running.md#the-stats-page);
-this page covers the rest: the top bar, the chat, Salty, the Benchmark, the Share card, pricing and totals and the Requests
-page. With `--web-port`, the console and the Requests page answer on the page's own port, not the API's
+this page covers the rest: the top bar, the chat, Salty, the Benchmark, the Share card, pricing and totals, the Models page and
+the Requests page. With `--web-port`, the console and both pages answer on the page's own port, not the API's
 ([its own port](running.md#the-page-on-its-own-port---web-port)).
 
 ## The top bar
 
-From the left: the version, the two pages (Console and Requests, with a count of the requests running), the model control, then
+From the left: the version, the three pages (Console, Models and Requests, with a count of the requests running), the model control, then
 the icons: Chat, Share, the cogwheel and the `...` menu.
 
 - **The model control** names the model, with its state as the colour of its outline; its menu lists every configured model with a power icon (load or
@@ -198,7 +198,32 @@ idle server. A generation row reports decode tokens a second and, with a drafter
 verify pass; rates come from the server's `timings`, else from the wall clock, and the panel says so.
 
 It is one pass, a quick look at this machine. A number to publish comes from `basalt-bench`
-([community runs](community.md)). The result stays with the tab; Salty's `live_state` includes it.
+([community runs](community.md)). The latest result stays with the tab; Salty's `live_state` includes it.
+
+### Benchmark history
+
+The server keeps each finished run, and the line under the result card says how it compares with the last run of another build.
+History, on the card and in the Benchmark panel, lists the runs with one sentence on the newest: decode (the geometric mean of
+its three rows) and prefill, in percent. It states the difference, never a cause. Each run is a single pass and speeds vary from
+run to run, so run it again before you trust a difference.
+
+- **What is compared:** runs with the same setup and the same benchmark prompts. The setup is the model file (name and size), the
+  cards, the engine settings as you wrote them in the config and on the command line, `gpu`, `gpu-mode`, `gpu-share`, `vision`,
+  `max-running`, `more-samplers`, the sampling defaults, and the VRAM reserve when `POST /v1/vram` has changed it since the
+  start. A default that changes with an update is part of the build. With other settings the page says so and gives no
+  percentage; the older figures stay in the list.
+- **What is not:** a run during which this server handled other requests, one without the server's `timings`, and one of an
+  unknown build. Another program on the machine is not noticed. A changed power limit or driver is named beside the figures.
+- **What is kept:** the time, the build, a hash of the setup, the cards with their power limits and driver, the KV type, slots
+  and context, and the figures; no prompt, answer or key. The newest 200 runs of each model stay.
+- **Where:** beside the [totals file](#pricing-and-totals), as `<config>.totals.bench.jsonl`, or `<config>.totals.<model>.bench.jsonl` with
+  several models; a `totals-file` name that does not end in `.json` stays whole (`run.a.bench.jsonl`). With `totals-file`
+  set to `none`, or no config and no `totals-file`, the runs last until the server stops, and the page says so. To clear the history, stop the server and delete the file; Reset totals leaves it.
+- **A damaged file:** lines that do not read are left out with a warning, and the file as it was is kept as `.bench.bad.jsonl`, a later
+  one as `.bench.bad2.jsonl` and so on. What a newer build added to a run is not damage: the run stays without it. A file that
+  cannot be read is left alone. After a failed write the next run tries again and writes the missed ones too.
+
+The page calls `GET /api/bench?model=` and `POST /api/bench` (`model`, `rev`, `took_s`, `rows`); the POST only from the server's own page.
 
 ## Share card
 
@@ -234,6 +259,40 @@ totals to change. Omitting it selects the model shown when the server handles th
 
 If access to the totals file is denied, the server warns once and tries again after each completed request.
 The next successful save includes the counts accumulated while the file was unavailable.
+
+## The Models page
+
+Models in the top bar (`/model-catalog`) lists every model in [models.json](models/models.json) with the packs this machine has for
+it, and under them the packs in the same folders that belong to no listed model. A pack the config names loads and unloads from
+its row.
+
+- **Download:** the server looks the model's pack up on Hugging Face, then the page shows the file, its size, the folder and the
+  space free there, and starts when you confirm. Pause keeps what is there and Resume goes on from it; Cancel drops it. One
+  download runs at a time.
+- **A download that failed, or that a restart ended:** Download goes on from the partial file as long as the repository still has the
+  same file, whatever else changed there. After a failure the page also shows the size of the partial file and can drop it; until then
+  the model folder cannot change. When the disk is too full, the message names the partial files in the folder, which can be deleted
+  by hand.
+- **What is checked:** the size, the hash and the bytes all come from one commit of the repository. The file gets its name only
+  when its SHA-256 is the one Hugging Face publishes for it; bytes that do not match are dropped. A file without a
+  published hash is not downloaded, and the page says so; neither is a pack with a part missing in its repository. A download
+  that would not fit the disk does not start.
+- **While a pack downloads,** its bytes are in `NAME.basalt.part`, and `NAME.basalt.lock` keeps another Basalt server from writing
+  the same pack; neither counts as a pack. A folder whose file system has no file locks takes no download.
+- **Gated repositories:** set `HF_TOKEN` in the server's environment. The token goes to huggingface.co alone, never to the storage it
+  redirects to.
+- **Add to config:** writes a model entry for the pack, by the rules of [changing the config](#changing-the-config). The server loads
+  the pack after its next start.
+- **Delete:** after a question that names the file, or every file of a pack in parts, deletes the pack and its entries in the config. A
+  loaded model has to be unloaded first.
+- **Model folder:** where downloads go, by default the folder of the first pack in the config. The page keeps the choice in
+  `serve-settings.json` beside the config.
+- **Who can do it:** downloading, deleting and changing the folder work only from the server's own page: with an
+  [API key](configuration/index.md#server), for whoever has the key; without one, only in a browser on the server's own machine.
+  Others on the private network can see the page and, as with other config changes, add a pack to the config.
+
+The page calls `POST /api/model-catalog/download/check` (`model`), which answers with the `revision` that
+`POST /api/model-catalog/download` (`model`, `revision`) needs, and `POST /api/model-catalog/delete` (`path`, and the file's name as `confirm`).
 
 ## The Requests page
 

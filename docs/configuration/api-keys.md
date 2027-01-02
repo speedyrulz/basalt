@@ -1,0 +1,61 @@
+# Named API keys
+
+`--api-key` is the server's own key: whoever has it can use the models and control the server. Named keys are for everyone else. Each
+one can use the models and nothing more, and can be revoked alone, without a restart. They need the server's own key; a server without
+named keys works as it does with `--api-key` alone.
+
+## Making and revoking keys
+
+These routes take the server's own key and a JSON body. With `--web-port` they answer on the page's port; a key works on `--port`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /api/keys/create` | `{"name": "laptop"}` | `id`, `name`, `created`, `revoked` and `key`, the key itself |
+| `POST /api/keys/revoke` | `{"id": "key_..."}` | the same without `key`; 404 for an unknown id |
+| `GET /api/keys` | | `keys`: every key ever made, without the keys themselves but with their [usage](#usage), and `unavailable`: why none can be made, or null |
+
+```bash
+curl -s http://127.0.0.1:8080/api/keys/create -H "Authorization: Bearer $ADMIN_KEY" \
+     -H 'Content-Type: application/json' -d '{"name": "laptop"}'
+```
+
+The server makes the key and shows it in this one answer. A lost key cannot be read back: revoke it and make another. A name has 1 to
+64 printable characters and no two active keys share one; up to 256 keys can be active. A revoked key gets a 401 from its next request
+on, and a reply already running finishes.
+
+## What a named key can do
+
+- **Allowed:** chat completions, completions, messages, token counting, responses, the tokenizer and Kobold routes, the model list,
+  `/props` (without the model file's path) and `/v1/answer_now`.
+- **Without the reason:** when a model did not start or load, or its engine stopped, a named key reads only that in the model list and in
+  the 503. The reason can name files on the server: it is in the answers to the server's own key and in the server window.
+- **Refused:** everything else, with a 403 and the code `admin_key_required`: the console and its data, logs, `/metrics`, `/slots`,
+  the config, loading and unloading, the keys.
+
+Keys are kept apart. Two keys that send the same session id, `x-client-request-id` or image `uuid` do not meet, and another key's
+request is unknown to `/v1/answer_now`. The server's own key can answer now for every request. A named key counts as another machine for
+[image sources](image-sources.md) wherever it connects from, so it reads no local file unless `--image-dir` allows it.
+
+All keys share the model and its prompt cache: how fast a prompt is read, and the cached tokens in its usage, can show that someone sent
+the same beginning before. Plain HTTP carries keys readable on the network; put a TLS proxy in front where that matters.
+
+## Usage
+
+`GET /api/keys` gives each key's `usage`: one entry per model it used, with `requests`, `prompt`, `reused` and `written` tokens,
+`prompt_ms`, `decode_ms` and `cost_usd` at that model's prices. The counts start with the model's totals (`since`), are kept in the same
+file (`totals-file`) and are reset with them. Without one they last until a restart. The totals still count every request, so what the
+server's own key used is the total less the named keys. Only this route shows usage per key: `/metrics` and the console's live data name
+no key. The request monitor shows the name of the key a request came with.
+
+## The keys file
+
+The keys are kept in `<config>.keys.json` next to the config file, or in `--keys-file FILE`. Without either, none can be made. The file
+holds names, dates and the SHA-256 of each key, and on Linux only its owner can read it; on Windows it has its folder's permissions.
+
+- **One server per file.** It is read at the start. If something else changed it since, making or revoking a key answers 409 until a
+  restart, so a key revoked elsewhere never comes back.
+- **The start stops** when the file is damaged or can't be read, and when it holds active keys but no `--api-key` is given.
+- A change that can't be written answers 500 and changes nothing: a key that was to be revoked still works.
+- A change that is answered with 200 is on the disk, so a revoked key stays revoked after a power loss. The server window warns when the
+  file's folder can't be synced and that is not certain.
+- A server run by another user, such as root, leaves the file to the user who owned it.
