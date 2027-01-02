@@ -610,7 +610,7 @@ class EveryOption(unittest.TestCase):
         ap = build_parser()
         for name, act in server_options(ap).items():
             # grammar and kv-pool are on by default: their no- forms differ (test_grammar, test_kv_pool_setting)
-            if name in ("api-key", "api-key-file", "engine-bin", "grammar", "kv-pool"):
+            if name in ("api-key", "api-key-file", "keys-file", "engine-bin", "grammar", "kv-pool"):
                 continue
             v = "localhost" if name == "host" else self.sample(act)
             if isinstance(act, argparse._AppendAction):

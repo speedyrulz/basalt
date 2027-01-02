@@ -307,8 +307,11 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
         raise ValueError('"models" must be a list of at least one {"model": FILE, ...}')
     for section in (server, shared, *entries):
         for key in section:
-            if re.sub(r"[^a-z]", "", str(key).lower()).startswith("apikey"):
+            letters = re.sub(r"[^a-z]", "", str(key).lower())
+            if letters.startswith("apikey"):
                 refuse(ValueError("api-key can't be set in a config file; pass --api-key or --api-key-file on the command line"))
+            elif letters == "keysfile":
+                refuse(ValueError("keys-file can't be set in a config file; pass --keys-file on the command line"))
     here = config_dir(path)
     known = server_options(ap)
     server_argv: list[str] = []

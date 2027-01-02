@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from serve.api_keys import KeysChanged
 from serve.api.responses import error_body as responses_error_body
 from serve.engine.errors import EngineDied, EngineStuck, GpuBusy
 from serve.config_edit import Conflict
@@ -12,6 +13,7 @@ from serve.service_core import LOG_FIRST_LINES, LOG_MAX_LINES
 from serve.handler_body import BadBody
 from serve.security import may_save, on_this_machine, own_page
 from serve.startup import RETRY_AFTER_S
+from serve.util.console import tagged
 
 
 CONFIG_ROUTES = {
@@ -19,6 +21,10 @@ CONFIG_ROUTES = {
     "/api/config/check": "a config can be checked",
     "/api/config/merge": "a config edit can be merged",
     "/api/config/save": "the config can be changed",
+}
+KEY_ROUTES = {
+    "/api/keys/create": "API keys can be made",
+    "/api/keys/revoke": "API keys can be revoked",
 }
 CONTROL_BODY_MAX = 64 << 10                 # the body limit for control routes (/load, /unload, /api/pricing, ...)
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
@@ -112,7 +118,7 @@ def page_routes(router, shared):
                      "modalities": {"vision": svc.vision is not None, "video": svc.video_on()},
                      "models_autoload": hasattr(svc.engine, "restart"),
                      "is_sleeping": not svc.loaded(), "chat_template_caps": {**svc.dialect.caps, **svc.effort_caps()}}
-            if getattr(svc.engine, "model_path", None):
+            if getattr(svc.engine, "model_path", None) and not self.caller.key_id:
                 props["model_path"] = svc.engine.model_path
             build = router.build()
             version = build["version"] if build else None
@@ -319,6 +325,39 @@ def page_routes(router, shared):
             print(f"[server] {done['file']}: edited in the console, the file before is {done['backup']} (used at the next start)",
                   flush=True)
             self._json(200, done)
+
+        def _keys(self) -> None:
+            """GET /api/keys: the named API keys, the revoked ones too, and why none can be made, if so."""
+            rows = [{"id": k.id, "name": k.name, "created": k.created, "revoked": k.revoked} for k in shared.named_keys.keys]
+            self._json(200, {"keys": rows, "unavailable": self._keys_unavailable()}, {"Cache-Control": "no-store"})
+
+        def _keys_unavailable(self) -> str | None:
+            if not shared.api_key:
+                return "named API keys need the server's own key: start it with --api-key or --api-key-file"
+            if shared.named_keys.path is None:
+                return "there is no file to keep API keys in: start the server with --keys-file FILE or a --config file"
+            return None
+
+        def _keys_change(self, path: str, req: dict) -> None:
+            """POST /api/keys/create {name}: a new named key, in this answer and never again. POST /api/keys/revoke {id}: its next
+            request gets a 401; a reply already running finishes."""
+            create = path == "/api/keys/create"
+            if set(req) != {"name" if create else "id"}:
+                raise ValueError('send {"name": NAME}' if create else 'send {"id": ID}')
+            why = self._keys_unavailable()
+            if why:
+                return self._json(409, {"error": {"message": why}})
+            try:
+                key, secret = shared.named_keys.create(req["name"]) if create else (shared.named_keys.revoke(req["id"]), None)
+            except KeysChanged as e:
+                return self._json(409, {"error": {"message": str(e)}})
+            except OSError as e:
+                return self._json(500, {"error": {"message": f"the API keys file can't be written, so nothing changed: {e.strerror or e}"}})
+            if key is None:
+                return self._json(404, {"error": {"message": "no API key has this id"}})
+            print(tagged("keys", f"{'created' if create else 'revoked'} {key.id} {key.name!r}"), flush=True)
+            row = {"id": key.id, "name": key.name, "created": key.created, "revoked": key.revoked}
+            self._json(200, {**row, "key": secret} if create else row, {"Cache-Control": "no-store"})
 
         def _unsupported(self, family: str) -> None:
             """The 501 for an OpenAI family this server does not implement, naming what it does serve."""

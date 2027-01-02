@@ -5,6 +5,7 @@ import collections
 import threading
 import time
 
+from serve.api_keys import NamedKeys
 from serve.engine.mock import Engine
 from serve.frontend import ChatTemplate
 from serve.prompt import CTX_SLACK
@@ -343,6 +344,7 @@ class ServiceCore:
         self.stopping = threading.Event()               # set at shutdown: nothing starts the engine again
         self.embeddings = threading.local()           # this request's image embeddings file
         self.api_key = ""                              # when set, /v1/* requires it
+        self.named_keys = NamedKeys()                    # the inference-only keys beside it (--keys-file)
         self.image_sources = ImageSources()             # --image-url-host and --image-dir; remote, as is any default
         self.image_ids = ImageIds()
         self.images_lock = threading.Lock()
