@@ -18,12 +18,14 @@ def held_slots(count: int, slots: int) -> int:
     return max(0, min(count, slots - 1))
 
 
-def has_room(priority: int, slots: int, held: int, ordinary: int, urgent: int) -> bool:
+def has_room(priority: int, slots: int, held: int, ordinary: int, urgent: int, shared: int = 0) -> bool:
     """Whether a request of `priority` finds a free slot. The last `held` of the `slots` are kept for priorities below 0.
-    `urgent` counts the running requests with a priority below 0, `ordinary` the others."""
+    `urgent` counts the running requests with a priority below 0, `ordinary` the others. `shared` of the urgent ones run in
+    a slot that is not kept and stay there when a kept one is free; the rest fill the kept slots first."""
+    shared = max(urgent - held, min(shared, urgent))
     if priority < 0:
-        return min(ordinary, slots - held) + urgent < slots
-    return ordinary + max(held, urgent) < slots
+        return min(ordinary, slots - held - shared) + urgent < slots       # an ordinary one past its slots holds none
+    return ordinary + shared < slots - held
 
 
 class Reply:

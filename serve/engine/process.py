@@ -203,6 +203,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         self.ctl = threading.Lock()                 # one admission or solo request at a time
         self.ctl_priority: int | None = None        # the priority of the request that holds ctl
         self.admission = AdmissionQueue()           # requests waiting for a free slot
+        self.urgent_slots: set[int] = set()         # the slots last taken by a request with a priority below 0
         self.prompt_lock = threading.Lock()         # one held prompt asked at a time: its answers come in order
         self.trace_lock = threading.Lock()          # one TRACE command at a time, across a restart
         self.cache_lock = threading.Lock()          # one CACHE CLEAR at a time, across a restart

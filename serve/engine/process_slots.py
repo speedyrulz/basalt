@@ -474,6 +474,13 @@ class EngineSlots:
         kept = self._between_passes(priority, goes_on)
         return [b for b in self._slots_for(priority) if not self.slot_busy[b] and b not in kept]
 
+    def urgent_in_shared(self) -> int:
+        """How many of the slots open to every request have one with a priority below 0, running or between its passes."""
+        with self.slot_cv:
+            goes_on = self.admission.kept_slots(-1, self.gen)
+            return sum(b in goes_on or (busy and b in self.urgent_slots)
+                       for b, busy in zip(self._slots_for(0), self.slot_busy))
+
     @contextmanager
     def reply_place(self, stamps: dict, priority: int):
         """The engine passes of one reply; each pass gets `stamps`. Between two passes a new request may take
@@ -799,10 +806,11 @@ class EngineSlots:
         if line is not None:
             print(f"[server] {line}", flush=True)
 
-    def claim_slot(self, slot: int, session: str | None) -> None:
+    def claim_slot(self, slot: int, session: str | None, priority: int = 0) -> None:
         """Bind `slot` to `session` (caller holds slot_cv), dropping whoever held it: one slot, one owner.  A session
         keeps every slot it took: its agents' conversations may run in several at once."""
         self.slot_thread[slot] = threading.get_ident()
+        (self.urgent_slots.add if priority < 0 else self.urgent_slots.discard)(slot)
         if session is None:
             self.slot_owner.pop(slot, None)
             return

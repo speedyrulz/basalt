@@ -146,8 +146,11 @@ class RouterQueue:
     def _room(self, replica, priority: int) -> bool:
         """Whether a request of `priority` finds a free slot on `replica`. Caller holds the lock."""
         slots, urgent = self._replica_slots(replica), self.urgent_in_flight[replica]
-        held = held_slots(getattr(getattr(replica, "engine", None), "priority_slots", 0), slots)
-        return has_room(priority, slots, held, self.in_flight[replica] - urgent, urgent)
+        engine = getattr(replica, "engine", None)
+        held = held_slots(getattr(engine, "priority_slots", 0), slots)
+        # an urgent request that found the kept slots busy stays in its slot when one of them is free again
+        seated = getattr(engine, "urgent_in_shared", None) if held and urgent else None
+        return has_room(priority, slots, held, self.in_flight[replica] - urgent, urgent, seated() if seated else 0)
 
     def _has_slot(self, turn: Turn) -> bool:
         """Whether `turn` finds a free slot for it on its model: a generation needs one on some replica, anything else

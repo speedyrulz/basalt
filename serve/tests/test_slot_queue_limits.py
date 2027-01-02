@@ -46,7 +46,8 @@ class SlotLimits(Base):
         self.out = io.StringIO()
         patches = [mock.patch("builtins.print", lambda *a, **k: self.out.write(" ".join(map(str, a)) + "\n")),
                    mock.patch.object(handler, "TURN_POLL_S", 0.02),
-                   mock.patch.object(SwapEngine, "reply_place", lambda *_a: contextlib.nullcontext())]     # it has no slots
+                   mock.patch.object(SwapEngine, "reply_place", lambda *_a: contextlib.nullcontext()),     # it has no slots
+                   mock.patch.object(SwapEngine, "urgent_in_shared", lambda _e: 0)]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)

@@ -38,6 +38,8 @@ of the same priority can go first. Pictures and videos are encoded as if `priori
 A reply can need another engine pass. That pass goes before the other requests of its priority. Until it runs, no new
 request takes the reply's slot unless it is more urgent. If the client stops reading the stream between two passes, the slot is
 free again after `Reply.KEEP_S` seconds. A pass that already waits for the engine keeps the slot until it runs or its request ends.
+With `--priority-slots`, an urgent request that found the kept slots busy stays in its slot when one is free again. The router asks
+the engine for these (`urgent_in_shared`), so that an ordinary request waits for an ordinary slot in the router's queue.
 A request waiting for a free batch slot keeps its place while sending a heartbeat every ten seconds.
 It holds neither the slot lock nor the control channel during a heartbeat. Client cancellation wakes the
 waiter without waiting for another request to finish.

@@ -22,6 +22,7 @@ from serve.handler import serve
 from serve.router import Router
 from serve.service import Service
 from serve.start_checks import check_settings
+from serve.tests._fake_batch import FAKE_BATCH
 from serve.tests.test_parallel import ParallelCase
 from serve.tests.test_slot_queue_limits import SlotLimits, say
 from serve.util.text import ByteTokenizer
@@ -492,6 +493,59 @@ class KeptSlots(EngineCase):
         self.assertLess(self.runs()[1][1], self.runs()[2][1])
         self.assertIdle()
 
+    def test_an_urgent_request_takes_the_kept_slot_while_the_server_queues(self):
+        """The router counts an urgent request where it runs: an ordinary one waits for that slot, in the router, and the
+        kept slot stays free for the next urgent one."""
+        slow = FAKE_BATCH.replace("STEP = 0.02", "STEP = 0.1")
+        for path in ("/v1/chat/completions", "/v1/completions"):
+            with self.subTest(path=path), mock.patch("serve.tests.test_parallel.FAKE_BATCH", slow), self.engine_with(2):
+                router, e = self.httpd.router, self.engine
+                router.max_queue = 10
+                first = router.join(self.svc, generation=True, priority=-1)
+                self.busy(1)                                                # it runs in the kept slot
+                text = "LONGREPLY in the slot for all"
+                second = self.later(text, -1, path, max_tokens=200, **({"prompt": text} if path == "/v1/completions" else {}))
+                until(lambda: e.urgent_in_shared() == 1)
+                ordinary = self.later("ordinary")
+                until(lambda: len(router.queue) == 1)
+                self.busy(0)
+                router.leave(first)
+                self.ask("urgent", -1)
+                self.assertTrue(second.is_alive())
+                self.assertEqual(([slot for slot, _ in self.runs()], len(router.queue)), (["0", "1"], 1))
+                finish(self, [second, ordinary])
+                self.assertEqual((len(self.runs()), len(self.runs("GEN"))), (2, 1))     # the ordinary one, alone by then
+                self.assertEqual(e.urgent_in_shared(), 0)
+                self.assertIdle()
+
+    def test_an_ordinary_request_goes_once_an_urgent_one_leaves_the_slot_for_all(self):
+        self.start(2)
+        router = self.httpd.router
+        router.max_queue = 10
+        kept = router.join(self.svc, generation=True, priority=-1)
+        self.busy(1)
+        second = self.later("LONGREPLY", -1, max_tokens=200)
+        until(lambda: self.engine.urgent_in_shared() == 1)
+        ordinary = self.later("ordinary")
+        until(lambda: len(router.queue) == 1)
+        finish(self, [second, ordinary])                                    # the kept slot's request still runs
+        self.assertEqual([slot for slot, _ in self.runs()], ["0", "0"])
+        router.leave(kept)
+        self.busy()
+        self.assertIdle()
+
+    def test_an_urgent_reply_between_its_passes_still_has_its_slot(self):
+        self.start(2)
+        e, stamps = self.engine, {}
+        with e.reply_place(stamps, -1):
+            reply = stamps["reply"]
+            self.assertEqual(e.urgent_in_shared(), 0)
+            for slot, count in ((0, 1), (1, 0)):
+                reply.slot, reply.gen, reply.idle_since = slot, e.gen, time.monotonic()
+                self.assertEqual(e.urgent_in_shared(), count)
+        reply.slot = 0
+        self.assertEqual(e.urgent_in_shared(), 0)
+
     def test_the_console_lists_the_most_urgent_first(self):
         self.start(2)
         self.busy(0, 1)
@@ -629,14 +683,23 @@ class Room(unittest.TestCase):
         """has_room, by class of request, against slots taken one by one."""
         for slots in range(1, 6):
             for held in range(slots):
-                for ordinary in range(slots - held + 1):
-                    for urgent in range(slots - ordinary + 1):
-                        spare = max(0, urgent - held)                       # those the kept slots have no room for
-                        self.assertEqual(has_room(0, slots, held, ordinary, urgent), ordinary + spare < slots - held)
-                        self.assertEqual(has_room(-1, slots, held, ordinary, urgent), ordinary + urgent < slots)
+                for asked in range(slots + 2):                              # ordinary requests let through
+                    for urgent in range(slots + 1):
+                        for shared in range(min(urgent, slots - held) + 1):
+                            kept = min(held, urgent - shared)
+                            free = slots - held - (urgent - kept)           # the slots for all, past the urgent ones there
+                            left = free - min(asked, free)
+                            with self.subTest(slots=slots, held=held, ordinary=asked, urgent=urgent, shared=shared):
+                                self.assertEqual(has_room(0, slots, held, asked, urgent, shared), asked < free)
+                                self.assertEqual(has_room(-1, slots, held, asked, urgent, shared), left + held - kept > 0)
 
     def test_requests_the_router_let_through_early_take_no_kept_slot(self):
         self.assertTrue(has_room(-1, 2, 1, 5, 0))
+        self.assertTrue(has_room(-1, 2, 1, 1, 1, shared=1))
+
+    def test_an_urgent_request_that_has_left_is_not_counted(self):
+        """The engine may still end it: nothing would wake a turn held back for it."""
+        self.assertTrue(has_room(0, 2, 1, 0, 0, shared=1))
 
 
 class RouterSlots(SlotLimits):
@@ -657,6 +720,17 @@ class RouterSlots(SlotLimits):
         for t in (second, urgent2):
             self.router.leave(t)
         self.assertEqual((dict(+self.router.in_flight), dict(+self.router.urgent_in_flight)), ({}, {}))
+
+    def test_a_free_kept_slot_is_no_room_for_an_ordinary_turn(self):
+        """The urgent request that is left runs in the slot for all: it does not move to the kept one."""
+        self.engines["A"].batch, self.engines["A"].priority_slots = 2, 1
+        kept, shared, ordinary = (self.router.join(self.svcs["A"], generation=True, priority=p) for p in (-1, -1, 0))
+        with mock.patch.object(self.engines["A"], "urgent_in_shared", lambda: 1):
+            self.router.leave(kept)
+            again = self.router.join(self.svcs["A"], generation=True, priority=-1)
+            self.assertEqual([t.state for t in (shared, ordinary, again)], ["granted", "waiting", "granted"])
+        for t in (shared, ordinary, again):
+            self.router.leave(t)
 
 
 class RouterPool(SlotLimits):

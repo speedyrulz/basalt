@@ -281,7 +281,7 @@ class EngineBatch:
                         else:
                             self.note_slot_choice(solo_slot, solo_meets, size(), session, turns, priority)
                             self.slot_busy[solo_slot] = True
-                            self.claim_slot(solo_slot, session)
+                            self.claim_slot(solo_slot, session, priority)
                             reserved, reserved_gen, run = solo_slot, self.gen, self._run
                             reply.slot, reply.gen = solo_slot, self.gen
                 if alone and left > 1:
@@ -326,7 +326,7 @@ class EngineBatch:
                                         if reserved is not None:
                                             self.note_slot_choice(reserved, yield_meets, size(), session, turns, priority)
                                             self.slot_busy[reserved] = True
-                                            self.claim_slot(reserved, session)
+                                            self.claim_slot(reserved, session, priority)
                                             reserved_gen, run = self.gen, self._run
                                 if reserved is not None:    # (a solo run in a slot parks its read in that slot)
                                     self._send(f"BYIELD {reserved}")
@@ -404,7 +404,7 @@ class EngineBatch:
                                         if self.admission.may_go(ticket, busy_sessions, kept_sessions):
                                             self.note_slot_choice(slot, cur_meets, size(), session, turns, priority)
                                             self.slot_busy[slot] = True
-                                            self.claim_slot(slot, session)
+                                            self.claim_slot(slot, session, priority)
                                             slot_gen, run = self.gen, self._run
                                             if reply.goes_on:       # its old slot is free for others from now on
                                                 reply.slot, reply.gen = slot, slot_gen
