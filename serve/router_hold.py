@@ -40,8 +40,8 @@ class Hold:
 class RouterHold:
     """Router's holds; Router supplies the lock, the queue and the services."""
 
-    def may_hold(self) -> None:
-        """Raise why no model can be held now."""
+    def may_hold(self, svc=None) -> None:
+        """Raise why `svc`, or any model for None, cannot be held now."""
         if self.stopping:
             raise EngineDied("the server is stopping")
         if self.paused:
@@ -50,10 +50,12 @@ class RouterHold:
             raise GpuBusy("GPU control is held; POST /wake first")
         if self.hold is not None:
             raise ModelBusy(self.hold.why)
+        if svc is not None and base_of(svc) in self._deleting | self._deleted:
+            raise ModelBusy(f"{svc.model}'s pack was deleted, or is being deleted")
 
     def hold_model(self, svc, owner: str, reason: str) -> Hold:
         with self.cv:
-            self.may_hold()
+            self.may_hold(svc)
             self.hold = Hold(base_of(svc), owner, reason)
             return self.hold
 
@@ -104,9 +106,9 @@ class RouterHold:
                 self.cv.notify_all()
 
     def check_room(self, turn: Turn) -> None:
-        """Give `turn` a place among the waiting requests; QueueFull when `max_queue` wait already and its request had none
-        before. Caller holds the lock."""
-        if not turn.placed and self.max_queue and len(self.waiting()) >= self.max_queue:
+        """Give `turn` a place among the waiting requests; QueueFull when `max_queue` wait ahead of it already and its request
+        had none before. Caller holds the lock."""
+        if not turn.placed and self.max_queue and sum(t.priority <= turn.priority for t in self.waiting()) >= self.max_queue:
             self.refused["full"] += 1
             print(tagged("queue", f"full: {turn.svc.model} refused, {self.max_queue} waiting (max-queue)"), flush=True)
             raise QueueFull(f"{self.max_queue} requests are waiting already (max-queue); try again shortly")

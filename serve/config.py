@@ -309,8 +309,11 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
         raise ValueError('"models" must be a list of at least one {"model": FILE, ...}')
     for section in (server, shared, *entries):
         for key in section:
-            if re.sub(r"[^a-z]", "", str(key).lower()).startswith("apikey"):
+            letters = re.sub(r"[^a-z]", "", str(key).lower())
+            if letters.startswith("apikey"):
                 refuse(ValueError("api-key can't be set in a config file; pass --api-key or --api-key-file on the command line"))
+            elif letters == "keysfile":
+                refuse(ValueError("keys-file can't be set in a config file; pass --keys-file on the command line"))
     here = config_dir(path)
     known = server_options(ap)
     server_argv: list[str] = []
@@ -603,11 +606,13 @@ def start_items(file_words: list[str], cli_words: list[str], grammar: tuple[bool
     return items
 
 
-def slots_text(slots: int, per_slot: int, kv_pool: str, requested: int | None = None) -> str:
+def slots_text(slots: int, per_slot: int, kv_pool: str, requested: int | None = None, held: int = 0) -> str:
     """The startup slot line: the slots and the context each one can reach (the KV pool) or holds (--kv-pool full)."""
     line = f"slots {slots} \u00d7 {'' if kv_pool == 'full' else 'up to '}{per_slot} ctx"
     if requested and requested > slots:
         line += f" (requested --max-running {requested}, check KV capacity with --kv-pool {kv_pool})"
+    if held:
+        line += f", {held} of them kept for requests with a priority below 0"
     return line
 
 

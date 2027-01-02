@@ -91,7 +91,9 @@ tier. A pack is read where it lies, so the packs go on `/models` and the config 
 (`/models/<pack>.basalt`); paths in the config are relative to the config file. The entrypoint is
 `basalt serve --config /data/basalt_config.json --host 0.0.0.0` and arguments after the image name follow it (`--api-key KEY`).
 In `-p 127.0.0.1:8080:8080`, the first port is local to the host and the second must match `server.port` (default 8080).
-GPU indices refer to the cards visible inside the container.
+GPU indices refer to the cards visible inside the container. To download packs from the [Models page](console.md#the-models-page),
+mount `/models` without `:ro`, writable by uid 1000, and set an API key: a browser outside the container is not on the server's
+own machine.
 
 The server runs as `basalt` (uid and gid 1000), which owns `/data` and nothing else, and writes only to `/data` and `/tmp`, so the
 image runs with a read-only root. `/data` has to be writable by uid 1000 in the container, a folder Docker created or an older
@@ -125,9 +127,12 @@ OS code lives only behind the platform layer: [platform code](architecture/platf
 ## FFmpeg for video
 
 Video input loads FFmpeg's shared libraries at run time (libavformat, libavcodec, libavutil and libswscale of release 6, 7, 8 or 9;
-the release archives do not include them). Linux: the distribution's runtime packages (`libavformat62` and its siblings on Ubuntu 26.04, `libavformat60`
+the release archives do not include them). It never runs `ffmpeg`, so an `ffmpeg` executable on `PATH` does not enable video. Linux: the distribution's runtime packages (`libavformat62` and its siblings on Ubuntu 26.04, `libavformat60`
 on 24.04), found by the system loader. Windows: a shared FFmpeg build (`avformat-62.dll` for 8, `avformat-63.dll` for 9, and the rest, from gyan.dev or BtbN) beside
-`basalt.exe` or in a `PATH` directory; the current directory is never searched. Without them video is off and the server says why.
+`basalt.exe` or in a `PATH` directory; the current directory is never searched. The gyan.dev essentials and full zips ship a static
+`ffmpeg.exe` with no DLLs, so `ffmpeg -version` works while `basalt doctor` still reports no FFmpeg libraries found; an installer
+that puts only the executables on `PATH` has the same effect. Use the shared zip instead, keep its DLLs together, and open a fresh
+terminal after adding the folder to `PATH`. Without them video is off and the server says why.
 `basalt doctor` prints `video input: <release> from <path>` when they load, or a warning with the reason when they do not.
 GPU decoding needs an FFmpeg build with NVDEC (the distribution packages and the gyan.dev and BtbN builds have it); without it
 frames decode on the CPU.

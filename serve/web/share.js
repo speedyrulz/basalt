@@ -2,7 +2,7 @@
 /* The Share card, two kinds: "Best this session" (best decode and prefill) and "Bench" (the four fixtures). A 1200x630 canvas (contour terrain, mark, model, figures, hardware, date, engine build) in a
    dialog over a dimmed, blurred page. The close, Copy image and Download controls are DOM over the canvas, so the exported PNG is
    clean. The card is always English: it is an image to post, and the canvas fonts are Geist's Latin subset.
-   BTShare.open({ model, dec, pre, gpu, cpu, build }) draws the best card from topbar.js; with bench (bench.js's result) it draws the Bench card, and again adds a Run again button.
+   BTShare.open({ model, dec, pre, gpu, cpu, build }) draws the best card from topbar.js; with bench (bench.js's result) it draws the Bench card, again adds a Run again button, history a History one, and said() is a line of its own for the note under the card.
    Both cards have a second look, Salty's (drawSalty), where he moves on screen; Switch style flips between the two. */
 function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 function makeNoise(seed){const r=mulberry(seed),P=[];for(let i=0;i<256*256;i++)P.push(r());
@@ -198,14 +198,14 @@ function drawSalty(c, d, k, frame) {
 const shareWidth = (w, h) => Math.min(900, w > 900 ? .65 * w : w - 20, (h - (w > 900 ? 130 : 180)) * 1200 / 630);
 
 // puts the page behind a modal dialog out of reach of the keyboard; the returned function gives it back, and the focus to what
-// held it: a top bar that redrew meanwhile has the same button again under its key
+// held it: a top bar or a Stats tab that redrew meanwhile has the same button again under its key
 function coverPage(host) {
   const from = document.activeElement, key = from?.dataset?.k;
   const behind = [...document.body.children].filter(el => el !== host && !el.inert);
   behind.forEach(el => { el.inert = true; });
   return () => {
     behind.forEach(el => { el.inert = false; });
-    (from?.isConnected || !key ? from : document.querySelector(`#top [data-k="${CSS.escape(key)}"]`))?.focus();
+    (from?.isConnected || !key ? from : document.querySelector(`:is(#top, #p-stats) [data-k="${CSS.escape(key)}"]`))?.focus();
   };
 }
 
@@ -238,9 +238,9 @@ const BTShare = (function () {
     clearTimeout(timer);
     if (on) timer = setTimeout(() => setCopied(false), 1500);
   }
-  // the note under the card: a dictionary key, else the card's own (a Bench with rates the page had to time), or none
-  let noted = "", own = "";
-  function note(key) { noted = key; const n = host && host.querySelector("#sh-note"), k = key || own; if (n) n.textContent = k ? t(k) : ""; }
+  // the note under the card: a dictionary key, else the card's own (a Bench with rates the page had to time, what its caller says of it)
+  let noted = "", own = () => "";
+  function note(key) { noted = key; const n = host && host.querySelector("#sh-note"); if (n) n.textContent = key ? t(key) : own(); }
   async function copyImage() {
     try {
       if (!(navigator.clipboard && window.ClipboardItem && blob)) throw new Error("no clipboard");
@@ -267,10 +267,11 @@ const BTShare = (function () {
     close();
     host = document.createElement("div");
     host.className = "scrim";
-    own = d.bench && Object.values(d.bench.rows).some(r => r.est) ? "bench.wallNote" : "";
+    const timed = d.bench && Object.values(d.bench.rows).some(r => r.est);
+    own = () => [timed && t("bench.wallNote"), d.said && d.said()].filter(Boolean).join(" ");
     host.innerHTML = `<div class="shr" role="dialog" aria-modal="true" data-i18n-aria-label="${d.bench ? "topbar.bench" : "topbar.bestSession"}"><button type="button" class="xb" id="sh-close" data-i18n-aria-label="topbar.close">${ICON.close}</button><div class="cv"><canvas id="sh-card" width="1200" height="630"></canvas>`
       + `<div class="bs">${d.again?`<button type="button" class="btn q" id="sh-again" data-i18n="bench.again"></button>`:""}<button type="button" class="btn q" id="sh-style">${ICON.swap}<span data-i18n="topbar.switchStyle"></span></button><button type="button" class="btn" id="sh-copy">${ICON.copy}<span data-i18n="topbar.copyImage"></span></button>`
-      + `<a class="btn q" id="sh-dl" aria-disabled="true" download="basalt-card.png">${ICON.down}<span data-i18n="topbar.download"></span></a></div></div><p class="note" id="sh-note" role="status"></p></div>`;
+      + `<a class="btn q" id="sh-dl" aria-disabled="true" download="basalt-card.png">${ICON.down}<span data-i18n="topbar.download"></span></a></div></div><p class="note" id="sh-note" role="status"></p>${d.history ? `<button type="button" class="btn q sm" id="sh-hist" data-i18n="benchHistory.open"></button>` : ""}</div>`;
     BTI18N.apply(host); note("");
     document.body.append(host); uncover = coverPage(host);
     host.addEventListener("mousedown", e => { if (e.target === host) close(); });
@@ -278,6 +279,8 @@ const BTShare = (function () {
     host.querySelector("#sh-copy").onclick = copyImage;
     const again = host.querySelector("#sh-again");
     if (again) again.onclick = () => { close(); d.again(); };
+    const past = host.querySelector("#sh-hist");
+    if (past) past.onclick = () => { close(); d.history(); };
     document.addEventListener("keydown", onKey, true);
     const dlg = host.querySelector(".shr"); dlg.tabIndex = -1; dlg.focus();
     const mine = host;
@@ -344,6 +347,7 @@ const BTShare = (function () {
     };
   }
   // a language switch: the dialog's words are data-i18n (re-applied by BTI18N); the note under the card is redrawn from its key
-  BTI18N.onChange(() => note(noted));
-  return { open, close };
+  const redrawNote = () => note(noted);
+  BTI18N.onChange(redrawNote);
+  return { open, close, redrawNote };
 })();
