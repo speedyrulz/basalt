@@ -1,0 +1,16 @@
+/* ---------- auto-tune (tune.js): the memory check's dialog (fit.css) with a list of what got faster and a row for every run ---------- */
+.tune form { grid-template-columns: minmax(0, 1fr) auto; }
+.tune select:disabled { color: var(--fg-3); }
+.tune p.bad { color: var(--err); }
+.tune ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.tune li { padding-block: 2px; color: var(--fg-2); }
+.tune li.up { font-weight: 500; color: var(--fg); }
+.tune table.mini { width: 100%; margin-top: 18px; }
+.tune table.mini caption { padding-bottom: 6px; font: 500 var(--fs-body)/1.4 var(--font-sans); text-align: start; color: var(--fg); }
+.tune table.mini tbody th { white-space: nowrap; }
+.tune table.mini thead th { vertical-align: bottom; }
+.tune .fa > .fn:last-child { margin-top: 10px; }
+@media (max-width: 760px) {
+  .tune form { grid-template-columns: minmax(0, 1fr); }
+  .tune table.mini td.r, .tune table.mini th.r { padding-inline-start: 6px; }
+}

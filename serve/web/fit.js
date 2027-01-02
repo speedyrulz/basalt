@@ -105,7 +105,7 @@ const BTFit = typeof document === "undefined" ? null : (function () {
     const c = chosen(), { changes } = change();
     work(["api/salty/propose", c.pack ? { target: "new", changes: { model: c.pack, ...changes } } : { target: c.model, changes }], p => {
       if (p.paste) { add = p; return; }
-      close(); BTConfig.open({ fit: true, card: { p, state: "open" } });
+      close(); BTConfig.open({ says: "fit.suggests", card: { p, state: "open" } });
     });
   }
 
