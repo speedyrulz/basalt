@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 import time
 
-from serve.service_core import done_line, prompt_tokens_seen, request_timings
+from serve.service_core import big_enough, done_line, prompt_tokens_seen, request_timings
 
 
 _COUNTER_GROUPS = (("drafts_offered", "drafts_accepted"), ("hits", "lookups"), ("offloaded",), ("file_reads",))
@@ -28,6 +28,7 @@ class ServiceFinish:
             if par:
                 self.live_reqs[id(st)] = (st, rate)
                 self.status.update(st)
+            self.accounting.daily.running.start(id(st))
             self.last_request_at = time.time()
             rate.clear()                    # drop the previous request's samples
 
@@ -92,6 +93,7 @@ class ServiceFinish:
                           flush=True)
                 if raw_ids:
                     print(f"[server] raw: {self.tok.decode(raw_ids)!r}", flush=True)
+            self.accounting.daily.running.end(id(st))
             st["busy"] = False
             st.pop("tail", None)                     # drop the tail once done
             st.pop("tool", None)
@@ -157,6 +159,11 @@ class ServiceFinish:
             "ttft_s": round(ttft, 2) if ttft is not None else None,
             "draft_len": round(dl, 2) if dl is not None else None})
         self._note_best(self.history[-1])
+        if finish in ("stop", "length"):                # a request that was cut off is no measurement
+            big = big_enough(self.history[-1])
+            account.daily.record(now_done, seen, account.daily.running.beside(id(st)), self.vram_reserve, **{
+                **({"decode": (last["generated"], last["decode_ms"])} if "decode" in big else {}),
+                **({"prefill": (big["prefill"][0], last["prompt_ms"])} if "prefill" in big else {})})
         timings = None
         fresh = getattr(self.engine, "last", None)
         if fresh is not None and fresh is not before:      # a DONE line arrived for this request

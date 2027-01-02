@@ -3,7 +3,7 @@
 A line that does not read is left out, and the file as it was is kept aside before it is written over. What a field may hold
 is checked here as well: known types only, else ValueError.
 
-    python -m unittest serve.tests.test_bench_history -v
+    python -m unittest serve.tests.test_bench_history serve.tests.test_daily_speeds -v
 """
 from __future__ import annotations
 

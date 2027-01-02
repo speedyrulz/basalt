@@ -512,8 +512,9 @@ def main() -> int:
     registry = Registry([(m.alias, Path(m.model).name if m.model else "basalt",
                           configured_max_context(cli_engine, file_engine), [e.alias for e, _ in m.adapters])
                          for m, _, file_engine, cli_engine in settings])
+    known_cards = list if a.mock_engine else machine_cards
     shared.config_editor = ConfigEditor(a.config, sys.argv[1:], engine_bin, lambda: [(s.name, s.file) for s in registry.slots],
-                                        cards=list if a.mock_engine else machine_cards)
+                                        cards=known_cards)
     shared.config_text = ConfigText(shared.config_editor)
     from serve.engine import modelfile
     router = Router([], shared=shared, registry=registry, max_loaded=a.max_loaded_models, max_queue=a.max_queue,
@@ -593,10 +594,12 @@ def main() -> int:
         if line:
             print(tagged("engine", line), flush=True)
         from serve.bench_history import BenchHistory, setup_of
+        from serve.daily_speeds import DailySpeeds, Running
         from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file
         from serve.util.history_file import history_path
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
+        running = Running()
         for i in ok:
             if stopped.is_set():
                 return
@@ -641,7 +644,10 @@ def main() -> int:
                 s.totals_path = tp
                 s.load_totals(pricing_cli)
             # the words as written: `checked` leaves out what this engine refuses, which another build may take
-            s.bench = BenchHistory(history_path(tp, "bench"), setup_of(m, settings[i][2] + settings[i][3]))
+            setup = setup_of(m, settings[i][2] + settings[i][3])
+            s.bench = BenchHistory(history_path(tp, "bench"), setup)
+            s.daily = DailySpeeds(history_path(tp, "speeds"), setup, lambda s=s: (
+                router.build(), [c["name"] for c in known_cards() if c["index"] in router.cards(s)]), running)
             for replica in replicas:
                 replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))
                 replica.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
@@ -736,6 +742,7 @@ def main() -> int:
         closers = [router.stop, httpd.shutdown]
         for s in router.engines:
             closers += [getattr(s.engine, "close", None), s.vision.close if s.vision else None]
+        closers += [s.daily.save for s in services]     # last, with the requests that ended meanwhile
         for close in filter(None, closers):
             try:
                 close()
