@@ -594,7 +594,7 @@ def main() -> int:
         if line:
             print(tagged("engine", line), flush=True)
         from serve.bench_history import BenchHistory, setup_of
-        from serve.daily_speeds import DailySpeeds, Running
+        from serve.daily_speeds import DailySpeeds, Running, save_regularly
         from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file
         from serve.util.history_file import history_path
         pricing_cli = getattr(a, "pricing_cli", set())
@@ -646,8 +646,11 @@ def main() -> int:
             # the words as written: `checked` leaves out what this engine refuses, which another build may take
             setup = setup_of(m, settings[i][2] + settings[i][3])
             s.bench = BenchHistory(history_path(tp, "bench"), setup)
-            s.daily = DailySpeeds(history_path(tp, "speeds"), setup, lambda s=s: (
-                router.build(), [c["name"] for c in known_cards() if c["index"] in router.cards(s)]), running)
+
+            def facts(s=s):
+                names = {c["index"]: c["name"] for c in known_cards()}
+                return router.build(), [names.get(i) for i in sorted(router.cards(s))]
+            s.daily = DailySpeeds(history_path(tp, "speeds"), setup, facts, running)
             for replica in replicas:
                 replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))
                 replica.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
@@ -671,6 +674,7 @@ def main() -> int:
                 router.set_cache(*model_cache_plan(a, services))
         except SystemExit:                              # fail() printed why
             return give_up(None)
+        threading.Thread(target=save_regularly, args=([s.daily for s in services], stopped), daemon=True, name="daily-speeds").start()
         router.start_telemetry()
         if router.cache is not None:
             router.start_guard()

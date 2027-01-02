@@ -5,8 +5,8 @@ class of prompt size, and alone or beside other requests. Times are the engine's
 speed, only the day a request counts on. Nothing of a request but its counts and times is kept. How much these figures move
 from day to day by themselves has not been measured, so nothing here judges a difference.
 
-Requests add numbers in memory; a thread of its own writes them, at most every SAVE_S seconds and at shutdown. The file is
-the sum of what every server on it wrote: each write reads it again under a lock and adds its own.
+Requests add numbers in memory; one thread of the server writes them every SAVE_S seconds, and the stop writes the rest. The
+file is the sum of what every server on it wrote: each write reads it again under a lock and adds its own.
 
     python -m unittest serve.tests.test_daily_speeds -v
 """
@@ -29,6 +29,7 @@ SAVE_S = 600                    # a crash loses at most this much
 LOCK_S = 2.0                    # the wait for another server's write
 SPEEDS = ("decode", "prefill")
 MAX_SUM = 1 << 53
+ROUNDING = 1e-6                 # how far many added times may move an average past the slowest or fastest request
 
 
 def local_day(at: float) -> str:
@@ -102,6 +103,8 @@ def _stored(row) -> tuple[tuple, dict]:
                 number(s[k], f"{name}.{k}", 1 if whole else 0, MAX_TOK_S if k in ("low", "high") else MAX_SUM, whole)
             if not s["ms"]:
                 raise ValueError(f"{name}.ms: a time above 0")
+            if not s["low"] * (1 - ROUNDING) <= s["tokens"] / s["ms"] * 1000 <= s["high"] * (1 + ROUNDING):
+                raise ValueError(f"{name}: an average from low to high")
             sums[name] = s
     if not sums:
         raise ValueError("a day without a speed")
@@ -136,17 +139,17 @@ def _file_lock(path: Path):
 
 
 class DailySpeeds:
-    """One model's days and their file. `facts()` gives the engine's build and the names of the model's cards; it is asked on
-    the writing thread, as the cards' names may take a while. Without a file, or while it cannot be read or written, the days
-    last until the server stops and `saved` is False; the next write tries again with all of them."""
+    """One model's days and their file. `facts()` gives the engine's build and the names of the model's cards, None for one
+    that is not known now; it is asked by the write, as the names may take a while, until every card has one. Without a file,
+    or while it cannot be read or written, what was counted lasts until the server stops and `saved` is False; the next write
+    tries again with all of it."""
 
     def __init__(self, path: str | None = None, setup: list | None = None, facts=lambda: (None, []), running: Running | None = None):
         self.path, self.setup, self.facts = Path(path) if path else None, setup or [], facts
         self.running = running or Running()             # shared by the models of one server
         self.saved = self.path is not None
-        self._lock = threading.Lock()                   # `_new` and `_timer`: held for an addition only
+        self._lock = threading.Lock()                   # `_new`: held for an addition only
         self._new: dict[tuple, dict] = {}               # since the last write, by (day, VRAM reserve, size, beside)
-        self._timer: threading.Timer | None = None
         self._io = threading.Lock()                     # everything below, and the file
         self._unsaved: dict[tuple, dict] = {}           # rows the file does not have yet
         self._known = None                              # what facts() said
@@ -154,47 +157,47 @@ class DailySpeeds:
 
     def record(self, at: float, prompt: int, beside: bool, reserve: int | None, **speeds: tuple[int, float]) -> None:
         """Count a request that finished at `at`: `decode` and `prefill` as (tokens, ms), each only when big enough to say
-        something. Adds numbers and returns; the file is written later."""
+        something. Adds numbers and returns; save_regularly() writes the file."""
         sums = {name: _sums(*s) for name, s in speeds.items() if s[1] > 0 and s[0] / s[1] * 1000 <= MAX_TOK_S}
         if not sums:
             return
         key = (local_day(at), reserve, max(s for s in SIZES if s <= prompt), beside)
         with self._lock:
             _add(self._new, key, sums)
-            if self.path is not None and self._timer is None:
-                self._timer = threading.Timer(SAVE_S, self.save)
-                self._timer.daemon = True
-                self._timer.start()
+
+    def waiting(self) -> bool:
+        """Whether something was counted that the file does not have."""
+        return bool(self._new or self._unsaved)
 
     def _hash(self, reserve: int | None) -> str:
         return setup_hash(self.setup, self._known[1], reserve)
 
     def _gather(self) -> None:
         """Move what was counted since the last write to the unsaved rows. Call with `_io` held."""
-        if self._known is None:
+        if self._known is None or None in self._known[1]:
             self._known = self.facts()
         with self._lock:
             new, self._new = self._new, {}
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
         build = self._known[0] or {}
         for (day, reserve, size, beside), sums in new.items():
             _add(self._unsaved, (day, build.get("version"), build.get("commit"), self._hash(reserve), size, beside), sums)
         _prune(self._unsaved)
 
-    def _merged(self) -> dict:
-        """The file's rows with the unsaved ones added, which the file has from then on. Call with `_io` held."""
+    def _with_unsaved(self, lines: list) -> dict:
+        """The file's `lines` as rows, with the unsaved ones added. Call with `_io` held."""
         rows: dict[tuple, dict] = {}
+        for key, sums in [*lines, *self._unsaved.items()]:
+            _add(rows, key, sums)
+        _prune(rows)
+        return rows
+
+    def _write(self) -> dict:
+        """Add the unsaved rows to the file, which has them from then on; all its rows. Call with `_io` held."""
         with _file_lock(self.path):
             lines, raw, bad = read_lines(self.path, _stored)
-            for key, sums in lines:
-                _add(rows, key, sums)
+            rows = self._with_unsaved(lines)
             if bad:
                 kept = keep_damaged(self.path, raw)
-            for key, sums in self._unsaved.items():
-                _add(rows, key, sums)
-            _prune(rows)
             if bad or self._unsaved:
                 replace_file(self.path, as_lines(_row(*r) for r in rows.items()))
         if bad:
@@ -202,14 +205,22 @@ class DailySpeeds:
         self._unsaved = {}
         return rows
 
+    def _readable(self) -> list:
+        """The file's good lines without its lock, which a file that is only ever replaced does not need; none when it
+        cannot be read."""
+        try:
+            return read_lines(self.path, _stored)[0]
+        except OSError:
+            return []
+
     def save(self) -> dict:
-        """Add what was counted to the file; all rows, or this server's unsaved ones while the file cannot be used."""
+        """Add what was counted to the file; all rows, also while it cannot be written."""
         with self._io:
             self._gather()
             if self.path is None:
                 return dict(self._unsaved)
             try:
-                rows = self._merged()
+                rows = self._write()
                 self.saved, self._warned = True, False
                 return rows
             except OSError as e:
@@ -217,7 +228,7 @@ class DailySpeeds:
                 if not self._warned:
                     self._warned = True
                     print(f"[server] warning: could not save the daily speeds to {self.path}: {e}", flush=True)
-                return dict(self._unsaved)
+                return self._with_unsaved(self._readable())
 
     def view(self, reserve: int | None) -> dict:
         """What the page shows, the newest day first. `setup`: today's, to tell the rows of other settings. A day after
@@ -225,3 +236,14 @@ class DailySpeeds:
         rows, last = self.save(), (date.today() + timedelta(days=1)).isoformat()
         out = [{**r, **{name: _shown(r[name]) for name in SPEEDS}} for r in (_row(*i) for i in reversed(rows.items())) if r["day"] <= last]
         return {"saved": self.saved, "setup": self._hash(reserve), "days": sorted(out, key=lambda r: r["day"], reverse=True)}
+
+
+def save_regularly(models: list[DailySpeeds], stop: threading.Event) -> None:
+    """The server's writing thread, until `stop`: a request only ever adds to memory and starts nothing."""
+    while not stop.wait(SAVE_S):
+        for m in models:
+            if m.waiting():
+                try:
+                    m.save()
+                except Exception as e:                  # the next models and the next time go on
+                    print(f"[server] warning: daily speeds: {type(e).__name__}: {e}", flush=True)

@@ -3,6 +3,7 @@ import errno
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve import daily_speeds as ds
+from serve.bench_history import setup_hash
 from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate
 from serve.handler import serve
@@ -47,13 +49,9 @@ class Case(unittest.TestCase):
         self.dir = Path(temp.name)
         self.path = self.dir / "c.totals.speeds.jsonl"
         self.out = io.StringIO()
-        self.opened = []
-        self.addCleanup(lambda: [d._timer.cancel() for d in self.opened if d._timer])
 
     def open(self, path=True, build=BUILD, setup=("m",), **more):
-        d = ds.DailySpeeds(str(self.path) if path else None, list(setup), lambda: (build, ["RTX"]), **more)
-        self.opened.append(d)
-        return d
+        return ds.DailySpeeds(str(self.path) if path else None, list(setup), lambda: (build, ["RTX"]), **more)
 
     def days(self, d, reserve=None):
         with redirect_stdout(self.out):
@@ -98,6 +96,14 @@ class Groups(Case):
         self.assertEqual(len(rows), 4)
         self.assertEqual([r["setup"] == view["setup"] for r in rows], [True, False, False, False])
         self.assertIn(None, [r["build"] for r in rows])
+
+    def test_the_cards_are_asked_again_until_each_has_a_name(self):
+        said = [[None, "RTX"], ["RTX", "RTX"], ["never asked"]]
+        d = ds.DailySpeeds(str(self.path), ["m"], lambda: (BUILD, said.pop(0)))
+        d.view(None)
+        for _ in range(2):
+            self.assertEqual(d.view(None)["setup"], setup_hash(["m"], ["RTX", "RTX"], None))
+        self.assertEqual(said, [["never asked"]])
 
     def test_a_speed_that_cannot_be_is_not_counted(self):
         d = self.open()
@@ -166,29 +172,27 @@ class Files(Case):
         self.assertEqual(set(self.lines()[0]), {"day", "build", "setup", "size", "beside", "decode", "prefill"})
         self.assertEqual(self.out.getvalue(), "")
 
-    def test_counting_writes_nothing_and_arms_one_timer(self):
+    def test_counting_writes_nothing_and_starts_no_thread(self):
         d = self.open()
-        with d._io, mock.patch.object(history_file, "replace_file", side_effect=AssertionError("written")):
+        with d._io, mock.patch.object(history_file, "replace_file", side_effect=AssertionError("written")), \
+                mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
             for _ in range(500):                        # the writer holds the file all along: nobody waits for it
                 d.record(NOON, 0, False, None, decode=(300, 3000.0))
         self.assertFalse(self.path.exists())
-        timer = d._timer
-        self.assertTrue(timer.daemon)
-        self.assertEqual(timer.interval, ds.SAVE_S)
-        d.record(NOON, 0, False, None, decode=(300, 3000.0))
-        self.assertIs(d._timer, timer)
         self.save(d)
-        self.assertIsNone(d._timer)
-        self.assertEqual(self.lines()[0]["decode"]["n"], 501)
+        self.assertEqual(self.lines()[0]["decode"]["n"], 500)
 
-    def test_the_timer_writes(self):
-        d = self.open()
-        with mock.patch.object(ds, "SAVE_S", 0.01):
-            d.record(NOON, 0, False, None, decode=(300, 3000.0))
-        end = time.monotonic() + 10
-        while not self.path.exists() and time.monotonic() < end:
-            time.sleep(0.01)
-        self.assertEqual(len(self.lines()), 1)
+    def test_the_writing_thread_writes_what_is_new_and_goes_on_after_an_error(self):
+        broken, d, idle = ds.DailySpeeds(None, [], mock.Mock(side_effect=ValueError("no facts"))), self.open(), mock.Mock(**{"waiting.return_value": False})
+        for x in (broken, d):
+            x.record(NOON, 0, False, None, decode=(300, 3000.0))
+        rounds = mock.Mock(**{"wait.side_effect": [False, False, True]})
+        with redirect_stdout(self.out):
+            ds.save_regularly([broken, d, idle], rounds)
+        rounds.wait.assert_called_with(ds.SAVE_S)
+        self.assertEqual((len(self.lines()), d.waiting(), broken.waiting()), (1, False, True))
+        idle.save.assert_not_called()
+        self.assertIn("ValueError: no facts", self.out.getvalue())
 
     def test_the_newest_400_days_and_the_last_24_rows_of_a_day_stay(self):
         first = date(2024, 1, 1)
@@ -207,7 +211,8 @@ class Files(Case):
     def test_damaged_lines_are_left_out_and_the_file_before_is_kept(self):
         good = json.dumps(line())
         bad = [line("2026-3-1"), line("20260310"), line(7), line(size=5), line(size=True), line(beside=1), line(decode=None), line(setup=None),
-               line(build="x"), line(decode=sums(n=0)), line(decode=sums(ms=0)), line(decode=sums(ms=float("inf"))), line(decode=sums(tokens=1.5)), {"day": "2026-03-10"}]
+               line(build="x"), line(decode=sums(n=0)), line(decode=sums(ms=0)), line(decode=sums(ms=float("inf"))), line(decode=sums(tokens=1.5)),
+               line(decode=sums(ms=1e-320, low=1, high=1)), line(decode=sums(tokens=9, low=50, high=5)), line(decode=sums(low=101, high=110)), line(decode=sums(low=1, high=99)), {"day": "2026-03-10"}]
         damaged = b"\n".join([good.encode(), b"garbage", b"\xff\xfe", b"[" * 100_000, *(json.dumps(b).encode() for b in bad), good[:60].encode()])
         self.path.write_bytes(damaged)
         d = self.open()
@@ -238,7 +243,8 @@ class Files(Case):
                         self.save(d)
                     with redirect_stdout(self.out):
                         view = d.view(None)
-                self.assertEqual((view["saved"], view["days"][0]["decode"]["n"]), (False, 2))
+                shown = [(r["day"], r["decode"]["n"]) for r in view["days"]]
+                self.assertEqual((view["saved"], shown), (False, [("2026-03-10", 2), ("2026-03-09", 1)][:1 if patch.attribute == "read_bytes" else 2]))
                 self.assertEqual(self.out.getvalue().count("warning"), 1)
                 self.assertEqual(self.lines(), [line("2026-03-09")])
                 self.assertEqual([r["decode"]["n"] for r in self.days(d)], [2, 1])
@@ -249,7 +255,6 @@ class Files(Case):
         d = self.open(path=False)
         for _ in range(2):
             d.record(NOON, 0, False, None, decode=(300, 3000.0))
-            self.assertIsNone(d._timer)
             view = d.view(None)
         self.assertEqual((view["saved"], view["days"][0]["decode"]["n"]), (False, 2))
         self.assertEqual(list(self.dir.iterdir()), [])
@@ -274,11 +279,12 @@ class TwoServers(Case):
     def test_a_lock_that_stays_held_is_a_failed_write(self):
         d = self.open()
         d.record(NOON, 0, False, None, decode=(300, 3000.0))
+        self.path.write_text(json.dumps(line("2026-03-09")) + "\n", encoding="utf-8")
         with locked(self.path.with_suffix(".lock")), mock.patch.object(ds, "LOCK_S", 0.05):
-            self.save(d)
+            self.assertEqual([r["day"] for r in self.days(d)], ["2026-03-10", "2026-03-09"], "the stored days stay in view")
         self.assertFalse(d.saved)
         self.save(d)
-        self.assertEqual(self.lines()[0]["decode"]["n"], 1)
+        self.assertEqual([r["decode"]["n"] for r in self.lines()], [1, 1])
 
 
 class TimedEngine(MockEngine):
@@ -354,6 +360,28 @@ class Requests(Case):
         self.assertEqual(sorted((r["beside"], r["decode"]["n"]) for r in self.req()[1]["days"]), [(False, 1), (True, 2)])
         self.assertEqual(self.svc.daily.running._beside, {})
 
+    def test_every_kind_of_request_ends_as_a_running_one(self):
+        self.start()
+        for path, body in (("/v1/completions", {"prompt": "hi"}), ("/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]})):
+            self.assertEqual(self.req(path, {"max_tokens": 2000, **body})[0], 200)
+            self.assertEqual(self.svc.daily.running._beside, {}, path)
+        self.assertEqual([(r["beside"], r["decode"]["n"]) for r in self.req()[1]["days"]], [(False, 2)])
+
+    def test_a_request_that_ends_at_its_token_limit_is_counted(self):
+        self.start()
+        got = self.chat(max_tokens=300)[1]
+        self.assertEqual(got["choices"][0]["finish_reason"], "length")
+        self.assertEqual([r["decode"]["n"] for r in self.req()[1]["days"]], [1])
+
+    def test_a_changed_vram_reserve_is_another_setup(self):
+        self.start()
+        self.svc.vram_reserve = 2000
+        self.chat()
+        view = self.req()[1]
+        self.assertEqual([r["setup"] for r in view["days"]], [view["setup"]])
+        self.svc.vram_reserve = None
+        self.assertNotEqual(self.req()[1]["setup"], view["setup"])
+
     def test_the_key_and_the_model_are_checked(self):
         self.start()
         self.assertEqual(self.req(key=None)[0], 401)
@@ -369,18 +397,24 @@ class Server(Case):
         config = self.dir / "c.json"
         config.write_text(json.dumps({"models": [{"model": "a.basalt"}, {"model": "b.basalt"}]}), encoding="utf-8")
         code = f"""
-import sys, threading, time, signal
+import json, sys, threading, time, signal
 import serve.server as server
+from serve.bench_history import setup_hash
 from serve.router import Router
 def count(router):
     while len(router.services) < 2: time.sleep(.05)
+    facts = router.services[0].daily.facts             # --mock-engine knows no card: give the start a list of them
+    dict(zip(facts.__code__.co_freevars, facts.__closure__))['known_cards'].cell_contents = \\
+        lambda: [dict(index=0, name='RTX'), dict(index=1, name='not its card')]
     for i, s in enumerate(router.services):
         for _ in range(i + 1): s.daily.record({NOON}, 0, False, None, decode=(300, 3000.0))
     same = router.services[0].daily.running is router.services[1].daily.running
     print('shared %s' % same + '\\n', end='', flush=True)
+    print('writer %s' % [t.name for t in threading.enumerate()].count('daily-speeds') + '\\n', end='', flush=True)
+    print('setups ' + json.dumps([setup_hash(s.daily.setup, ['RTX'], None) for s in router.services]) + '\\n', end='', flush=True)
     signal.raise_signal(signal.SIGINT)
 start = Router.start_telemetry
-Router.start_telemetry = lambda self: (start(self), threading.Thread(target=count, args=(self,), daemon=True).start())[0]
+Router.start_telemetry = lambda self: (setattr(self.shared, 'build', {BUILD!r}), start(self), threading.Thread(target=count, args=(self,), daemon=True).start())[1]
 sys.argv = ['server', '--mock-engine', '--config', {str(config)!r}, '--port', '0', *sys.argv[1:]]
 sys.exit(server.main())
 """
@@ -388,9 +422,11 @@ sys.exit(server.main())
             return subprocess.run([sys.executable, "-c", code, *args], cwd=ROOT, capture_output=True, text=True, timeout=60)
         got = run()
         self.assertIn("shared True", got.stdout, got.stdout + got.stderr)
-        for name, n in (("a", 1), ("b", 2)):
+        self.assertIn("writer 1", got.stdout)
+        setups = json.loads(re.search(r"^setups (.*)$", got.stdout, re.M)[1])
+        for name, n, setup in (("a", 1, setups[0]), ("b", 2, setups[1])):
             rows = [json.loads(x) for x in (self.dir / f"c.totals.{name}.basalt.speeds.jsonl").read_text(encoding="utf-8").splitlines()]
-            self.assertEqual([r["decode"]["n"] for r in rows], [n])
+            self.assertEqual([(r["decode"]["n"], r["build"], r["setup"]) for r in rows], [(n, BUILD, setup)])
         for f in self.dir.glob("c.totals*"):
             f.unlink()
         self.assertIn("stopped", run("--totals-file", "none").stdout)
