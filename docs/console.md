@@ -40,6 +40,8 @@ a saved chat: that one is read back from there, without Salty's tool calls and c
   thinking folds into a Thinking row above the answer.
 - **Salty on or off:** the console's assistant (below). Off, a request carries no system message and no tools, only the
   conversation's user and assistant text.
+- **Priority:** its requests carry `priority: -1`, so a message goes ahead of other programs' waiting requests and may use a slot
+  [kept for urgent ones](running.md#request-priority). The Benchmark tab's requests carry none.
 - **Reply statistics:** when the server reports the prompt size, the line under the reply shows input and output tokens
   for the last request, alongside the generation rate and time to first token.
 - **Pictures:** for a model that reads images, attach them with the button in the message field, paste them or drop them on the
@@ -297,6 +299,8 @@ its requests, tokens and, with prices set, cost on each model. Revoked keys stay
 - **Create key** makes one under the name you type and shows it once, with a copy button. The page forgets it at Done or when the
   dialog closes, and asks first if it was not copied. While a key is being made the dialog stays open. A lost key can't be shown
   again: revoke it and make another.
+- **Priority** is the most urgent one the key's requests may have: Urgent (-1) goes ahead of other waiting requests, Background (1)
+  behind them. It can't be changed later. The [API](configuration/api-keys.md#priority) takes other numbers too.
 - **Revoke** asks with the key's name, then ends that key alone, from its next request on. It can't be undone.
 - **Without the server's own key** (`--api-key`), or without a file to keep keys in, the dialog says what the start needs.
 - **Last used and the counts** are kept with the model's [totals](#pricing-and-totals) and go back to none when those are reset.
@@ -337,8 +341,8 @@ The page calls `POST /api/model-catalog/download/check` (`model`), which answers
 
 ## The Requests page
 
-Requests in the top bar (`/api-monitor`) is the request monitor: the recent API calls, with a count of those running. Pick one to
-read it:
+Requests in the top bar (`/api-monitor`) is the request monitor: the recent API calls, with a count of those running. The list
+names a request's [priority](running.md#request-priority) when it is not 0. Pick one to read it:
 
 - **Read:** the conversation as sent, then the thinking, the answer and any tool calls, with a line for its timing (time to
   first token, how much of it went to reading the prompt, the tokens from cache, then the decode rate).

@@ -16,11 +16,13 @@ import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+from serve.config_sampling import _whole
 from serve.util.atomic_file import write_file
 
 VERSION = 1
 NAME_MAX = 64
 ACTIVE_MAX = 256                            # each request with a named key is compared with every active one
+PRIORITY_MOST = 1000                        # a key's `priority` is -PRIORITY_MOST..PRIORITY_MOST
 _ID = re.compile(r"key_[0-9a-f]{16}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -28,10 +30,21 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 @dataclass(frozen=True)
 class Caller:
     """Who sent a request, as the authorization check found it. `key_id`: the named key, "" for the server's own key and for
-    every request of a server without one. `digest`: of the key it came with, "" without one."""
+    every request of a server without one. `digest`: of the key it came with, "" without one. `priority`: the named key's, None
+    for a caller without a limit."""
     key_id: str = ""
     name: str = ""
     digest: str = ""
+    priority: int | None = None
+
+    def limited(self, req: dict) -> dict:
+        """`req` with the `priority` it runs with: no more urgent than the key's, which also stands in for a missing one. A
+        value that is no whole number stays, for the request's own check to refuse."""
+        asked = req.get("priority")
+        if self.priority is None or not (asked is None or _whole(asked)):
+            return req
+        kept = self.priority if asked is None else max(asked, self.priority)
+        return req if kept == (asked or 0) else {**req, "priority": kept}
 
 
 def scoped(key_id: str, session: str | None) -> str | None:
@@ -50,6 +63,11 @@ class NamedKey:
     created: int
     sha256: str
     revoked: int | None                         # when; its id and name stay, so its past use keeps its label
+    priority: int = 0                           # the most urgent one its requests may have; 0 in a file that names none
+
+    def shown(self) -> dict:
+        """What the keys routes say of it: all but its hash."""
+        return {"id": self.id, "name": self.name, "created": self.created, "revoked": self.revoked, "priority": self.priority}
 
 
 class KeysChanged(ValueError):
@@ -68,6 +86,12 @@ def _name(value) -> str:
     return name
 
 
+def _priority(value) -> int:
+    if type(value) is not int or abs(value) > PRIORITY_MOST:
+        raise ValueError(f"priority: a whole number from -{PRIORITY_MOST} to {PRIORITY_MOST}")
+    return value
+
+
 def _time(value) -> bool:
     return type(value) is int and value >= 0
 
@@ -84,7 +108,7 @@ def _parsed(raw: bytes) -> tuple[NamedKey, ...]:
         try:
             key = NamedKey(**row)
             good = (_ID.fullmatch(key.id) and _name(key.name) == key.name and _time(key.created) and _DIGEST.fullmatch(key.sha256)
-                    and (key.revoked is None or _time(key.revoked)))
+                    and (key.revoked is None or _time(key.revoked)) and _priority(key.priority) == key.priority)
         except (TypeError, ValueError):
             good = False
         if not good:
@@ -132,7 +156,7 @@ class NamedKeys:
         digest, found = key_digest(given.encode("latin-1", "replace")), None
         for key in self.active():
             if hmac.compare_digest(digest, key.sha256):
-                found = Caller(key.id, key.name, digest)
+                found = Caller(key.id, key.name, digest, key.priority)
         return found
 
     def _write(self, keys: tuple[NamedKey, ...]) -> None:
@@ -148,9 +172,10 @@ class NamedKeys:
             print(f"[server] warning: {self.path} is written, but its folder could not be synced: a power loss now can undo "
                   "this change", flush=True)
 
-    def create(self, name) -> tuple[NamedKey, str]:
-        """A new key named `name`: its record, and the key itself, which is kept nowhere."""
-        name = _name(name)
+    def create(self, name, priority=0) -> tuple[NamedKey, str]:
+        """A new key named `name`, its requests no more urgent than `priority`: its record, and the key itself, which is kept
+        nowhere."""
+        name, priority = _name(name), _priority(priority)
         with self.lock:
             active = self.active()
             if any(k.name == name for k in active):
@@ -158,7 +183,7 @@ class NamedKeys:
             if len(active) >= ACTIVE_MAX:
                 raise KeysChanged(f"at most {ACTIVE_MAX} keys can be active: revoke one first")
             secret = "basalt-" + secrets.token_urlsafe(32)
-            key = NamedKey("key_" + secrets.token_hex(8), name, int(time.time()), key_digest(secret.encode()), None)
+            key = NamedKey("key_" + secrets.token_hex(8), name, int(time.time()), key_digest(secret.encode()), None, priority)
             self._write((*self.keys, key))
         return key, secret
 

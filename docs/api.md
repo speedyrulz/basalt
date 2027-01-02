@@ -58,7 +58,7 @@ check that both pages still render.
   replacement character U+FFFD, so a text cut in the middle of one stays usable on later turns. The path of a local
   image or video is taken as sent.
 - Streaming is described per route: `stream: true` answers `text/event-stream`, each API in its own event shape.
-- `POST /v1/completions/stream` is a streaming-input session: its NDJSON body's first line is the request object, and every line after is one input chunk (`{"prompt": text}` or `{"prompt_tokens": [ids]}`, optionally with `"sampling"` overrides or a `"max_tokens"` cap). The body is read as it arrives - chunked or by `Content-Length` - and each chunk continues the session's context while the session generates; the body's end ends the input. The answer streams as SSE (`{"chunk": i, "text": ...}` per piece, `{"chunk": i, "done": ...}` at each chunk's end, `{"done": ...}` for the session); `"stream": false` answers the whole session as one JSON object. A session runs raw, as `/v1/completions` does: no chat template, no tool parsing.
+- `POST /v1/completions/stream` is a streaming-input session: its NDJSON body's first line is the request object, and every line after is one input chunk (`{"prompt": text}` or `{"prompt_tokens": [ids]}`, optionally with `"sampling"` overrides (a `priority` there is ignored: the first line's holds for the session) or a `"max_tokens"` cap). The body is read as it arrives - chunked or by `Content-Length` - and each chunk continues the session's context while the session generates; the body's end ends the input. The answer streams as SSE (`{"chunk": i, "text": ...}` per piece, `{"chunk": i, "done": ...}` at each chunk's end, `{"done": ...}` for the session); `"stream": false` answers the whole session as one JSON object. A session runs raw, as `/v1/completions` does: no chat template, no tool parsing.
 
   <details><summary>Streaming details: overrides, caps, stops and images</summary>
 
@@ -105,7 +105,8 @@ check that both pages still render.
   Eviction or a server restart makes a reference return HTTP 400 with `Cache miss for image at index N but data
   is not provided.` Resend the image data in that case. Image file and URL access checks apply on upload.
 - Basalt's fields beyond OpenAI's (the reasoning effort tiers, `thinking`, `repetition_penalty`,
-  `penalty_last_n`, `session_id`) are named in each request's schema and kept where the model takes them.
+  `penalty_last_n`, `session_id`, [`priority`](running.md#request-priority)) are named in each request's schema and kept where the
+  model takes them. A named API key [limits `priority`](configuration/api-keys.md#priority).
 - The three routes answer on both listeners of `--web-port`, as `/health` does: the API's documentation belongs
   to the API's port.
 

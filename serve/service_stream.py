@@ -87,7 +87,8 @@ class ServiceStream:
                 if own is not None:
                     if own.get("max_new") is not None:
                         cap = int(own["max_new"])
-                        own = {k: v for k, v in own.items() if k != "max_new"}
+                    # the session waits in every line with its own priority, which its turn was given for
+                    own = {k: v for k, v in own.items() if k not in ("max_new", "priority")}
                 if mode == "ids":
                     if chunk.multi_modal_data is not None:
                         old_path = Path(session_media) if session_media is not None else None

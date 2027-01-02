@@ -25,8 +25,8 @@ Several models share one server. A request's `model` field picks one, and one is
   budget. Flash Next inherits the 16 GiB [write queue](../running.md#conversations-on-disk---conversation-cache-disk-mib)
   limit and DeepSeek overrides it with 4 GiB.
 - `server`: shared by the whole server, such as its addresses, its queue limits and `max-loaded-models`.
-- An entry takes engine flags and the server options that can differ by model, such as `gpu`, `vision`, `max-running`, the reasoning
-  settings and the sampling defaults.
+- An entry takes engine flags and the server options that can differ by model, such as `gpu`, `vision`, `max-running`, `priority-slots`, the
+  reasoning settings and the sampling defaults.
 - Which of the three places a setting goes in is the **Where** column of the [configuration reference](index.md#server).
 - `version` is `2`. A file in the old shape (no `models`) is refused.
 - The command line wins for every model.
@@ -187,10 +187,12 @@ Clients wait through a swap; they do not get a 503 for it. A streamed response s
 
 Requests that wait for their model's turn queue without a limit by default: for a swap, for a model that must finish first,
 or for a free slot of a model that already runs its `max-running` requests (one, by default). With either limit set, all three
-waits are in one queue, first come first served:
+waits are in one queue, by [priority](../running.md#request-priority), then first come first served:
 
-- `max-queue` (server section or command line) is the most requests waiting. One more is answered at once with a `429` and
-  `Retry-After`.
+- `max-queue` (server section or command line) is the most requests waiting ahead of a new one. With that many, it is answered at once
+  with a `429` and `Retry-After`. Less urgent requests do not count, so a more urgent request can still join a full queue.
+  It therefore does not limit how many wait in total when clients choose their own `priority`: one that sends a lower number each
+  time is never refused. A [named key](api-keys.md#priority) does not stop that either, as its limit leaves every higher number free.
 - `queue-timeout` is the most seconds a request waits. Then it leaves the queue and is answered with a `503` and `Retry-After`. A
   streamed request that already got keep-alive comments ends with an error event instead.
 - A request that waits for a [reload](#reloading-a-model), then for a swap and then for a slot waits once: it holds one place in

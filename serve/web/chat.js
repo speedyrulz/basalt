@@ -768,6 +768,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   // one streamed response into `m`: text, reasoning and tool_calls by index; resolves to how it ended
   async function streamOnce(m, messages, signal, tools) {
     const body = { model: sending, stream: true, stream_options: { include_usage: true }, messages,
+      priority: -1,                                           // someone waits for this reply: it goes before background work
       chat_template_kwargs: { enable_thinking: !!S.think } };
     if (tools) body.tools = tools;
     if (!S.think) body.reasoning_effort = "none";

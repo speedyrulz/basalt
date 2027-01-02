@@ -69,6 +69,20 @@ process.exitCode = 1;                                          // a wait that ne
   // the page loads the dialog and its looks
   for (const tag of ['<script defer src="web/keys.js"></script>', '<link rel="stylesheet" href="web/keys.css">']) assert.ok(web("index.html").includes(tag), tag);
   // the list: two keys with their own dates and use, newest first, a revoked one apart; names and models are text, never markup
+  // the priority: what the form sends and goes back to, and what a key that has one says
+  {
+    const h = boot({ keys: [["a", 0], ["b", -1], ["c", 1], ["d", -5], ["e", undefined]].map(([x, priority]) => ({ id: `key_${x}`, name: x, created: 1, revoked: null, usage: [], priority })) });
+    await h.open();
+    const said = [...h.list().matchAll(/<li class="row">.*?<\/p>/g)].map(r => r[0].match(/Priority: \w+|priority -?\d+/)?.[0] ?? null);
+    assert.deepEqual(said, [null, "priority -5", "Priority: Background", "Priority: Urgent", null]);
+    h.el("k-prio").value = "-1";
+    await h.create("phone");
+    assert.deepEqual(h.page.sent[1][1], { name: "phone", priority: -1 });
+    assert.equal(h.el("k-prio").value, "0", "the next key is a normal one again");
+    h.el("k-prio").value = "1"; h.page.refuse = [409, { error: { message: "no" } }];
+    await h.create("tablet");
+    assert.equal(h.el("k-prio").value, "1", "a refused one stays to be tried again");
+  }
   {
     const use = { model: "M<1>", requests: 3, prompt: 20, written: 5, cost_usd: 0.5, last: 1700090000 };
     const h = boot({ keys: [{ id: "key_a", name: "old", created: 1700000000, revoked: 1700086400, usage: [] },
@@ -99,7 +113,7 @@ process.exitCode = 1;                                          // a wait that ne
     await h.create("  ");
     assert.deepEqual([h.el("k-msg").textContent, h.page.focus, h.page.sent.length], [dict["keys.needName"], "k-name", 1]);
     await h.create(" laptop ");
-    assert.deepEqual(h.page.sent[1].slice(0, 2), ["api/keys/create", { name: "laptop" }]);
+    assert.deepEqual(h.page.sent[1].slice(0, 2), ["api/keys/create", { name: "laptop", priority: 0 }]);
     assert.deepEqual([h.els["k-key"].textContent, h.page.focus, h.el("k-form").hidden, h.el("k-list").hidden], [KEY(1), "k-copy", true, true]);
     assert.ok(h.el("k-made").innerHTML.includes(dict["keys.once"]) && !h.el("k-made").innerHTML.includes(KEY(1)));
     // not copied yet: Done, Escape and a click beside the dialog ask first

@@ -204,7 +204,7 @@ def _bare_process_engine(batch=0, max_context=CTX):
         eng.slot_ends = 0
         eng.wait_lens = []
         eng._waiting_sizes = {}
-        eng.admission = AdmissionQueue()
+        eng.admission, eng.urgent_slots = AdmissionQueue(), set()
         eng._may_go_solo = lambda rem, again, emb: False
         eng._solo_kept = lambda *a, **k: None
         eng._note_bdone = lambda *a, **k: None
