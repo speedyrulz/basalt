@@ -10,6 +10,7 @@ import unittest
 import urllib.error
 import urllib.request
 from contextlib import redirect_stdout
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
@@ -20,9 +21,11 @@ from serve.frontend import ChatTemplate
 from serve.handler import serve
 from serve.service import Service
 from serve.totals import totals_path_for_model, totals_path_of
+from serve.util import history_file
 from serve.util.text import ByteTokenizer
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "chat_template.jinja"
+bench_path = partial(history_file.history_path, kind="bench")
 OLD, NEW = {"version": "0.11.0", "commit": "aaaa"}, {"version": "0.12.0", "commit": "bbbb"}
 
 
@@ -129,13 +132,13 @@ class Files(unittest.TestCase):
 
     def test_the_path_follows_the_totals_file(self):
         base = totals_path_of("", "/m/c.json")
-        self.assertEqual(bh.bench_path_of(base), str(Path("/m/c.totals.bench.jsonl")))
-        self.assertEqual(bh.bench_path_of(totals_path_for_model(base, "Qwen 3.8")), str(Path("/m/c.totals.qwen3.8.bench.jsonl")))
-        self.assertNotEqual(bh.bench_path_of(totals_path_for_model(base, "bench")), bh.bench_path_of(base))
-        self.assertEqual(bh.bench_path_of("/x/run.a"), "/x/run.a.bench.jsonl")
-        self.assertEqual(bh.bench_path_of("/x/run.b"), "/x/run.b.bench.jsonl")
+        self.assertEqual(bench_path(base), str(Path("/m/c.totals.bench.jsonl")))
+        self.assertEqual(bench_path(totals_path_for_model(base, "Qwen 3.8")), str(Path("/m/c.totals.qwen3.8.bench.jsonl")))
+        self.assertNotEqual(bench_path(totals_path_for_model(base, "bench")), bench_path(base))
+        self.assertEqual(bench_path("/x/run.a"), "/x/run.a.bench.jsonl")
+        self.assertEqual(bench_path("/x/run.b"), "/x/run.b.bench.jsonl")
         for off in (totals_path_of("none", "/m/c.json"), totals_path_of("off", "/m/c.json"), totals_path_of("", None)):
-            self.assertIsNone(bh.bench_path_of(off))
+            self.assertIsNone(bench_path(off))
 
     def test_a_restart_keeps_the_runs_newest_first(self):
         h = self.open()
@@ -204,7 +207,7 @@ class Files(unittest.TestCase):
 
     def test_damage_that_cannot_be_kept_aside_is_not_written_over(self):
         self.path.write_bytes(b"garbage\n")
-        with mock.patch.object(bh, "create_temp_file", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+        with mock.patch.object(history_file, "create_temp_file", side_effect=OSError(errno.ENOSPC, "No space left on device")):
             h = self.open()
         self.assertFalse(self.add(h, run())["saved"])
         self.assertEqual(self.path.read_bytes(), b"garbage\n")
@@ -220,7 +223,7 @@ class Files(unittest.TestCase):
 
     def test_a_failed_write_warns_once_and_the_next_run_writes_both(self):
         h = self.open()
-        with mock.patch.object(bh.os, "replace", side_effect=PermissionError(13, "Access denied")):
+        with mock.patch.object(history_file.os, "replace", side_effect=PermissionError(13, "Access denied")):
             self.assertFalse(self.add(h, run(at=1))["saved"])
             self.assertFalse(self.add(h, run(at=2))["saved"])
         self.assertEqual(self.out.getvalue().count("warning"), 1)

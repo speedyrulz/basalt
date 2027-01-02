@@ -23,6 +23,7 @@ from serve.engine.media_file import (DataUriHashCache, Media, MediaFile, MediaMa
 from serve.engine.vision_env import (GPU_MODES, VISION_MODES, VISION_USAGE, check_gpu, child_env, engine_args,
                                      gpu_card_name, gpu_list, gpu_text, gpus_in_play, vision_card, vision_env,
                                      vision_item, vision_mode)
+from serve.util.atomic_file import locked
 from serve.util.console import tagged
 
 # Reads of the encoder's pipe have a timeout: a read that never returns would hold the request turn for good.
@@ -165,28 +166,12 @@ def _vision_dir(exe=None) -> Path:
     return Path(tempfile.mkdtemp(prefix="basalt-vision-"))
 
 
-def _locked(path: Path, mode="ab"):
-    """The file, open, and locked until it is closed or this process ends. OSError while another process holds it."""
-    f = open(path, mode)
-    try:
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        f.close()
-        raise
-    return f
-
-
 def _remove_leftovers() -> None:
     """Remove the scratch directories of servers that could not do it themselves: a closed window, a kill, a power cut."""
     for lock in Path(tempfile.gettempdir()).glob("basalt-vision-*.lock"):
         directory = lock.with_suffix("")
         try:
-            with _locked(lock, "r+b"):
+            with locked(lock, "r+b"):
                 shutil.rmtree(directory, ignore_errors=True)
             if not directory.exists():                  # else a file in it is still open: the next start tries again
                 lock.unlink()
@@ -257,7 +242,7 @@ class Vision:
         self._let_go()
         self.dir, lock = directory, Path(f"{directory}.lock")
         try:
-            self._held = _locked(lock)
+            self._held = locked(lock)
         except OSError:                                 # without locks there, a killed server's directory stays
             _unlink_quietly(lock)
 
