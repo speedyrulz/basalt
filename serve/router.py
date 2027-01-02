@@ -216,7 +216,8 @@ class Router(RouterQueue, RouterStatus):
             return
         outcome, slot = self.registry.wait(name, REGISTER_WAIT_S)
         if outcome == FAILED:
-            raise ModelUnavailable(f"{slot.name} did not start: {slot.error}")
+            state = f"{slot.name} did not start"
+            raise ModelUnavailable(f"{state}: {slot.error}", state)
         if outcome == STARTING:
             raise ServerStarting(self.starting_text())
 

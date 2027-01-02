@@ -190,7 +190,7 @@ for (const [file, name] of [["app.js", "console"], ["models.js", "models"], ["mo
 }
 
 // a control reached by keyboard shows the page's outline: no stylesheet takes it away
-for (const f of ["app.css", "monitor_share.css", "chat_bench.css", "buddy.css", "rtl.css", "config.css"]) {
+for (const f of ["app.css", "monitor_share.css", "chat_bench.css", "bench-history.css", "buddy.css", "rtl.css", "config.css"]) {
   const bare = web(f).replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]*:focus-visible[^{}]*\{[^}]*outline:\s*(none|0)[^}]*\}/g);
   assert.equal(bare, null, f);
 }

@@ -247,6 +247,8 @@ class SplitListeners(unittest.TestCase):
         code, _ = _request(self.web_port, "/api/totals-reset", "k3y", "POST", {}, origin)
         self.assertNotEqual(code, 404)
         self.assertEqual(_request(self.api_port, "/api/totals-reset", "k3y", "POST", {}, origin)[0], 404)
+        self.assertEqual(_request(self.web_port, "/api/bench", "k3y")[0], 200)
+        self.assertEqual(_request(self.api_port, "/api/bench", "k3y")[0], 404)
 
     def test_one_socket_serves_both_without_a_web_port(self):
         self.httpd = serve(_service("k3y"), host="127.0.0.1", port=self.api_port)

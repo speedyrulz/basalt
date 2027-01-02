@@ -562,6 +562,9 @@ api-key.doc = {type = "string", default = "none", text = "Require this key on `/
 api-key-file.flag = {value = "FILE", default = "", scope = "command-line", by_hand = true}
 api-key-file.help = "read that key from the first line of FILE, which keeps it out of the process list; command line only"
 api-key-file.doc = {type = "path", default = "none", text = "Read that key from the first line of this file, which keeps it out of the process list. Not with `api-key`. Command line only."}
+keys-file.flag = {value = "FILE", default = "", scope = "command-line", by_hand = true}
+keys-file.help = "the file that holds the named API keys, which can use the models and nothing else (default: <config>.keys.json next to the config); needs --api-key"
+keys-file.doc = {type = "path", default = "`<config>.keys.json` next to the config", text = "File that holds the [named API keys](api-keys.md), which can use the models and nothing else. Active keys in it need `api-key`. With no config file and no `keys-file`, none can be made. Command line only."}
 allowed-host.flag = {value = "NAME", action = "append", by_hand = true}
 allowed-host.help = "also answer to this Host name (repeatable; \"*\" turns the check off)"
 allowed-host.doc = {type = "string, repeatable", default = "none", text = "Also answer to this `Host` name; `\"*\"` turns the check off."}

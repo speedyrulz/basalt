@@ -2,6 +2,7 @@
 /* Bench: the rig's four fixtures (~/tools/bench.sh) run from the browser against the loaded model, then drawn as the Share card.
    One pass. The order is FIXED: conv, struct, prose,
    prefill. The drafter's proposal width carries state across requests, so a reordered or single-fixture run is not comparable.
+   The server keeps each finished run (POST api/bench); bench-history.js shows them.
    The pure parts (payloads, filler, report math, timings) are exported for node; BTBench.open(rig) is the panel. */
 
 const BENCH_ORDER = ["conv", "struct", "prose", "prefill"];
@@ -11,6 +12,7 @@ const BENCH_PROMPTS = {
   prose: "Write an essay on the Odyssey.",
 };
 const BENCH_PARAMS = { conv: [1200, 0.6], struct: [8192, 0], prose: [1200, 0.6] };
+const BENCH_REV = 1;                // goes up with every change of the prompts, their order or their limits: older runs then no longer compare
 const BENCH_FILLER_CHARS = 32700;   // ~16.7k Qwen tokens, the size bench.sh reads from /etc/services
 
 const benchPayload = (id, model) => ({ model, messages: [{ role: "user", content: BENCH_PROMPTS[id] }],
@@ -59,7 +61,7 @@ function benchTimings(resp, wallMs) {
 const benchRow = (id, T) => id === "prefill" ? { tps: T.promptTps, n: T.promptN, est: T.est }
   : { tps: T.tps, n: T.n, acc: T.spec ? T.spec.acc : null, len: T.spec ? T.spec.len : null, est: T.est };
 
-if (typeof module !== "undefined") module.exports = { BENCH_ORDER, BENCH_PROMPTS, BENCH_PARAMS, benchPayload, benchFiller, benchPrefillPayload, benchBody, benchSpec, benchTimings, benchRow };
+if (typeof module !== "undefined") module.exports = { BENCH_REV, BENCH_ORDER, BENCH_PROMPTS, BENCH_PARAMS, benchPayload, benchFiller, benchPrefillPayload, benchBody, benchSpec, benchTimings, benchRow };
 
 const BTBench = (typeof document === "undefined") ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p);
@@ -86,21 +88,23 @@ const BTBench = (typeof document === "undefined") ? null : (function () {
     const phase = run && run.active ? t("bench.measuring") : "";
     const act = run && run.active ? `<button type="button" class="btn q" id="bn-cancel">${esc(t("bench.cancel"))}</button>`
       : `<button type="button" class="btn" id="bn-run"${r ? "" : ' aria-disabled="true"'}>${esc(t("bench.run"))}</button>`;
+    const past = run && run.active ? "" : `<button type="button" class="btn q" id="bn-hist">${esc(t("benchHistory.open"))}</button>`;
     const msg = run && run.msg ? t(run.msg.key, run.msg.params) : !r ? t("bench.noModel") : run && run.active ? phase : "";
     return `<div class="bnp" role="dialog" aria-modal="true" aria-label="${esc(t("topbar.bench"))}" tabindex="-1">`
       + `<div class="bh"><h2>${esc(t("bench.title"))}</h2><button type="button" class="xb" id="bn-close" aria-label="${esc(t("topbar.close"))}">${ICON_CLOSE}</button></div>`
       + `<dl class="bm"><dt>${esc(t("bench.model"))}</dt><dd>${esc(rig.model || "-")}</dd><dt>${esc(t("bench.gpu"))}</dt><dd>${esc(rig.gpu || "-")}</dd></dl>`
       + `<p class="bi">${esc(t("bench.intro"))}</p><div class="bt">${BENCH_ORDER.map(rowHtml).join("")}</div>`
-      + `<div class="bf"><p class="bs" id="bn-msg" role="status">${esc(msg)}</p>${act}</div></div>`;
+      + `<div class="bf"><p class="bs" id="bn-msg" role="status">${esc(msg)}</p>${past}${act}</div></div>`;
   }
   function draw() {
     if (!host) return;
     const f = document.activeElement, id = f && host.contains(f) ? f.id : "";
     host.innerHTML = panel();
     host.querySelector("#bn-close").onclick = close;
-    const go = host.querySelector("#bn-run"), no = host.querySelector("#bn-cancel");
+    const go = host.querySelector("#bn-run"), no = host.querySelector("#bn-cancel"), past = host.querySelector("#bn-hist");
     if (go) go.onclick = start;
     if (no) no.onclick = cancel;
+    if (past) past.onclick = () => { close(); BTBenchHistory.open(getRig().model); };
     const el = id && host.querySelector("#" + id);
     if (el) el.focus(); else if (!f || !host.contains(f)) host.querySelector(".bnp").focus();
   }
@@ -139,7 +143,7 @@ const BTBench = (typeof document === "undefined") ? null : (function () {
     if (!rig.ready) return;
     if (rig.busy) { run = { active: false, rows: Object.fromEntries(BENCH_ORDER.map(i => [i, { state: "pending" }])), msg: { key: "bench.waitIdle" } }; draw(); return; }
     const me = run = { active: true, ctl: new AbortController(), msg: "", rows: {} };
-    const results = {};
+    const results = {}, t0 = performance.now();
     try {
       for (const id of BENCH_ORDER) me.rows[id] = { state: "pending" };
       for (const id of BENCH_ORDER) {
@@ -159,10 +163,24 @@ const BTBench = (typeof document === "undefined") ? null : (function () {
     const result = { model: rig.model, gpu: rig.gpu, cpu: rig.cpu, build: rig.build, rows: results, at: Date.now() };
     save(result);
     show(result);
+    await store(result, (performance.now() - t0) / 1000);
+  }
+  // the server keeps the run and says how it compares; the card is up by then, and its note says which of the two happened
+  async function store(result, took) {
+    const k = key();
+    try {
+      const r = await fetch("api/bench", { method: "POST", headers: { "Content-Type": "application/json", ...(k ? { Authorization: `Bearer ${k}` } : {}) },
+        body: JSON.stringify({ model: result.model, rev: BENCH_REV, took_s: took, rows: result.rows }) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      result.compare = (await r.json()).compare;
+    } catch (_) { result.compare = { status: "not_kept" }; }
+    save(result);
+    BTShare.redrawNote();
   }
   function show(result) {
     close();
-    BTShare.open({ bench: result, model: result.model, gpu: result.gpu, cpu: result.cpu, build: result.build, again: () => open(getRig, true) });
+    BTShare.open({ bench: result, model: result.model, gpu: result.gpu, cpu: result.cpu, build: result.build, again: () => open(getRig, true),
+      said: () => result.compare ? BTBenchHistory.say(result.compare) : "", history: () => BTBenchHistory.open(result.model) });
   }
   function open(rigFn, fresh) {
     close();
