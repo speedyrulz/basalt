@@ -174,7 +174,7 @@
 #chat .svo { flex: 1; min-width: 0; display: grid; gap: 5px; padding: 10px 6px 10px 0; text-align: start; }
 #chat .svt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 14px/1.3 var(--font-sans); color: var(--fg); }
 #chat .svi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 11.5px/1.3 var(--font-mono); color: var(--fg-3); }
-#chat .svi.er { color: var(--err); }
+#chat .svi.er { color: var(--err); font-family: var(--font-sans); white-space: normal; }
 #chat div.svo .svt { color: var(--fg-3); }
 #chat button.svo:hover .svt, #chat li.on .svt { color: var(--accent); }
 #chat .svo:focus-visible { outline-offset: -2px; }

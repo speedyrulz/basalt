@@ -75,13 +75,15 @@ const BTSaved = (function () {
   const on = () => { try { return localStorage.getItem(FLAG) === "on"; } catch (_) { return false; } };
   const newId = () => [...crypto.getRandomValues(new Uint32Array(4))].map(n => n.toString(36)).join("-");      // randomUUID needs https
   // writes the chat over its record at `at` ({ id, rev }, empty for a new one). A record another tab wrote since stays, and this one becomes a
-  // chat of its own; a deleted one is not brought back. The switch is read inside the transaction, so nothing follows a "delete all" in another tab
+  // chat of its own; a deleted one is not brought back. One that says the same already keeps its rev, so that no other tab takes it for news.
+  // The switch is read inside the transaction, so nothing follows a "delete all" in another tab
   const put = (at, msgs, model) => tx("readwrite", (chats, bodies, done) => {
-    const r = chats.get(at.id || "");
-    r.onsuccess = () => {
-      const had = r.result;
+    const r = chats.get(at.id || ""), b = bodies.get(at.id || "");
+    b.onsuccess = () => {
+      const had = r.result, old = b.result && b.result.msgs;
       if (!on()) return done({ off: true });
       if (at.id && !had) return done({ gone: true });
+      if (had && old && old.length === msgs.length && JSON.stringify(old) === JSON.stringify(msgs)) return done({ id: had.id, rev: had.rev });
       const same = !!had && had.rev === at.rev, id = same ? at.id : newId(), rev = same ? at.rev + 1 : 1, now = Date.now();
       chats.put({ id, rev, title: titleOf(msgs), model, created: same ? had.created : now, updated: now });
       bodies.put({ id, msgs });
@@ -98,9 +100,11 @@ const BTSaved = (function () {
     const h = chats.get(id), b = bodies.get(id);
     b.onsuccess = () => { if (h.result) done({ msgs: clean(b.result && b.result.msgs), rev: h.result.rev }); };
   });
+  // letters alike whatever their case and marks; the Turkish dotless i is an i too, as its capital can't be told from the plain one
+  const fold = s => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\u0131/g, "i");
   // the ids of the chats with `words` in a message or a picture's name, one body in memory at a time; `live` false ends it early
   const find = (words, live) => tx("readonly", (_, bodies, done) => {
-    const q = words.toLowerCase(), ids = [], has = s => s.toLowerCase().includes(q);
+    const q = fold(words), ids = [], has = s => fold(s).includes(q);
     const r = bodies.openCursor();
     r.onsuccess = () => {
       const c = r.result;
@@ -140,35 +144,40 @@ const BTSaved = (function () {
   const PANEL = `<section class="svd" tabindex="-1" data-i18n-aria-label="saved.title" hidden><div class="svs">`
     + `<button type="button" class="svw" role="switch" aria-checked="false" aria-describedby="sv-note" data-sv="keep"><span data-i18n="saved.keep"></span><i aria-hidden="true"></i></button>`
     + `<p id="sv-note" data-i18n="saved.note"></p>`
-    + `<div class="svq" role="group" aria-labelledby="sv-ask" hidden><p id="sv-ask" data-i18n="saved.ask"></p><button type="button" class="btn sm q del" data-sv="wipe" data-i18n="saved.deleteAll"></button><button type="button" class="btn sm q" data-sv="leave" data-i18n="saved.leave"></button></div></div>`
+    + `<div class="svq" role="group" tabindex="-1" aria-labelledby="sv-ask" hidden><p id="sv-ask" data-i18n="saved.ask"></p><button type="button" class="btn sm q del" data-sv="wipe" data-i18n="saved.deleteAll"></button><button type="button" class="btn sm q" data-sv="leave" data-i18n="saved.leave"></button></div></div>`
     + `<input type="search" autocomplete="off" data-i18n-aria-label="saved.search" data-i18n-placeholder="saved.search">`
     + `<p class="svm" role="status"></p><p class="svh" role="status"></p><ul class="svl"></ul><div class="svf"><span class="svc"></span><button type="button" class="btn sm q del" data-sv="all"></button></div></section>`;
   const ALL = {};                                     // stands for every chat where a row stands for one
-  /* `chat`: the conversation on screen, { msgs, at, model }; `open`: puts another in its place; `changed`: called when problem() may say
-     something else or `at` was written */
+  /* `chat`: the conversation on screen, { msgs, at, model, busy }, with `at` { id, rev, n } its record and how many of the
+     messages that holds, and `busy` while a reply is under way; `open`: puts another in its place; `changed`: called when problem() may say something
+     else or `at` was written */
   function panel(root, { t, chat, open, changed }) {
     const part = s => root.querySelector(s), box = part(".svd"), rowsEl = part(".svl"), field = part(".svd input"), ask = part(".svq");
     let shown = false, rows = [], hits = null, fault = null;      // hits: the ids the search found; fault: why the store can't be read
-    let armed = null, timer = 0, said = null, trouble = null, work = Promise.resolve(), turn = 0, wait = 0;
+    let armed = null, step = "", timer = 0, said = null, trouble = null, work = Promise.resolve(), writes = 0, turn = 0, wait = 0;
     const when = c => BTI18N.date(c.updated, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
     const name = c => c.bad ? t("saved.bad") : c.title;
+    const problem = () => trouble && trouble.at === chat().at ? t(...trouble.what) : "";
+    // the store has the conversation, or gets the rest of it with the write or the reply under way
+    const safe = ({ msgs, at, busy }) => !!at.id && (at.n === msgs.length || (busy || writes > 0) && on() && !(trouble && trouble.at === at && trouble.what[0] !== "saved.forked"));
     const seen = () => hits ? rows.filter(c => !c.bad && hits.includes(c.id)) : rows;
     function row(c, i) {
       const label = (key, k) => { const s = esc(t(key, { title: PICS.named([name(c)]) })); return `data-sv="${k}" data-i="${i}" data-k="sv-${k}-${i}" aria-label="${s}" title="${s}"`; };
-      const text = `<span class="svt" dir="auto">${esc(name(c))}</span>` + (armed === c ? `<span class="svi er">${esc(t("saved.sure"))}</span>` : c.bad ? "" : `<span class="svi">${esc([when(c), c.model].filter(Boolean).join(" · "))}</span>`);
+      const del = armed === c && step === "del";
+      const text = `<span class="svt" dir="auto">${esc(name(c))}</span>` + (armed === c ? `<span class="svi er">${esc(t(del ? "saved.sure" : "saved.replace"))}</span>` : c.bad ? "" : `<span class="svi">${esc([when(c), c.model].filter(Boolean).join(" · "))}</span>`);
       return `<li${c.id === chat().at.id ? ' class="on"' : ""}>` + (c.bad ? `<div class="svo">${text}</div>`
         : `<button type="button" class="svo" data-sv="open" data-i="${i}" data-k="sv-open-${i}"${c.id === chat().at.id ? ' aria-current="true"' : ""}>${text}</button><button type="button" class="svb" ${label("saved.export", "export")}>${DOWN}</button>`)
-        + `<button type="button" class="svb del${armed === c ? " armed" : ""}" ${label(armed === c ? "saved.again" : "saved.delete", "del")}>${BIN}</button></li>`;
+        + `<button type="button" class="svb del${del ? " armed" : ""}" ${label(del ? "saved.again" : "saved.delete", "del")}>${BIN}</button></li>`;
     }
     const say = (...what) => { said = what[0] ? what : null; draw(); };
     function draw() {
       if (!shown) return;
       const keep = part('[data-sv="keep"]'), all = part('[data-sv="all"]'), now = seen(), line = said || fault;
       keep.setAttribute("aria-checked", String(on())); keep.setAttribute("aria-disabled", String(!!fault && !on()));
-      const text = line ? t(...line) : "", m = part(".svm");
+      const text = line ? t(...line) : problem(), m = part(".svm");
       if (m.textContent !== text) m.textContent = text;
       // the row itself says it where it is seen: a line above the list would move the button from under the second press
-      part(".svh").textContent = !armed ? "" : armed === ALL ? t("saved.againAll") : t("saved.again", { title: PICS.named([name(armed)]) });
+      part(".svh").textContent = !armed ? "" : armed === ALL ? t("saved.againAll") : step === "open" ? t("saved.replace") : t("saved.again", { title: PICS.named([name(armed)]) });
       field.hidden = !rows.length; part(".svf").hidden = !rows.length || !!hits || !ask.hidden;      // beside results, "all" would be read as those
       keepFocus(rowsEl, () => { rowsEl.innerHTML = now.map(row).join("") || (fault ? "" : `<li class="nil">${esc(t(hits ? "saved.noMatch" : "saved.none"))}</li>`); });
       part(".svc").textContent = t("saved.count", { n: BTI18N.num(rows.length, 0) });
@@ -183,22 +192,24 @@ const BTSaved = (function () {
       rows = next; hits = ids; fault = bad; draw();
     }
     function disarm() { clearTimeout(timer); armed = null; }
-    // a deletion takes a second press within four seconds
-    function sure(what) {
-      const yes = armed === what;
+    // a deletion, and opening a chat over one that is not saved, take a second press within four seconds
+    function sure(what, k) {
+      const yes = armed === what && step === k;
       disarm();
       if (yes) return true;
-      armed = what; timer = setTimeout(() => { disarm(); draw(); }, 4000);
+      armed = what; step = k; timer = setTimeout(() => { disarm(); draw(); }, 4000);
       say();
       return false;
     }
+    // the chat on screen has lost its record: said at once, as a reload may bring nothing back
+    function lost(at) { at.n = 0; if (on()) trouble = { at, what: ["saved.gone"] }; changed(); }
     async function wipe() {
-      try { await clear(); ask.hidden = true; said = null; } catch (e) { said = why(e); }
+      try { await clear(); ask.hidden = true; said = null; if (chat().at.id) lost(chat().at); } catch (e) { said = why(e); }
       await refresh(); box.focus();
     }
     async function drop(c) {
       const i = seen().indexOf(c);
-      try { await remove(c.id); said = null; } catch (e) { said = why(e); }
+      try { await remove(c.id); said = null; if (c.id === chat().at.id) lost(chat().at); } catch (e) { said = why(e); }
       await refresh();
       const left = rowsEl.querySelectorAll('[data-sv="del"]');      // the focus goes on to the chat beside it
       (left[Math.min(i, left.length - 1)] || box).focus();
@@ -211,11 +222,19 @@ const BTSaved = (function () {
       } catch (e) { say(...why(e)); }
       return null;
     }
+    // opening another chat would lose the one on screen
+    async function loose() {
+      await work;
+      const all = await list().catch(() => []), now = chat();
+      return now.msgs.length > 0 && !(safe(now) && all.some(c => c.id === now.at.id && !c.bad));
+    }
     async function take(c) {
       const got = await get(c), at = chat().at;
       if (!got || !shown) return;
+      const other = c.id !== at.id || got.rev !== at.rev;      // the one on screen stays, and a reply under way goes on
+      if (other && await loose() && !sure(c, "open") || !shown) return;
       show(false);
-      if (c.id !== at.id || got.rev !== at.rev) open(got.msgs, { id: c.id, rev: got.rev });      // the one on screen stays, and a reply under way goes on
+      if (other) open(got.msgs, { id: c.id, rev: got.rev, n: got.msgs.length });
     }
     async function save(c) {
       const got = await get(c);
@@ -227,30 +246,39 @@ const BTSaved = (function () {
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     }
     // the switch. Off stops the saving at once and then asks about what is there; on saves the chat on screen too
-    function flip() {
+    async function flip() {
       disarm();
       const now = !on();
       if (now && fault) return say();
       try { if (now) localStorage.setItem(FLAG, "on"); else localStorage.removeItem(FLAG); } catch (e) { return say(...why(e)); }
-      ask.hidden = now || !rows.length;
+      ask.hidden = true;
       const c = chat();
-      if (now) keep(c.msgs, c.at, c.model, true);
+      if (now) keep(c.msgs, c.at, c.model, true); else trouble = null;
       say(); changed();
+      if (now) return;
+      await work;
+      let some = false;
+      try { some = (await list()).length > 0; } catch (_) { said = ["saved.remain"]; }
+      if (on() || !shown) return;
+      ask.hidden = !some; draw();
+      if (some && box.contains(document.activeElement)) ask.focus();      // which reads the question out
     }
     // stores the conversation `msgs`, which goes on at `at`; `anew`: also when its record was deleted. One write after the other
     function keep(msgs, at, model, anew) {
-      const copy = clean(msgs);
+      const copy = clean(msgs), n = chat().busy ? 0 : msgs.length;      // a reply under way is not held yet
+      if (!on()) trouble = null;
       if (!on() || !copy || !copy.length) return work;
+      writes++;
       return work = work.then(async () => {
         try {
           let r = await put(at, copy, model);
           if (r.gone && anew) r = await put({}, copy, model);
           if (r.off) return;
-          if (!r.gone) { at.id = r.id; at.rev = r.rev; }
+          if (!r.gone) Object.assign(at, { id: r.id, rev: r.rev, n });
           // that it became a second chat is said until the next message
           if (r.gone || r.forked) trouble = { at, what: [r.gone ? "saved.gone" : "saved.forked"] };
           else if (!trouble || trouble.what[0] !== "saved.forked" || copy.at(-1).role === "user") trouble = null;
-        } catch (e) { trouble = { at, what: why(e) }; }
+        } catch (e) { trouble = on() ? { at, what: why(e) } : null; } finally { writes--; }
         changed();
         if (shown) await refresh();
       });
@@ -268,20 +296,33 @@ const BTSaved = (function () {
       if (k === "keep") flip();
       else if (k === "wipe") wipe();
       else if (k === "leave") { ask.hidden = true; draw(); part('[data-sv="keep"]').focus(); }
-      else if (k === "all") { if (sure(ALL)) wipe(); }
+      else if (k === "all") { if (sure(ALL, k)) wipe(); }
       else if (k === "open") take(c);
       else if (k === "export") save(c);
-      else if (k === "del" && sure(c)) drop(c);
+      else if (k === "del" && sure(c, k)) drop(c);
     });
     field.addEventListener("input", () => { clearTimeout(wait); wait = setTimeout(refresh, 150); });
-    window.addEventListener("storage", e => { if (shown && e.key === FLAG) { ask.hidden = true; draw(); } });     // flipped in another tab
+    window.addEventListener("storage", e => {      // flipped in another tab
+      if (e.key !== FLAG) return;
+      if (!on()) trouble = null;
+      ask.hidden = true; changed(); draw();
+    });
     return {
       keep, show, draw, shown: () => shown,
       // Escape: a search is emptied first, then the panel shuts; false when there is neither
       back() { if (!shown) return false; if (field.value) { field.value = ""; refresh(); } else show(false); return true; },
-      // the conversation on screen is stored, all but what problem() says
-      holds: () => on() && !!chat().at.id,
-      problem: () => trouble && on() && trouble.at === chat().at ? t(...trouble.what) : "",
+      // the messages stored at `at`, for a tab that kept only that; [] when they can't be read, which problem() tells, and `at` is then a new chat's
+      async load(at) {
+        let what;
+        try {
+          const got = await read(at.id);
+          if (got && got.msgs) { at.rev = got.rev; at.n = got.msgs.length; return got.msgs; }
+          what = [got ? "saved.damaged" : "saved.missing"];
+        } catch (e) { what = why(e); }
+        delete at.id; trouble = { at, what };
+        return [];
+      },
+      holds: () => safe(chat()), problem,
     };
   }
   return { clean, titleOf, markdown, put, list, read, find, remove, clear, why, panel, BUTTON, PANEL, FLAG };

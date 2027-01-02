@@ -365,13 +365,18 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   const get = k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } };
   // false when the value is over what the browser keeps; private mode keeps nothing and is no news
   const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (e) { return e.name !== "QuotaExceededError"; } return true; };
-  let S = { msgs: [], saved: {}, think: true, ctx: false, open: false };      // saved: the record this conversation is stored at, { id, rev }
+  // saved: the record this conversation is stored at, { id, rev, n }; away: its messages are there alone and not read yet
+  let S = { msgs: [], saved: {}, away: false, think: true, ctx: false, open: false };
   try { Object.assign(S, JSON.parse(get(KEY) || "{}")); } catch (_) { /* a damaged copy starts fresh */ }
   if (!Array.isArray(S.msgs)) S.msgs = [];
   S.ctx = S.ctx === true;
   S.open = false;                                 // a load or refresh never opens the drawer
-  let kept = true;                                // the last save held the whole conversation
-  const save = () => { kept = put(KEY, JSON.stringify({ ...S, msgs: CHAT_PICS.stored(S.msgs) })); if (root) note(); };
+  let kept = true;                                // a reload brings the whole conversation back
+  // one over what the tab can keep leaves only its place among the saved chats; one that is not there leaves the last copy that fitted
+  const save = () => {
+    kept = put(KEY, JSON.stringify({ ...S, msgs: CHAT_PICS.stored(S.msgs) })) || !!saved?.holds() && put(KEY, JSON.stringify({ ...S, msgs: [], away: true }));
+    if (root) note();
+  };
   let root, log, ta, pics, saved, ctl = null, streaming = false, streamingSalty = false;
   let sending = "";       // the model a reply under way goes to: every round of it names this one, whatever loads meanwhile
   let picking = false;    // the header's model menu is open
@@ -814,13 +819,13 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   }
 
   // the line under the field: why a press on Send did nothing, else which pictures were not added, else how to go on when the server
-  // took none of a request with pictures, else why the chat is not among the saved ones, else, when it is not, that a reload would not
+  // took none of a request with pictures, else why the chat is not among the saved ones, else that a reload would not
   // bring the conversation back, else that the model gets none of the pictures
   let blocked = "";
   function note(key = blocked) {
     blocked = key;
     const el = root.querySelector(".cno"), held = S.msgs.some(CHAT_PICS.held), last = S.msgs.at(-1);
-    const text = key ? t(key) : pics.problem() || (held && last.reads && last.error && !last.stats ? t("chat.imgFailed") : saved.problem() || (!kept && !saved.holds() ? t("chat.notKept")
+    const text = key ? t(key) : pics.problem() || (held && last.reads && last.error && !last.stats ? t("chat.imgFailed") : saved.problem() || (!kept ? t("chat.notKept")
       : noPics() === "chat.imgNoVision" && (pics.count() || held) ? t("chat.imgOmitted") : ""));
     if (el.textContent !== text) el.textContent = text;
   }
@@ -830,6 +835,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     if (!text && !pics.count()) return;
     if (!model) { note(noModel()); return; }
     if (pics.busy()) { note("chat.imgBusy"); return; }
+    if (S.away) { note("saved.loading"); return; }
     note(""); sending = model;
     const reads = !noPics(), images = pics.send();
     S.msgs.push({ role: "user", content: text, ...(images.length ? { images } : {}) }); ended = false;
@@ -844,7 +850,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       exec: c => runTool(c, signal), change: () => draw(),
       capText: t("chat.toolsCap"), failText: e => t("chat.failed", { error: e.message }) });
     streaming = false; streamingSalty = false; ctl = null; ended = S.msgs === msgs;
-    save(); saved.keep(msgs, at, model); chrome(); draw();
+    saved.keep(msgs, at, model); save(); chrome(); draw();
   }
 
   function resize() { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`; ta.style.overflowY = ta.scrollHeight > 160 ? "auto" : "hidden"; }
@@ -856,7 +862,13 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); } else { buddy(); if (held) document.querySelector('#top [data-k="chat"]')?.focus(); }
   }
   // another conversation in this one's place: an empty one, or a saved one that goes on at its record
-  function start(msgs, at) { ctl?.abort(); ended = false; S.msgs = msgs; S.saved = at; cost = 0; atEnd = true; if (saved.shown()) saved.show(false); save(); chrome(); draw(); ta.focus(); }
+  function start(msgs, at) { ctl?.abort(); ended = false; S.msgs = msgs; S.saved = at; S.away = false; cost = 0; atEnd = true; if (saved.shown()) saved.show(false); save(); chrome(); draw(); ta.focus(); }
+  // after a reload: the messages of a chat too long for the tab, unless another took its place meanwhile
+  async function comeBack() {
+    const at = S.saved, msgs = await saved.load(at);
+    if (S.saved !== at || !S.away) return;
+    S.msgs = msgs; S.away = false; save(); note(""); chrome(); draw();
+  }
   function newChat() { put(DRAFT, ""); ta.value = ""; pics.clear(); resize(); start([], {}); }
 
   function build() {
@@ -872,7 +884,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     BTI18N.apply(root);
     log = root.querySelector(".clog"); ta = root.querySelector("textarea");
     pics = CHAT_PICS.panel(root, { t, refuse: noPics, changed: () => { note(""); usage(); } });
-    saved = CHAT_SAVED.panel(root, { t, chat: () => ({ msgs: S.msgs, at: S.saved, model: sending || target() }), open: start, changed: save });
+    saved = CHAT_SAVED.panel(root, { t, chat: () => ({ msgs: S.msgs, at: S.saved, model: sending || target(), busy: streaming }), open: start, changed: save });
     BTBuddy.attach(root, { log, box: root.querySelector(".cbox"), send: root.querySelector("[data-send]"), bub: root.querySelector(".bub"), tip: nextTip, changed: buddy });
     log.addEventListener("scroll", scrolled, { passive: true });
     ta.value = get(DRAFT) || "";
@@ -923,6 +935,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     document.addEventListener("click", e => { if (picking && !e.composedPath().includes(root.querySelector(".pk"))) { picking = false; header(); } });
     resize();
     probeDocs();
+    if (S.away) comeBack();
   }
   // a language switch: the drawer's words (data-i18n) were re-applied by BTI18N; the controls and the turns redraw from the state
   // held here, so the draft, the messages, the scroll and a reply still streaming stay as they are
