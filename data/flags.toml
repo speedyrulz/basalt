@@ -577,6 +577,9 @@ session-headers.doc = {type = "comma-separated header names", default = "none", 
 max-payload-mib.flag = {value = "MIB", type = "int", default = 256}
 max-payload-mib.help = "the largest request body the server reads, in MiB; a bigger one gets a 413 (default 256)"
 max-payload-mib.doc = {type = "MiB", default = "`256`", text = "Largest request body the server reads; a bigger one gets a 413."}
+responses-store-mib.flag = {value = "MIB", type = "int", default = 0}
+responses-store-mib.help = "keep /v1/responses replies in up to this many MiB of RAM, for previous_response_id, GET and DELETE (default 0: off)"
+responses-store-mib.doc = {type = "MiB", default = "off", text = "Keep `/v1/responses` replies in up to this much RAM, so a request can continue one with `previous_response_id`. Gone after an hour or a restart. [stored responses](stored-responses.md)"}
 debug.flag = {action = "switch", by_hand = true}
 debug.help = "log one line per request and the raw model text after each reply, and the engine's decode-gap warnings (--gap-warnings)"
 debug.doc = {type = "switch", default = "off", text = "One log line per request, and the raw model text."}

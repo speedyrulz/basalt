@@ -60,6 +60,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         watch_done = None                                   # stops this request's disconnect watcher
         cancel = None                                       # set when the client left
         turn = None                                         # this request's router turn
+        held = 0                                            # the bytes this request holds in the response store
         sse_open = False                                    # the stream's headers went out
         live = None                                         # this request's entry in router.live (answer now)
         caller = None                                       # who sent this request (_authorized)
@@ -94,6 +95,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if v:
                     return v
             return None
+
+        def _response_store(self):
+            return shared.response_store
 
         def _pin_session(self) -> bool:
             """Per-request opt-in (`x-session-conversations: 1`): keep this session pinned to a single slot."""
@@ -188,8 +192,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.rfile.raw.deadline = time.monotonic() + HTTP_HEAD_S
 
         def _foreign_page(self) -> bool:
-            """Without an API key, refuse a /v1 or MODEL_PATHS POST from another site's page: its Origin must be
-            allowed (no Origin is fine) and, with one, the body must be JSON."""
+            """Without an API key, refuse a model or stored-response request from another site's page: its Origin must be
+            allowed (no Origin is fine) and, with one, a POST's body must be JSON."""
             origin = self.headers.get("Origin")
             if shared.api_key or not origin:
                 return False
@@ -201,7 +205,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                                  f"web pages of {origin} may not use this server without an API key; start the server with --api-key KEY, "
                                  f"or add the page's host with --allowed-host (or its origin with --cors-origin)"}})
                 return True
-            if not self._is_json_content_type():
+            if self.command == "POST" and not self._is_json_content_type():
                 self._json(415, {"error": {"message": "send application/json"}})
                 return True
             return False
@@ -296,7 +300,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             else:
                 return
             self.send_header("Access-Control-Allow-Origin", allow)
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             # echo the requested headers: "*" does not cover Authorization
             asked = (self.headers.get("Access-Control-Request-Headers") or "").strip()
             if not asked or len(asked) > 4096 or not _CORS_HEADER_RE.fullmatch(asked):
@@ -329,8 +333,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self.wfile.flush()
 
         def _queue_refused(self, e) -> None:
-            """A queue limit's answer, in the shape of the API called: 429 for a full queue, 503 for a wait that ran
-            out; a stream that already sent its keep-alives gets it as its error event."""
+            """The answer of a queue limit, or of the response store with no room for one more conversation, in the shape of
+            the API called: 429 for a full one, 503 for a wait that ran out; a stream that already sent its keep-alives
+            gets it as its error event."""
             full = isinstance(e, QueueFull)
             if request_path(self.path) == "/v1/messages":
                 body = {"type": "error", "error": {"type": "rate_limit_error" if full else "overloaded_error",
@@ -557,6 +562,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             elif path == "/v1/status":
                 if self._authorized():
                     self._v1_status()
+            elif path.startswith("/v1/responses/"):
+                if self._authorized() and not self._foreign_page():
+                    self._stored_response(path)
             elif path in POST_ONLY_PATHS:
                 self._json(405, {"error": {"type": "invalid_request_error",
                                            "message": f"{path} answers a POST, not a GET"}}, headers={"Allow": "POST"})
@@ -566,6 +574,21 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(404, {"error": {"message": "not found"}})
                 elif self._authorized():
                     self._unsupported(family)
+
+        def do_DELETE(self):
+            path = request_path(self.path)
+            served = _serves(path, surface)
+            if served and not self._authorized():
+                return
+            self._drain_body()
+            family = unimplemented_family(path)
+            if served and path.startswith("/v1/responses/"):
+                if not self._foreign_page():
+                    self._stored_response(path)
+            elif served and family is not None:
+                self._unsupported(family)
+            else:
+                self._json(404, {"error": {"message": "not found"}})
 
         @starting_guard
         def do_POST(self):
@@ -660,9 +683,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(200, {"status": "paused"} if result == "paused"
                                 else {"status": "paused", "unload": result})
                     return
-                if path.startswith("/v1/responses/"):        # nothing is stored
-                    self._json(404, responses_error_body("this server keeps no responses (stateless); send the "
-                                                         "whole conversation to POST /v1/responses", code="not_found"))
+                if path.startswith("/v1/responses/"):        # cancel and the like
+                    self._json(404, responses_error_body(f"nothing answers POST {path}: a stored response has GET and DELETE only",
+                                                         code="not_found"))
                     return
                 if path in ("/v1/load", "/v1/unload", "/models/load", "/models/unload"):
                     if req.get("model") is not None:
@@ -882,6 +905,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if self.turn is not None:
                 router.leave(self.turn)
                 self.turn = None
+            if self.held:
+                shared.response_store.release(self.held)
+                self.held = 0
             if self.watch_done is not None:
                 self.watch_done.set()
             if self.live is not None:
