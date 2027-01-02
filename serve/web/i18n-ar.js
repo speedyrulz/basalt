@@ -556,6 +556,7 @@ window.BASALT_LOCALES.ar = {
   "models.delete": "حذف",
   "models.deleteAsk": "حذف {file} من القرص؟",
   "models.deleteAskConfig": "حذف {file} من القرص وإزالته من الإعدادات؟",
+  "models.deleteParts": "هذه الحزمة مقسّمة إلى أجزاء. الملفات التي ستُحذف ({n}): {files}",
   "models.fType": "النوع",
   "models.fContext": "السياق",
   "models.fDrafter": "Drafter",

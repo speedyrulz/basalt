@@ -211,8 +211,8 @@ its row.
   redirects to.
 - **Add to config:** writes a model entry for the pack, by the rules of [changing the config](#changing-the-config). The server loads
   the pack after its next start.
-- **Delete:** after a question that names the file, deletes the pack and its entries in the config. A loaded model has to be unloaded
-  first.
+- **Delete:** after a question that names the file, or every file of a pack in parts, deletes the pack and its entries in the config. A
+  loaded model has to be unloaded first.
 - **Model folder:** where downloads go, by default the folder of the first pack in the config. The page keeps the choice in
   `serve-settings.json` beside the config.
 - **Who can do it:** downloading, deleting and changing the folder work only from the server's own page: with an

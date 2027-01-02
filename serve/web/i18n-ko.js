@@ -13,6 +13,7 @@ window.BASALT_LOCALES.ko = {
   "models.delete": "삭제",
   "models.deleteAsk": "{file} 파일을 디스크에서 삭제할까요?",
   "models.deleteAskConfig": "{file} 파일을 디스크에서 삭제하고 설정에서도 제거할까요?",
+  "models.deleteParts": "이 팩은 여러 부분으로 나뉘어 있습니다. 삭제할 파일({n}개): {files}",
   "models.fType": "유형",
   "models.fContext": "컨텍스트",
   "models.fDrafter": "Drafter",

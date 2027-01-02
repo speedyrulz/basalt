@@ -126,7 +126,8 @@ def _packs(entries, base, model_dir=None, extra=()) -> list[dict]:
         # The server's runtime name for an unaliased entry is the file name (server.py Registry); an unregistered
         # file is only shown until it has a config entry, so it keeps the shorter stem the page displays.
         rows.append({"alias": alias or (path.name if registered else path.stem), "file": path.name,
-                     "path": str(path), "size": pack_size(path), "registered": registered})
+                     "path": str(path), "size": pack_size(path), "files": [p.name for p in pack_files(path)],
+                     "registered": registered})
 
     for entry in entries or []:
         if isinstance(entry, dict):

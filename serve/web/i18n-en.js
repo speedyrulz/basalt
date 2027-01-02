@@ -154,6 +154,7 @@ window.BASALT_LOCALES.en = {
   "models.delete": "Delete",
   "models.deleteAsk": "Delete {file} from disk?",
   "models.deleteAskConfig": "Delete {file} from disk and remove it from the config?",
+  "models.deleteParts": "This pack is in parts. Files that will be deleted ({n}): {files}",
   "models.fType": "Type",
   "models.fContext": "Context",
   "models.fDrafter": "Drafter",

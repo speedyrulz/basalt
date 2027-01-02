@@ -357,7 +357,9 @@ def catalog_routes(router, shared):
             if path is None:
                 return self._json(404, {"error": {"message": f"no pack {pack.name} is in the folders this page scans"}})
             if req.get("confirm") != path.name:
-                raise ValueError(f"confirm: the name of the file to delete, {path.name}")
+                others = [part.name for part in model_catalog.pack_files(path) if part.name != path.name]
+                raise ValueError(f"confirm: the name of the file to delete, {path.name}"
+                                 + (f" (its other parts go with it: {', '.join(others)})" if others else ""))
             try:
                 with claimed(path.parent, path.name):
                     status, body = self._delete_pack(path, entries, base)

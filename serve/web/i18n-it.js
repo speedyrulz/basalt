@@ -154,6 +154,7 @@ window.BASALT_LOCALES.it = {
   "models.delete": "Elimina",
   "models.deleteAsk": "Eliminare {file} dal disco?",
   "models.deleteAskConfig": "Eliminare {file} dal disco e toglierlo dalla configurazione?",
+  "models.deleteParts": "Questo pack è diviso in parti. File che verranno eliminati ({n}): {files}",
   "models.fType": "Tipo",
   "models.fContext": "Contesto",
   "models.fDrafter": "Drafter",

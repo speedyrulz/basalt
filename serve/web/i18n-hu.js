@@ -556,6 +556,7 @@ window.BASALT_LOCALES.hu = {
   "models.delete": "Törlés",
   "models.deleteAsk": "Törli a lemezről: {file}?",
   "models.deleteAskConfig": "Törli a lemezről és eltávolítja a konfigurációból: {file}?",
+  "models.deleteParts": "Ez a csomag több részből áll. Törlendő fájlok ({n}): {files}",
   "models.fType": "Típus",
   "models.fContext": "Kontextus",
   "models.fDrafter": "Drafter",

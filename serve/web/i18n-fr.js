@@ -556,6 +556,7 @@ window.BASALT_LOCALES.fr = {
   "models.delete": "Supprimer",
   "models.deleteAsk": "Supprimer {file} du disque ?",
   "models.deleteAskConfig": "Supprimer {file} du disque et le retirer de la configuration ?",
+  "models.deleteParts": "Ce pack est en plusieurs parties. Fichiers qui seront supprimés ({n}) : {files}",
   "models.fType": "Type",
   "models.fContext": "Contexte",
   "models.fDrafter": "Drafter",

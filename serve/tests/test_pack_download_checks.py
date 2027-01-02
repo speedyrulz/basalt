@@ -345,6 +345,11 @@ class Access(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertIn("Stray-Pack.basalt", got["error"]["message"])
             self.assertTrue(pack.exists())
+        root, tail = pack.parent / "Two-Parts-01.basalt", pack.parent / "Two-Parts-02.basalt"
+        root.write_bytes(b"x"), tail.write_bytes(b"x")
+        self.assertIn("its other parts go with it: Two-Parts-02.basalt",
+                      self.post("/api/model-catalog/delete", {"path": str(root)})[1]["error"]["message"])
+        self.assertTrue(root.exists() and tail.exists())
         with pack_download.claimed(pack.parent, pack.name):
             self.assertEqual(self.post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})[0], 409)
         self.assertTrue(pack.exists())

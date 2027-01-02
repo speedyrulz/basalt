@@ -155,6 +155,7 @@ window.BASALT_LOCALES.tr = {
   "models.delete": "Sil",
   "models.deleteAsk": "{file} diskten silinsin mi?",
   "models.deleteAskConfig": "{file} diskten silinsin ve yapılandırmadan kaldırılsın mı?",
+  "models.deleteParts": "Bu paket parçalı. Silinecek dosyalar ({n}): {files}",
   "models.fType": "Tür",
   "models.fContext": "Bağlam",
   "models.fDrafter": "Drafter",

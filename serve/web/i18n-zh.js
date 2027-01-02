@@ -154,6 +154,7 @@ window.BASALT_LOCALES.zh = {
   "models.delete": "删除",
   "models.deleteAsk": "从磁盘删除 {file}？",
   "models.deleteAskConfig": "从磁盘删除 {file}，并从配置里移除它？",
+  "models.deleteParts": "这个 pack 分成多个部分。将删除以下文件（{n} 个）：{files}",
   "models.fType": "类型",
   "models.fContext": "上下文",
   "models.fDrafter": "Drafter",

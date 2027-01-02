@@ -75,7 +75,7 @@ class Catalog(unittest.TestCase):
         self.assertTrue(rows["Qwen4-35B-A3B"]["configured"])
         self.assertEqual(rows["Qwen4-35B-A3B"]["packs"], [
             {"alias": "Q4", "file": "Qwen4-35B-A3B-NVFP4.basalt", "path": str(self.packs / "Qwen4-35B-A3B-NVFP4.basalt"),
-             "size": 10, "registered": True}])
+             "size": 10, "files": ["Qwen4-35B-A3B-NVFP4.basalt"], "registered": True}])
         self.assertTrue(rows["Qwen3.8-Flash-Next"]["downloaded"])
         self.assertFalse(rows["Qwen3.8-Flash-Next"]["configured"])
         self.assertFalse(rows["Gemma-4-12B"]["downloaded"])
@@ -90,7 +90,7 @@ class Catalog(unittest.TestCase):
         self.assertEqual(rows["Qwen4-35B-A3B"]["packs"], [
             {"alias": "Qwen4-35B-A3B-NVFP4.basalt", "file": "Qwen4-35B-A3B-NVFP4.basalt",
              "path": str(self.packs / "Qwen4-35B-A3B-NVFP4.basalt"),
-             "size": 10, "registered": True}])
+             "size": 10, "files": ["Qwen4-35B-A3B-NVFP4.basalt"], "registered": True}])
         local = {item["file"]: item for item in out["local"]}
         self.assertEqual(local["Other-7B-NVFP4.basalt"]["alias"], "Other-7B-NVFP4")
         self.assertFalse(local["Other-7B-NVFP4.basalt"]["registered"])
@@ -120,6 +120,7 @@ class Catalog(unittest.TestCase):
         row = next(m for m in out["models"] if m["id"] == "Gemma-4-12B")
         self.assertEqual(row["packs"], [{"alias": "G", "file": "Gemma-4-12B-it-01.basalt",
                                          "path": str(self.packs / "Gemma-4-12B-it-01.basalt"), "size": 30,
+                                         "files": ["Gemma-4-12B-it-01.basalt", "Gemma-4-12B-it-02.basalt"],
                                          "registered": True}])
         self.assertTrue(row["downloaded"] and row["configured"])
         self.assertEqual([p["file"] for p in out["local"] if p["file"].startswith("Gemma-4-12B")], [],
@@ -132,7 +133,7 @@ class Catalog(unittest.TestCase):
         row = next(m for m in out["models"] if m["id"] == "Gemma-4-12B")
         self.assertEqual(row["packs"], [{"alias": "G", "file": "Gemma-4-12B-it-Gone.basalt",
                                          "path": str(self.packs / "Gemma-4-12B-it-Gone.basalt"), "size": None,
-                                         "registered": True}])
+                                         "files": [], "registered": True}])
         self.assertFalse(row["downloaded"])
         self.assertTrue(row["configured"], "the config names the pack even though its file is missing")
 

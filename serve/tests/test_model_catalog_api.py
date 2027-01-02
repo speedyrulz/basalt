@@ -6,6 +6,7 @@ import contextlib
 import json
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.request
 from pathlib import Path
@@ -257,7 +258,6 @@ class Api(unittest.TestCase):
             self._restore_config(shared, old)
 
     def test_a_config_save_waits_for_the_pack_deletion_it_would_undo(self):
-        import threading
         from serve import model_catalog
         keep, pack = Path(self.tmp.name) / "Txn-Keep.basalt", Path(self.tmp.name) / "Txn-Pack.basalt"
         keep.write_bytes(b"k" * 10)
@@ -267,13 +267,15 @@ class Api(unittest.TestCase):
         shared.config_editor.cli = ["--config", str(config), "--engine-bin", "engine"]   # a real start's file check
         answer, added = {}, threading.Event()
 
-        def during(path):
-            def add():
-                answer["config"] = self._post("/api/model-catalog/config", {"path": str(pack)})
-                added.set()
-            threading.Thread(target=add, daemon=True).start()
-            answer["blocked"] = not added.wait(0.3)
-            return [path]
+        def add():
+            answer["config"] = self._post("/api/model-catalog/config", {"path": str(pack)})
+            added.set()
+
+        def during(path, real=model_catalog.pack_files):
+            if "blocked" not in answer:              # later calls list the packs for the answer
+                threading.Thread(target=add, daemon=True).start()
+                answer["blocked"] = not added.wait(0.3)
+            return real(path)
 
         try:
             with mock.patch.object(model_catalog, "pack_files", side_effect=during):
@@ -449,7 +451,6 @@ class Api(unittest.TestCase):
                 shared.model_dir = old_dir
 
     def test_a_folder_change_and_a_download_start_do_not_race(self):
-        import threading
         from serve import model_catalog, pack_download
         shared = self.httpd.router.shared
         old_dir = getattr(shared, "model_dir", None)
@@ -518,7 +519,6 @@ class Api(unittest.TestCase):
                 shared.__dict__.pop("model_dir", None)
 
     def test_a_blocked_pack_lookup_does_not_hold_the_download_routes(self):
-        import threading
         import time
         from serve import pack_download
         shared = self.httpd.router.shared

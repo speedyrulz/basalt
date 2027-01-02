@@ -5,7 +5,7 @@
    /api/model-catalog/downloads for the progress, pauses through /api/model-catalog/download/pause and resumes or
    cancels through /api/model-catalog/download/resume|cancel. A pack on disk joins the --config file through
    /api/model-catalog/config (the next start loads it) and is deleted through /api/model-catalog/delete once the
-   console's dialog, which names the file, is confirmed — with the config's entries that name it. It registers
+   console's dialog, which names the pack's files, is confirmed — with the config's entries that name it. It registers
    with shell.js like the other views: start() fetches and polls while the page is shown, stop() ends the polls, and
    state() takes the top bar's stream to mark the packs that are loaded. */
 (globalThis.BTViews ??= {}).models = (() => {
@@ -451,8 +451,10 @@ async function requestDelete(path) {
   if (!path || deleting.has(path)) return;
   const pack = findPack(path), spot = focusSpot();
   if (!pack) return;
+  const files = pack.files || [];
   const yes = await BTViews.console.confirm({ title: pack.registered ? "models.deleteAskConfig" : "models.deleteAsk",
-    yes: "models.delete", no: "models.cancel", params: { file: pack.file } });
+    note: files.length > 1 ? "models.deleteParts" : null, yes: "models.delete", no: "models.cancel",
+    params: { file: pack.file, n: int(files.length), files: files.join(", ") } });
   focusBack(spot, true);
   if (!yes) return;
   deleting.add(path);

@@ -466,6 +466,16 @@ async function main() {
     await tick(); await tick();
     assert.equal(state.ask.title, "models.deleteAskConfig", "a pack the config names asks for its config entry too");
     assert.ok(!state.urls.includes("api/model-catalog/delete"), "declining that dialog deletes nothing either");
+    assert.ok(!state.ask.note, "a pack in one file is named by the title alone");
+    const two = catalog(), parts = ["Gamma-OLD-01.basalt", "Gamma-OLD-02.basalt"];
+    Object.assign(two.models[2].packs[0], { file: parts[0], path: M + parts[0], files: parts });
+    const inParts = boot(); inParts.state.answer = { status: 200, body: two }; inParts.state.confirmYes = false;
+    inParts.view.start(); await tick();
+    inParts.els.grid.click({ target: { closest: () => ({ getAttribute: n => ({ "data-act": "delete", "data-path": M + parts[0] })[n] }) } });
+    await tick();
+    assert.equal(inParts.state.ask.note, "models.deleteParts", "a pack in parts says that all its files go");
+    assert.deepEqual([inParts.state.ask.params.n, inParts.state.ask.params.files], ["2", parts.join(", ")], "and names them");
+    inParts.view.stop();
     state.confirmYes = true;
     state.deleteAnswer = { status: 409, body: { error: { message: "Gamma is loaded: unload it first" } } };
     clickPack("delete", M + "Gamma-OLD.basalt");

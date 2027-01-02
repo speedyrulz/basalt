@@ -154,6 +154,7 @@ window.BASALT_LOCALES.ru = {
   "models.delete": "Удалить",
   "models.deleteAsk": "Удалить {file} с диска?",
   "models.deleteAskConfig": "Удалить {file} с диска и убрать из конфигурации?",
+  "models.deleteParts": "Этот pack состоит из частей. Будут удалены файлы ({n}): {files}",
   "models.fType": "Тип",
   "models.fContext": "Контекст",
   "models.fDrafter": "Drafter",
