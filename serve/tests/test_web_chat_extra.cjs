@@ -44,6 +44,7 @@ module.exports = async function runExtra(bootChat) {
     h.ta.value = "first"; h.click(["data-send"]); await settle();
     h.ta.value = "second"; h.click(["data-send"]); await settle();
     assert.equal(bodies.length, 2);
+    assert.deepEqual(bodies.map(b => b.priority), [-1, -1], "a chat message goes before background requests");
     assert.deepEqual(bodies[1].messages, [
       { role: "user", content: "first" },
       { role: "assistant", content: "ans 1", reasoning_content: "step 1" },

@@ -36,6 +36,8 @@ fresh; a conversation over the few megabytes a browser keeps says so, and a relo
   thinking folds into a Thinking row above the answer.
 - **Salty on or off:** the console's assistant (below). Off, a request carries no system message and no tools, only the
   conversation's user and assistant text.
+- **Priority:** its requests carry `priority: -1`, so a message goes ahead of other programs' waiting requests and may use a slot
+  [kept for urgent ones](running.md#request-priority). The Benchmark tab's requests carry none.
 - **Reply statistics:** when the server reports the prompt size, the line under the reply shows input and output tokens
   for the last request, alongside the generation rate and time to first token.
 - **The context meter:** `~used / context`, a rough estimate from the characters of the conversation, the draft and, with

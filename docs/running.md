@@ -162,6 +162,11 @@ be smaller than `--max-running`.
 - If the start gets fewer slots than asked, at least one slot still takes every request.
 - With a replica on each card, both numbers count per card. N must be smaller than the smallest `--max-running`.
 
+For a chat beside background agents, start with `--max-running 2 --priority-slots 1`. The agents send no priority and share one
+slot; the other is free for the chat, as the [console's](console.md#the-chat) requests have priority -1. Without a kept slot, a chat
+message goes ahead of the waiting requests but still waits for a running one to end. Any client can send a negative number: a
+[named key](configuration/api-keys.md#priority) keeps an agent from it.
+
 ## The console log
 
 Every line starts with `[server]`. Values are `key=value`. Start-up prints a legend, a line per model, `ready`, `loaded`, `kv`, `slots`.
