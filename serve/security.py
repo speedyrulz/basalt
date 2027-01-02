@@ -335,6 +335,12 @@ def may_save(client_address, headers, api_key: str, names=()) -> bool:
     return own_page(headers) and may_edit(client_address, headers, api_key, names)
 
 
+def may_store(client_address, headers, api_key: str) -> bool:
+    """Whether a request may fill the server's disk or delete a model file: only from the server's own page, by whoever has
+    the key and, where there is none, only on this machine. A private network, which may_save() lets in, is not enough."""
+    return own_page(headers) and (bool(api_key) or not _elsewhere(client_address, headers))
+
+
 def on_this_machine(client_address, headers) -> bool:
     """Whether a request is from the server's own page in a browser on this machine, key or not."""
     return own_page(headers) and not _elsewhere(client_address, headers)
