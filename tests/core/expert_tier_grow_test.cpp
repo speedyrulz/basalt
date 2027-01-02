@@ -249,12 +249,12 @@ int main() {
     // The tiny tiers below reserve all but their target base from device_memory(). On a shared
     // pool the default RAM floor would be charged on top, leaving no room even for one slot.
     platform::set_ram_reserve(0);
-    auto open_with_ext = [&](core::ExpertTier& tier, int dev, bool keep_homes) -> bool {
+    auto open_with_ext = [&](core::ExpertTier& tier, int dev, bool keep_homes, int base = kBaseTarget) -> bool {
         CHECK(cudaSetDevice(dev) == cudaSuccess);
         uint64_t free_b = 0, total_b = 0;
         std::string why;
         if (!core::device_memory(-1, free_b, total_b, why)) return false;
-        const uint64_t base_room = (uint64_t) kBaseTarget * one_each + one_each / 2;
+        const uint64_t base_room = (uint64_t) base * one_each + one_each / 2;
         if (free_b <= base_room + (uint64_t) kTotalTarget * one_each) return false;
         core::ExpertTier::Reserve res;
         if (keep_homes) res.homes = free_b - base_room;
@@ -401,6 +401,35 @@ int main() {
         CHECK(!tier.reclaim(err, /*restore=*/true, &no_room));
         CHECK(!fail_bulk_sync && !no_room && !err.empty());
 #endif
+    }
+
+    // 3a. A reserve raised so far that the base arena reopens smaller and no extra slot fits: the slots that remain hold
+    // their experts at once, and the start's reserve brings the rest back.
+    {
+        constexpr int kBase = 20;
+        auto tier_p = std::make_unique<core::ExpertTier>(make_spec(0, /*keep_homes=*/false, "replan-copies"));
+        auto& tier = *tier_p;
+        if (!open_with_ext(tier, 0, /*keep_homes=*/false, kBase)) return 1;
+        const int64_t full_slots = tier.slots();
+        CHECK(full_slots == kLayers * kTotalTarget);
+        tier.lend_all();
+        uint64_t free_b = 0, total_b = 0;
+        std::string why;
+        CHECK(core::device_memory(-1, free_b, total_b, why));
+        CHECK(tier.reclaim(err, /*restore=*/true));
+        CHECK(tier.grow());
+        CHECK(tier.slots() == full_slots);
+        const int64_t mib = (int64_t) ((free_b - (uint64_t) kBase / 2 * one_each) >> 20);
+        CHECK(tier.replan(mib, err));
+        const int64_t few = tier.slots();
+        CHECK(few > 0 && few < kLayers * kBase);
+        int n_res = 0;
+        CHECK(verify_all_resident(tier, 0, data, blob, n_res));
+        CHECK(n_res == few);
+        CHECK(tier.replan(-1, err));
+        CHECK(tier.slots() == full_slots);
+        CHECK(verify_all_resident(tier, 0, data, blob, n_res));
+        CHECK(n_res == full_slots);
     }
 
     // 3b. Windows whose computing thread reads their misses (visit) while this one learns the window before, each layer behind

@@ -721,9 +721,10 @@ void test_block(bool lc) {
             for (int r = 1; r < R; ++r)
                 for (int i = 0; i < E; ++i) X[(size_t) r][(size_t) i] = embed[(size_t) d.mask_id * E + i];
             if (lc)
-                for (int r = 1; r < std::min(R, 3); ++r)
-                    for (int i = 0; i < E; ++i)
-                        X[r][i] += r2.f.at("mtp_fusion.gate" + std::to_string(r))[i] * fused[i];
+                for (int r = 1; r < std::min(R, 3); ++r) {
+                    const auto& gate = r2.f.at(r == 1 ? "mtp_fusion.gate1" : "mtp_fusion.gate2");
+                    for (int i = 0; i < E; ++i) X[r][i] += gate[i] * fused[i];
+                }
         }
         for (int l = 0; l < d.layers; ++l) {
             const std::string p = std::to_string(l) + ".";

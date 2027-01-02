@@ -94,9 +94,14 @@ __device__ int drawn_pick(const int* ids, Prob prob, int n, const SamplerParams&
 // |shifted score| and keeps the smallest set holding typical_p of the original mass (sampler_typical): that set
 // is not a prefix of the list, so its tokens are moved to the front of x / ids, in their list order.
 // xtc is not here: koboldcpp runs it after the temperature step, on that step's probabilities.
+// The sentinels a list shorter than k ends in (a mask left fewer tokens) are dropped first: they hold no mass, and the
+// stages after this take log(p) and the distance to the top logit. A +inf on top leaves no probabilities: that list stays
+// whole, and its pick is the last place's id, as in the wide path.
 __device__ __forceinline__ int tail_list_filters(float* x, int* ids, int k, int n_keep, const SamplerParams& p,
                                                  double* scr) {
     const int lane = (int) (threadIdx.x & 31);
+    if (x[0] < __int_as_float(0x7f800000))
+        while (n_keep > 1 && x[n_keep - 1] == __int_as_float(0xff800000)) --n_keep;
     auto softmax_into = [&](int n) {
         float mx = x[0];
         for (int i = 1; i < n; ++i) mx = fmaxf(mx, x[i]);
