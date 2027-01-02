@@ -21,3 +21,4 @@
 .dsx { display: flex; justify-content: space-between; gap: 12px; margin: 6px 44px 0 0; font: 400 12px/1.4 var(--font-sans); color: var(--fg-3); }
 .bnh dl.two { grid-template-columns: repeat(2, 1fr); }
 .dsp dd small { display: block; font-family: var(--font-sans); white-space: normal; }
+@media (max-width: 560px) { .dsc i::after { inset: 7px; border-width: 1.5px; } }   /* a day is narrower than a dot there */

@@ -26,7 +26,7 @@ const A = { version: "0.11.0", commit: "aaaa" }, B = { version: "0.12.0", commit
 const day = (d, more = {}) => ({ day: d, build: A, setup: "now", size: 0, beside: false, decode: speed(50), prefill: null, ...more });
 
 (async () => {
-  // the marks: calendar places, a line for each run of one setup, a mark where the build changes
+  // the marks: calendar places, a line for each setup, a mark where a build is first seen
   {
     const { dayChart } = boot(null).ctx;
     const rows = [day("2026-03-28", { setup: "old" }), day("2026-03-29", { setup: "old" }), day("2026-03-30"), day("2026-04-01", { decode: null, prefill: speed(9) }), day("2026-04-07", { build: B })];
@@ -35,7 +35,23 @@ const day = (d, more = {}) => ({ day: d, build: A, setup: "now", size: 0, beside
     assert.deepEqual([...c.lines].map(l => l.length), [2, 2]);
     assert.deepEqual([...c.builds], [99]);
     const one = dayChart([day("2026-03-28")], "decode", "now", () => 100);
-    assert.deepEqual([one.points[0].x, one.lines.length, one.builds.length], [50, 0, 0]);
+    assert.deepEqual([one.points[0].x, one.lines.length, one.builds.length, one.days.length], [50, 0, 0, 1]);
+
+    // two setups and two builds on every day: a line each, and one mark
+    const both = [1, 2, 3, 4].flatMap(d => [day(`2026-03-0${d}`, { setup: "old" }), day(`2026-03-0${d}`, d > 1 ? { build: B } : {})]);
+    const ab = dayChart(both, "decode", "now", () => 100);
+    assert.deepEqual([...ab.lines].map(l => l.length), [4, 4]);
+    assert.deepEqual([...ab.builds].map(x => +x.toFixed(1)), [33.7]);
+
+    // 30 calendar days up to the newest, whatever is kept: a year of days, or one from a clock that was wrong
+    const date = i => new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+    for (const rows of [Array.from({ length: 400 }, (_, i) => day(date(i))), [day("1970-01-01"), ...Array.from({ length: 31 }, (_, i) => day(date(369 + i)))]]) {
+      const c = dayChart(rows, "decode", "now", () => 100), xs = [...c.points].map(p => p.x);
+      assert.deepEqual([xs.length, xs[0], xs[29], ...c.days], [30, 1, 99, date(370), date(399)]);
+      assert.ok(xs.every((x, i) => !i || x - xs[i - 1] > 3), "the days are spread out");
+      assert.equal(c.builds.length, 0);
+    }
+    assert.deepEqual([...dayChart([day("2025-01-01"), day("2026-03-28", { build: B })], "decode", "now", () => 100).builds], [50], "a build that is new since an older day");
   }
 
   // the group of the newest day is shown first; the menus show another, also after a language switch
@@ -64,6 +80,22 @@ const day = (d, more = {}) => ({ day: d, build: A, setup: "now", size: 0, beside
     assert.ok(!/%|slower|--warn|--err|--accent/.test(all.replace(/width="100%"/g, "")), all);
   }
 
+  // the button in the Stats tab opens the dialog for the model shown
+  {
+    const t = boot({ model: "M", saved: true, setup: "now", days: [day("2026-03-29")] }), app = web("app.js");
+    const click = /^\$\("#p-stats"\)\.addEventListener\("click", .*$/m.exec(app)[0];
+    assert.match(app, /<button type="button" class="[^"]*" data-k="speeds">\$\{esc\(BTI18N\.t\('dailySpeeds\.title'\)\)\}/);
+    let on;
+    Object.assign(t.ctx, { M: { engine: { model: "M" } }, $: s => (assert.equal(s, "#p-stats"), { addEventListener: (_, f) => { on = f; } }) });
+    vm.runInContext(click, t.ctx);
+    on({ target: { closest: () => null } });
+    assert.equal(t.asked.length, 0);
+    on({ target: { closest: s => s === '[data-k="speeds"]' } });
+    await new Promise(setImmediate);
+    assert.deepEqual(t.asked, ["api/speeds?model=M"]);
+    assert.match(t.part("#bh-runs").innerHTML, /Mar 29, 2026/);
+  }
+
   // nothing yet and nothing saved, in every language
   for (const code of ["ar", "en", "es", "fr", "hu", "it", "ko", "ru", "tr", "zh"]) {
     const t = boot({ model: "M", saved: false, setup: "now", days: [] }, code), s = lang(code);
@@ -71,7 +103,7 @@ const day = (d, more = {}) => ({ day: d, build: A, setup: "now", size: 0, beside
     assert.deepEqual(t.asked, ["api/speeds"]);
     assert.ok(t.part("#bh-say").innerHTML.includes(s["dailySpeeds.memory"].replace(/'/g, "&#39;")), code);
     assert.deepEqual([t.part("#ds-pick").hidden, t.part("#ds-charts").hidden, t.part("#bh-runs").hidden], [true, true, true]);
-    for (const [k, names] of Object.entries({ sizeUnder: ["to"], sizeBetween: ["from", "to"], sizeFrom: ["from"], range: ["range"], requests: ["n"] }))
+    for (const [k, names] of Object.entries({ sizeUnder: ["to"], sizeBetween: ["from", "to"], sizeFrom: ["from"], range: ["range"], requests: ["n"], legend: ["days"] }))
       for (const n of names) assert.ok(s[`dailySpeeds.${k}`].includes(`{${n}}`), `${code} ${k}`);
   }
   console.log("test_web_daily_speeds: ok");
