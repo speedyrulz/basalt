@@ -83,7 +83,7 @@ for (const r of roleKeys) assert.ok(monitorSrc.includes(`roles.${r}`), `monitor.
 
 // Every key the code and pages reference must exist in the dictionary.
 const referenced = new Set();
-for (const f of ["console-kit.js", "console-panes.js", "console-experts.js", "app.js", "monitor.js", "shell.js", "topbar.js", "share.js", "bench.js", "bench-history.js", "daily-speeds.js"]) {
+for (const f of ["console-kit.js", "console-panes.js", "console-experts.js", "app.js", "monitor.js", "models.js", "shell.js", "topbar.js", "share.js", "bench.js", "bench-history.js", "daily-speeds.js"]) {
   const src = fs.readFileSync(path.join(webDir, f), "utf8");
   for (const m of src.matchAll(/'([a-z][\w]*(?:\.[\w]+)+)'/g)) referenced.add(m[1]);
 }
@@ -455,7 +455,7 @@ for (const f of ["index.html"]) {
   vm.runInNewContext(fs.readFileSync(path.join(webDir, "lock.js"), "utf8") + "\nglobalThis.BTLock = BTLock;", ctx);
   const got = [];
   ctx.BTLock.init(k => got.push(k));
-  ctx.BTLock.show(false);
+  ctx.BTLock.show("");
   assert.ok(lockHost.innerHTML.includes(`>${ctx.BTI18N.t("lock.connect")}<`));
   els["#key"].value = "  secret-1  ";
   els.form.onsubmit({ preventDefault() {} });
@@ -471,7 +471,7 @@ for (const f of ["index.html"]) {
   assert.deepEqual(got, ["secret-1", "secret-2"]);
   assert.equal(ctx.BTLock.key(), "secret-2");
   assert.equal(sess["basalt.key"], "secret-2");
-  ctx.BTLock.show(true);
+  ctx.BTLock.show("lock.refused");
   assert.equal(els[".note"].textContent, ctx.BTI18N.t("lock.refused"));
   els["#key"].oninput();
   assert.equal(els[".note"].textContent, "");
@@ -576,7 +576,7 @@ for (const f of fs.readdirSync(webDir).filter(f => f.endsWith(".js") && f !== "m
   const src = fs.readFileSync(path.join(webDir, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.ok(!/location\.reload/.test(src), `${f} reloads the page`);
 }
-for (const f of ["app.js", "monitor.js", "topbar.js", "chat.js", "bench.js", "bench-history.js", "share.js", "lock.js", "shell.js"]) {
+for (const f of ["app.js", "monitor.js", "models.js", "topbar.js", "chat.js", "bench.js", "bench-history.js", "share.js", "lock.js", "shell.js", "keys.js"]) {
   assert.ok(/BTI18N\.onChange\(/.test(fs.readFileSync(path.join(webDir, f), "utf8")), `${f} does not subscribe to the language signal`);
 }
 // Model controls follow the named model, even if a different one is asleep or busy.

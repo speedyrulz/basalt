@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterator
 
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
+from serve.engine.slots import priority_of
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call
 from serve.prompt import CLIP_KEY, CTX_SLACK, REPLY_KEY, PromptText
@@ -58,6 +59,21 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         self.history = primary.history
         self.monitor = primary.monitor
         self.request_ctx = primary.request_ctx
+
+    def take_over(self, old: Service) -> None:
+        """Go on with what `old`, the same model with other settings, counted and was told since the start: this one answers
+        for it from now on. What belongs to its engine, such as its slots and its conversations, stays behind."""
+        for key in ("status_lock", "history", "monitor", "request_ctx", "prom", "totals", "requests_done", "totals_since",
+                    "totals_path", "_totals_broken", "_totals_warned", "cost_input_per_million", "cost_output_per_million",
+                    "cost_cache_write_per_million", "cost_cache_hit_per_million", "last_timings", "last_request_at", "started_at",
+                    "image_ids", "key_totals", "bench", "daily"):
+            setattr(self, key, getattr(old, key))
+        self.bench.setup = self.setup
+        self.daily.change(self.setup, self.facts)
+        self.monitor.svc = self
+        with old.vram_cv:
+            self.vram_reserve = old.vram_queued["reserve_mib"] if old.vram_queued is not None else old.vram_reserve
+            self.vram_applied, self.vram_error = old.vram_applied, old.vram_error
 
     def _stream_tool_args_enabled(self, sampling) -> bool:
         value = (sampling or {}).get("stream_tool_args")
@@ -196,10 +212,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             if not par:
                 self.waiting[id(wait_key)] = {"api": "anthropic" if path == "/v1/messages" else "openai",
                                               "model": getattr(self.request_ctx, "model", None) or self.model,
-                                              "prompt_tokens": len(ids), "started": time.time()}
+                                              "prompt_tokens": len(ids), "started": time.time(),
+                                              "priority": priority_of(sampling)}
         try:
             turn = contextlib.ExitStack()
-            if not (yield from self._wait_turn(cancel, wait_key, turn)):    # cancelled while queued
+            if not (yield from self._wait_turn(cancel, wait_key, turn, priority_of(sampling))):    # cancelled while queued
                 yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
                                "reasoning_tokens": 0}
                 return
@@ -210,7 +227,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                     # A retry replaces the parser. Poll the one decoding the current attempt.
                     self.monitor.watch_tool(turn, lambda limit: None if cancel.is_set() else parser.pending_tool_call(limit))
                 try:
-                    self._start_request(st, rate, par, wait_key, path, ids, max_new)
+                    self._start_request(st, rate, par, wait_key, path, ids, max_new, priority_of(sampling))
                     # restart a dead or unloaded engine; parallel requests serialize this start on the fifo
                     try:
                         with (self.fifo if par else contextlib.nullcontext()):
@@ -232,6 +249,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         with self.status_lock:
                             st["busy"] = False
                         raise
+                    if getattr(self.engine, "batch", 0) and hasattr(self.engine, "reply_place"):
+                        turn.enter_context(self.engine.reply_place(stamps, priority_of(sampling)))
                     started = self._start_reading(st, par, ids, max_new)
                     if not takes_stamps:
                         stamps["admitted"] = started
@@ -404,7 +423,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     if (not closed_early
                                             and (can_close_thinking(parser, detok)
                                                  or (self.dialect.closes_message_for_call
-                                                     and parser.state == "reasoning" and not detok.pending()))):
+                                                     and (parser.state == "reasoning"
+                                                          or getattr(parser, "continues_reasoning", lambda: False)())
+                                                     and not detok.pending()))):
                                         n -= 1              # the end token is not part of the reply
                                         ended_thinking = True
                                         break

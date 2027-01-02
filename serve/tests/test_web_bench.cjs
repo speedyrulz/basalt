@@ -39,6 +39,7 @@ assert.equal(p.max_tokens, 32); assert.equal(p.temperature, 0); assert.deepEqual
 assert.notEqual(benchPrefillPayload("m", 1).messages[0].content, benchPrefillPayload("m", 2).messages[0].content, "the nonce defeats the prompt cache");
 assert.deepEqual(benchBody("prefill", "m", 5), benchPrefillPayload("m", 5));
 assert.deepEqual(benchBody("conv", "m", 5), benchPayload("conv", "m"));
+assert.ok(["prefill", "conv"].every(id => !("priority" in benchBody(id, "m", 5))));     // measured as any other request
 
 // bench.sh report(): acceptance and len = n / (n - accepted); omitted without draft counters
 const sp = benchSpec(1000, 400, 300);

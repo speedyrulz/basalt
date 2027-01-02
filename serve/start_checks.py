@@ -53,6 +53,10 @@ def check_settings(a, file_engine: list[str], cli_engine: list[str]) -> None:
         raise ValueError("gpu-mode pool needs the engine, not --mock-engine")
     if not a.mock_engine and not (a.model and a.engine_bin):
         raise ValueError("the server needs --model and the engine binary: run it as basalt serve --config FILE (or --mock-engine)")
+    least = min(a.max_running_cards or [a.max_running or 1])
+    if not 0 <= a.priority_slots < least:
+        raise ValueError(f"--priority-slots {a.priority_slots} must be 0 (none) or more and smaller than --max-running ({least}): "
+                         "at least one slot must stay open to other requests")
     if (file_engine or cli_engine) and not a.model:
         raise ValueError("engine flags need --model")
     if "--gpu-plan" in file_engine:
@@ -100,3 +104,5 @@ def check_start(settings: list[tuple]) -> None:
             raise ValueError(f"--config: {alias!r} names two models: give each its own alias")
     check_model_cache(settings[0][0], len(settings))
     check_router_limits(settings[0][0])
+    if settings[0][0].max_payload_mib < 1:
+        raise ValueError(f"--max-payload-mib {settings[0][0].max_payload_mib} must be at least 1")

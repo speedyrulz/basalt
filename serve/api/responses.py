@@ -1,12 +1,14 @@
-"""OpenAI's Responses API (POST /v1/responses), stateless, on the chat path.
+"""OpenAI's Responses API (POST /v1/responses), on the chat path.
 
 A request becomes the chat path's template messages and tools; Service.run's events come back as Responses items and
 typed SSE events.
-  * Stateless: the client resends the whole conversation in `input` (`store: false`). Nothing is kept between
-    requests, so a response id cannot be continued: `previous_response_id`, `conversation` and `background` are
-    refused (400, `unsupported_parameter`), stored prompt templates too, and `GET /v1/responses/{id}` and the
-    `/cancel` route are a 404 (`not_found`) naming the stateless contract. A `store: true` is not refused (OpenAI's
-    SDKs send `store: false`; a client that asks is served the answer it wants and just cannot retrieve it later).
+  * Stateless unless the server was started with --responses-store-mib: the client resends the whole conversation in
+    `input`, `previous_response_id` is refused (400, `unsupported_parameter`) and `/v1/responses/{id}` is a 404. A
+    `store: true` is not refused: the reply says `store: false` and cannot be retrieved later.
+  * With it, replies are kept in memory (serve/api/response_store.py) unless the request says `store: false`. A
+    `previous_response_id` puts that conversation's items before the request's own `input`; its instructions and tools
+    are not kept, each request sends its own.
+  * `conversation`, `background` and stored prompt templates are refused either way.
   * Leading `instructions`/`developer` messages merge into one system message so the cache prefix is stable.
   * Function, `namespace` and `custom` tools are supported; hosted tools are dropped except `tool_search`, which
     Codex serves itself (its calls leave as dedicated `tool_search_call` items); `additional_tools` items,
@@ -254,7 +256,12 @@ def _normalize_search_entry(entry, namespace=None, ns_description="", deferred_b
     yield out
 
 
-def _declared_tools(req: dict, strict: bool = False) -> list[tuple]:
+def _item_param(i: int, before: int) -> str:
+    """Where the request holds item `i` of its expanded input, whose first `before` items are a stored conversation's."""
+    return f"input[{i - before}]" if i >= before else "previous_response_id"
+
+
+def _declared_tools(req: dict, strict: bool = False, before: int = 0) -> list[tuple]:
     """Return declared `(tool, param)` pairs from top-level `tools`, or `additional_tools` input items when omitted."""
     if "tools" in req:
         given = req.get("tools") or []
@@ -277,7 +284,7 @@ def _declared_tools(req: dict, strict: bool = False) -> list[tuple]:
             extra = item.get("tools")
             if not isinstance(extra, list):
                 if strict:
-                    raise ResponsesError("additional_tools tools must be an array", f"input[{i}].tools")
+                    raise ResponsesError("additional_tools tools must be an array", f"{_item_param(i, before)}.tools")
                 continue
             for j, tool in enumerate(extra):
                 try:
@@ -288,7 +295,7 @@ def _declared_tools(req: dict, strict: bool = False) -> list[tuple]:
                     if fingerprint in seen:
                         continue
                     seen.add(fingerprint)
-                declared.append((tool, f"input[{i}].tools[{j}]"))
+                declared.append((tool, f"{_item_param(i, before)}.tools[{j}]"))
     return declared
 
 
@@ -350,8 +357,9 @@ def _deferred_index(req: dict) -> dict[str, dict]:
     return out
 
 
-def input_messages(req: dict, late_system: bool = False) -> list[dict]:
-    """`instructions` + `input` -> the chat template's messages. `late_system`: as in frontend.openai_to_messages."""
+def input_messages(req: dict, late_system: bool = False, before: int = 0) -> list[dict]:
+    """`instructions` + `input` -> the chat template's messages. `late_system`: as in frontend.openai_to_messages; `before`: as
+    in _item_param."""
     messages = []
     instructions = req.get("instructions")
     if instructions not in (None, ""):
@@ -408,7 +416,7 @@ def input_messages(req: dict, late_system: bool = False) -> list[dict]:
         return open_turn
 
     for i, item in enumerate(items):
-        param = f"input[{i}]"
+        param = _item_param(i, before)
         if not isinstance(item, dict):
             raise ResponsesError("expected an input item object", param)
         kind = item.get("type") or ("message" if "role" in item else None)
@@ -476,8 +484,7 @@ def input_messages(req: dict, late_system: bool = False) -> list[dict]:
             open_turn = None
             thinking.clear()
         elif kind == "item_reference":
-            raise ResponsesError("item references need stored responses, and this server keeps none: send the items "
-                                 "themselves", param, "unsupported_parameter")
+            raise ResponsesError("item references are not supported: send the items themselves", param, "unsupported_parameter")
         elif kind == "additional_tools":
             continue                                # replayed tool declarations; the request's tools are the live set
         elif kind == "agent_message":
@@ -538,10 +545,11 @@ def _order_tool_results(messages):
             c.pop("_call_id", None)
 
 
-def request_tools(req: dict):
-    """-> (template tools or None, {template name: (namespace, name, kind)}, names of hosted tools left out)."""
+def request_tools(req: dict, before: int = 0):
+    """-> (template tools or None, {template name: (namespace, name, kind)}, names of hosted tools left out). `before`: as in
+    _item_param."""
     eager, deferred, names, skipped = [], [], {}, []
-    declared = _declared_tools(req, strict=True)
+    declared = _declared_tools(req, strict=True, before=before)
 
     def add(tool, param, namespace=None, ns_description="", defer=False):
         tool, namespace, ns_description = without_surrogates([tool, namespace, ns_description])
@@ -760,13 +768,13 @@ def text_format(req: dict):
     raise ResponsesError("text.format.type must be text, json_object or json_schema", "text.format.type")
 
 
-def check_request(req: dict, *, allow_unset_limit: bool = False) -> None:
-    """What this stateless server cannot do, refused before anything runs."""
-    if req.get("previous_response_id"):
-        raise ResponsesError("this server keeps no responses (stateless): send the whole conversation in input "
-                             "instead of previous_response_id", "previous_response_id", "unsupported_parameter")
+def check_request(req: dict, *, stores: bool = False, allow_unset_limit: bool = False) -> None:
+    """What this server cannot do, refused before anything runs. `stores`: it keeps replies (--responses-store-mib)."""
+    if not stores and req.get("previous_response_id"):
+        raise ResponsesError("this server keeps no responses (--responses-store-mib is off): send the whole conversation in "
+                             "input instead of previous_response_id", "previous_response_id", "unsupported_parameter")
     if req.get("conversation"):
-        raise ResponsesError("this server keeps no conversations (stateless): send the whole conversation in input",
+        raise ResponsesError("this server keeps no conversation objects: send the whole conversation in input",
                              "conversation", "unsupported_parameter")
     if req.get("background"):
         raise ResponsesError("background responses are not supported: use stream or wait for the answer",

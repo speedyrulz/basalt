@@ -167,12 +167,14 @@ td, th, .v, .num { font-family: var(--font-mono); font-variant-numeric: tabular-
 .pp .mi.md .fx .mo { display: inline-flex; gap: 6px; align-items: center; }
 .pp .mi.md .fx .mo i { display: inline-flex; font-style: normal; }
 .pp .mi.md .fx .mo svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.pp .mi.md .tx > .old { font: 400 var(--fs-label)/1.4 var(--font-sans); color: var(--warn); white-space: normal; overflow-wrap: anywhere; }   /* settings the config file has since changed */
+.pp .mi.md .old code { display: inline-block; max-width: 100%; font: inherit; }   /* a name breaks only when it has no line to itself */
 .pp .mi.md .ad { flex: none; display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 4px; font: 400 var(--fs-label)/1 var(--font-mono); color: var(--fg-3); background: var(--basalt-800); }
 .pp .mi.md .ad.on { color: var(--accent); }
 .pp .mi.md.sub .tx { padding-inline-start: 12px; border-inline-start: 1px solid var(--line); }
 
 /* ---------- the locked screen (lock.js): the page body is one centred panel over the Share card's terrain ---------- */
-body.locked > main, body.locked > .tail { display: none; }
+body.locked > main, body.locked > .tail, body.locked > #chat { display: none; }
 body.locked .top { background: #090B0D; border-bottom-color: var(--line-soft); }
 .top .locked { font: 500 13px/1 var(--font-sans); color: var(--fg-3); }
 .lock { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #090B0D; }
@@ -194,6 +196,7 @@ body.locked .top { background: #090B0D; border-bottom-color: var(--line-soft); }
 .lock .inp button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; }
 .lock .btn { flex: 0 0 auto; margin-inline: auto; height: 60px; padding: 0 28px; border-radius: 8px; font-size: 17px; }
 .lock .note { min-height: 18px; margin-top: 16px; font: 14px var(--font-mono); color: var(--garnet); }
+.lock .note:not(:empty) { width: fit-content; margin-inline: auto; padding: 6px 10px; border-radius: 6px; background: #090B0D; }   /* the terrain's bright lines stay behind it */
 .lock .foot { flex: none; height: var(--foot); display: flex; align-items: center; padding: 0 var(--gut); background: #090B0D; border-top: 1px solid #14191E; font: 12px var(--font-mono); color: var(--fg-3); }
 
 main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%; max-width: 1920px; margin: 0 auto; padding: 0 var(--gut); }
@@ -317,7 +320,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100
 .rq-side.chart .lg span { white-space: nowrap; }
 .rq-main h3:not(:first-child), .rq-side h3:not(:first-child) { margin-top: 24px; }
 .qnone { font: 400 var(--fs-meta)/1 var(--font-sans); color: var(--fg-3); padding: 2px 0; }
-.qsum { display: flex; gap: 24px; margin-bottom: 8px; font: 400 var(--fs-meta)/1 var(--font-mono); color: var(--fg-2); }
+.qsum { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 8px; font: 400 var(--fs-meta)/1 var(--font-mono); color: var(--fg-2); }
 .qsum b { color: var(--fg); font-weight: 500; }
 table { width: 100%; border-collapse: collapse; }
 th { padding: 6px 12px 8px 0; text-align: left; font: 400 var(--fs-meta)/1 var(--font-sans); color: var(--fg-3); white-space: nowrap; }
@@ -646,8 +649,9 @@ a.tot { color: inherit; text-decoration: none; }
 .price::backdrop { background: rgba(8, 10, 12, .6); backdrop-filter: blur(3px); }
 .price form { display: flex; flex-direction: column; }
 .price-head { padding: 22px 24px 0; }
-.price-head h3 { font: 600 16px/1.25 var(--font-sans); letter-spacing: -.01em; }
+.price-head h3 { font: 600 16px/1.25 var(--font-sans); letter-spacing: -.01em; overflow-wrap: anywhere; }
 .price-head p { margin-top: 4px; font: 400 13px/1.45 var(--font-sans); color: var(--fg-3); }
+.price-head p:empty { display: none; }
 .price-sum { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 18px 24px 0; padding: 14px 18px;
   border: 1px solid var(--line-soft); border-radius: 10px; background: var(--bg); }
 .price-sum .cost { font: 600 28px/1 var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
@@ -670,6 +674,7 @@ a.tot { color: inherit; text-decoration: none; }
 .price-note { grid-column: 1 / -1; margin-top: -2px; font: 400 12px/1.45 var(--font-sans); color: var(--fg-3); }
 .price-foot { display: flex; align-items: center; gap: 8px; margin-top: 22px; padding: 16px 24px 18px; border-top: 1px solid var(--line-soft); }
 .price.ask { width: min(340px, calc(calc(100 * var(--vw)) - 32px)); }
+.price.ask .price-head { overflow-wrap: anywhere; }
 .price.ask .price-foot { padding: 14px 18px 16px; }
 .price-reset { padding: 8px 0; font: 500 13px/1 var(--font-sans); color: var(--fg-3); }
 .price-reset:hover, .price-reset.armed { color: var(--err); }

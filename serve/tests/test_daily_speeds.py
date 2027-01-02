@@ -403,9 +403,10 @@ from serve.bench_history import setup_hash
 from serve.router import Router
 def count(router):
     while len(router.services) < 2: time.sleep(.05)
-    facts = router.services[0].daily.facts             # --mock-engine knows no card: give the start a list of them
-    dict(zip(facts.__code__.co_freevars, facts.__closure__))['known_cards'].cell_contents = \\
-        lambda: [dict(index=0, name='RTX'), dict(index=1, name='not its card')]
+    for s in router.services:                          # --mock-engine knows no card: give the start a list of them
+        facts = s.daily.facts
+        dict(zip(facts.__code__.co_freevars, facts.__closure__))['known_cards'].cell_contents = \\
+            lambda: [dict(index=0, name='RTX'), dict(index=1, name='not its card')]
     for i, s in enumerate(router.services):
         for _ in range(i + 1): s.daily.record({NOON}, 0, False, None, decode=(300, 3000.0))
     same = router.services[0].daily.running is router.services[1].daily.running

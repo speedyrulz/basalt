@@ -12,6 +12,8 @@ import time
 import uuid
 from collections import deque
 
+from serve.config_sampling import _whole
+
 RECORDS = 100                  # requests kept in memory, per model
 CHARS = 131072                 # per field (input, output, reasoning, response, each tool call's arguments)
 TOOLS = 128                    # offered tools kept per request
@@ -228,15 +230,17 @@ class Monitor:
         self.lock = svc.status_lock
 
     # ------------------------------------------------------------------ lifecycle
-    def begin(self, path: str, req: dict):
+    def begin(self, path: str, req: dict, key: str = ""):
+        """A new record. `key`: the name of the named API key the request came with."""
         try:
             text, cut = _dump_bounded(req, indent=2)
         except (TypeError, ValueError):
             text, cut = _truncate(repr(req))
-        fmt = req.get("response_format")
+        fmt, priority = req.get("response_format"), req.get("priority")
         record = {"id": uuid.uuid4().hex[:12], "path": path, "model": req.get("model") or self.svc.model,
                   "started_at": time.time(), "finished_at": None, "state": "queued",
                   "stream": bool(req.get("stream")),
+                  "priority": int(priority) if _whole(priority) else 0,      # not checked yet when the record begins
                   "response_format": fmt.get("type") if isinstance(fmt, dict) else None,
                   "input": text, "input_truncated": cut,
                   "output": "", "output_truncated": False,
@@ -248,6 +252,8 @@ class Monitor:
                   "wallclock_s": None, "first_token_s": None,
                   "_clock": time.perf_counter(), "_cleared": False,
                   "_bufs": {"output": _TextBuf(), "reasoning": _TextBuf(), "calls": []}}
+        if key:
+            record["key"] = key
         with self.lock:
             self.records.append(record)
         self.trace.record = record

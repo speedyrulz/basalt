@@ -201,7 +201,7 @@ assert.match(chatLiveState("S", { error: "HTTP 401" }), /not available \(HTTP 40
 
 // a saved change is told apart from what the server runs with, and the model reads which keys it may suggest
 const edited = chatLiveState("S", { config: { models: [] }, config_on_disk: { models: [{ kv: "int8" }] }, command_line: [], packs: ["/m/A.basalt", "/m/B.basalt"] });
-assert.match(edited, /newer than the settings the server runs with\. After a restart it runs with:\n\{"models":\[\{"kv":"int8"\}\]\}/);
+assert.match(edited, /newer than the settings the server runs with\. A model takes its own new settings when it is reloaded [^\n]*after a restart:\n\{"models":\[\{"kv":"int8"\}\]\}/);
 assert.match(edited, /that the config does not use:\n\/m\/A\.basalt\n\/m\/B\.basalt$/);
 
 /* ---- a config change: what the model is told, and the card ---- */
@@ -250,7 +250,7 @@ assert.match(chatProposalText(entry("remove", true, false)), /in a card: remove 
 assert.deepEqual(SALTY_TOOLS.map(t => t.function.name).filter(n => /save|apply|write/.test(n)), []);
 assert.match(chatProposalText({ ...entry("add", false, true), pack: { gib: 180.5, cards: [{ index: 0, name: "RTX 5090", gib: 32 }] } }),
   /The model file is 180\.5 GiB; the cards: 0 RTX 5090 \(32 GiB\)\. Warn the user if it is much larger/);
-assert.match(chatProposalText({ ...prop, pack: { gib: 3, cards: [] } }), /The model file is 3 GiB\. It takes/);
+assert.match(chatProposalText({ ...prop, pack: { gib: 3, cards: [] } }), /The model file is 3 GiB\. Once saved/);
 assert.match(chatLiveState("S", { command_line: [], cards: [{ index: 0, name: "RTX 5090", gib: 32 }, { index: 1, name: "RTX 5060 Ti", gib: null }] }),
   /^S\n\nCards a gpu setting can name, used or not: 0 RTX 5090 \(32 GiB\), 1 RTX 5060 Ti\n/);
 assert.match(SALTY_PROMPT, /API key: only on the command line, with --api-key or --api-key-file, never in the config file\. host, .* in the config file under "server", or on the command line/);
@@ -316,7 +316,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
 {
   const vm = require("node:vm");
   const webDir = path.join(__dirname, "../web");
-  const chatSrc = fs.readFileSync(path.join(webDir, "chat.js"), "utf8");
+  const chatSrc = ["chat-images.js", "chat-saved.js", "chat.js"].map(f => fs.readFileSync(path.join(webDir, f), "utf8")).join("\n");
   const focusSrc = /const FOCUS_KEYS[\s\S]*?\n}\r?\n/.exec(fs.readFileSync(path.join(webDir, "topbar.js"), "utf8"))[0];
   const markedSrc = fs.readFileSync(path.join(webDir, "marked.js"), "utf8");
   const enSrc = fs.readFileSync(path.join(webDir, "i18n-en.js"), "utf8");
@@ -327,16 +327,17 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   const makeI18n = (lang = "en", tag = "en-US", suffix = "") => ({
     lang,
     tag,
-    onChange() {}, apply() {},
+    onChange(f) { this.changed = f; }, apply() {},
     t: (k, p) => {
       let s = (enDict.strings[k] || k) + suffix;
       if (p) s = s.replace(/\{(\w+)\}/g, (m, x) => (p[x] != null ? p[x] : m));
       return s;
     },
     num: (v, d) => v.toLocaleString(tag, { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 }),
+    date: ts => new Date(ts).toLocaleDateString(tag),
   });
 
-  function bootChat({ initialMsgs = [], btLock, sessionStorage, onFetch } = {}) {
+  function bootChat({ initialMsgs = [], btLock, sessionStorage, onFetch, browser = {} } = {}) {
     const makeNode = (tag = "div") => {
       const classes = new Set(), attrs = {}, listeners = {};
       return {
@@ -402,6 +403,10 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
             ".cu": makeNode("span"),
             ".bub": makeNode("button"),
             ".cno": makeNode("p"),
+            ".cpp": makeNode("div"),
+            "[data-attach]": makeNode("button"),
+            '.cbox input[type="file"]': makeNode("input"),
+            ...Object.fromEntries([".svd", ".svl", ".svd input", ".svq", ".svf", ".svc", ".svm", ".svh", "[data-saved]", '[data-sv="keep"]', '[data-sv="all"]'].map(s => [s, makeNode()])),
           };
         }
         return n;
@@ -413,7 +418,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     const rafs = [], timers = new Map(), clock = { now: 50 };
     let rafId = 0, parseCount = 0;
     const ctx = {
-      document, console, TextDecoder, TextEncoder, AbortController,
+      document, console, window: { addEventListener() {} }, TextDecoder, TextEncoder, AbortController,
       performance: { now: () => clock.now },
       setTimeout(fn, ms) { const id = timers.size + 1; timers.set(id, { fn, ms }); return id; }, clearTimeout(id) { timers.delete(id); },
       CSS: { escape: x => x },
@@ -425,6 +430,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
       BTBuddy: { attach(el, parts) { this.parts = parts; }, update(v) { this.last = v; this.moods.push(v.mood); }, typed() {}, hidden: () => false, moods: [], last: null },   // Salty: what the chat tells him
       fetch: onFetch || (async () => ({ ok: true, status: 200, json: async () => ({ results: [] }) })),
     };
+    Object.assign(ctx, browser);
     if (btLock !== undefined) ctx.BTLock = btLock;
     vm.runInNewContext(focusSrc, ctx);
     vm.runInNewContext(markedSrc, ctx);
@@ -489,8 +495,8 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     assert.deepEqual(h.posts, [["api/salty/save", { target: "models[0]", changes: { gpu: [0, 1], "gpu-mode": "peer", spec: null }, revision: "r1" }, "application/json"]], "two presses save once");
     assert.equal(h.ctx.BTChat.card(), null, "a saved change no longer awaits approval");
     assert.equal(h.ctx.BTBuddy.last.mood, "idle", "nothing to wait for once it is applied");
-    assert.ok(html.includes("Restart the server to use it.<") && html.includes("</svg>Applied<") && !html.includes("data-cs"), html);
-    assert.match(JSON.parse(h.ctx.sessionStorage.getItem("basalt.chat")).msgs[2].content, /^The user applied this change: .*after a restart.*b\.prev\.json/);
+    assert.ok(html.includes("Reload the model or restart the server to use it.<") && html.includes("</svg>Applied<") && !html.includes("data-cs"), html);
+    assert.match(JSON.parse(h.ctx.sessionStorage.getItem("basalt.chat")).msgs[2].content, /^The user applied this change: .*reloads the model.*b\.prev\.json/);
 
     const newer = { ...prop, revision: "r2", changes: [{ key: "gpu", from: 1, to: [0, 1] }] };
     h = boot(n => n === 1 ? [409, { error: { message: "changed" }, proposal: newer }] : [200, { backup: "b" }]);
@@ -860,6 +866,8 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   }
 
   await require("./test_web_chat_extra.cjs")(bootChat);
+  await require("./test_web_chat_images.cjs")(bootChat);
+  await require("./test_web_chat_saved.cjs")(bootChat);
 }
 
 console.log("ok");

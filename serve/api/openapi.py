@@ -16,6 +16,8 @@ OPENAPI = "3.1.0"
 # Why the server closed the thinking itself; absent when it ended on its own
 _WRAP_UP = {"type": "string", "enum": ["budget", "loop"],
             "description": "first thinking stop: the token budget, or a loop (repetition, code-block limit or reopening after a forced close)"}
+_PRIORITY = {"type": "integer", "default": 0, "description": "Same field as vLLM's: waiting requests with a lower "
+             "number go first. Those with the same number mostly go in arrival order"}
 
 
 def _ref(name: str) -> dict:
@@ -147,6 +149,7 @@ def _schemas() -> dict:
             "min_p": {"type": "number"}, "seed": {"type": "integer"},
             "presence_penalty": {"type": "number"}, "frequency_penalty": {"type": "number"},
             "repetition_penalty": {"type": "number"}, "penalty_last_n": {"type": "integer"},
+            "priority": _PRIORITY,
             "grammar": {"type": "string"}, "grammar_schema": {"type": "object"}},
             "description": "Raw completions ignore `logprobs`, `top_logprobs` and `stream_options`. "
                            "Use `/v1/chat/completions` for these options.",
@@ -162,6 +165,7 @@ def _schemas() -> dict:
             "stop": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
                      "description": "string stops; a token-id session (prompt_tokens) takes none - a stop can "
                                     "cut a token, which the session's token-id continuation cannot represent exactly"},
+            "priority": _PRIORITY,
             "grammar": {"type": "string"}, "grammar_schema": {"type": "object"}},
             "additionalProperties": True},
         "ChatRequest": {"type": "object", "properties": {
@@ -190,6 +194,7 @@ def _schemas() -> dict:
             "thinking": {"type": "boolean", "description": "Basalt's own: the thinking switch a request names"},
             "thinking_temperature": {"type": "number", "description": "Basalt's own: the thinking block's sampling"},
             "session_id": {"type": "string", "description": "Basalt's own: the conversation the request continues"},
+            "priority": _PRIORITY,
             "enable_thinking": {"type": "boolean", "description": "llama.cpp's name for `thinking`"}},
             "required": ["messages"], "additionalProperties": True},
         "ChatCompletion": {"type": "object", "properties": {
@@ -261,9 +266,10 @@ def _schemas() -> dict:
                         "description": "`message.output_text.logprobs` and `reasoning.encrypted_content`"},
             "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"},
             "seed": {"type": "integer"},
-            "store": {"type": "boolean", "description": "the server keeps nothing: a `store: true` is answered and not retrievable"},
+            "priority": _PRIORITY,
+            "store": {"type": "boolean", "description": "with `--responses-store-mib`, `false` keeps the reply out of the store and anything else stores it; without it nothing is stored"},
             "parallel_tool_calls": {"type": "boolean"},
-            "previous_response_id": {"type": "string", "description": "refused: the server is stateless, send the whole conversation"},
+            "previous_response_id": {"type": "string", "description": "the stored response this one continues: its conversation goes before `input`. Its instructions and tools do not. Refused without `--responses-store-mib`"},
             "background": {"type": "boolean", "description": "refused: use `stream` or wait for the answer"}},
             "required": ["input"], "additionalProperties": True},
         "ResponseTimings": {"type": "object", "description": "Engine timings when reported. Durations are in milliseconds.",
@@ -280,7 +286,9 @@ def _schemas() -> dict:
             "status": {"type": "string", "enum": ["completed", "failed", "in_progress", "incomplete"]},
             "error": {"type": ["object", "null"]}, "incomplete_details": {"type": ["object", "null"]},
             "model": {"type": "string"}, "output": {"type": "array", "items": {"type": "object"}},
-            "usage": _ref("Usage"), "timings": _ref("ResponseTimings"), "store": {"type": "boolean"}}},
+            "usage": _ref("Usage"), "timings": _ref("ResponseTimings"),
+            "store": {"type": "boolean", "description": "whether the reply was stored"},
+            "previous_response_id": {"type": ["string", "null"]}}},
         "MessagesBlock": {"oneOf": [
             {"type": "object", "properties": {"type": {"const": "text"}, "text": {"type": "string"}}},
             {"type": "object", "properties": {"type": {"const": "thinking"}, "thinking": {"type": "string"},
@@ -306,6 +314,7 @@ def _schemas() -> dict:
             "thinking": {"type": "object", "properties": {"type": {"type": "string", "enum": ["enabled", "disabled"]},
                                                           "budget_tokens": {"type": "integer"}}},
             "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"},
+            "priority": _PRIORITY,
             "stop_sequences": {"type": "array", "items": {"type": "string"}}},
             "required": ["model", "messages", "max_tokens"], "additionalProperties": True},
         "CountTokensRequest": {"type": "object", "properties": {
@@ -371,6 +380,7 @@ def _schemas() -> dict:
             "tokens": {"type": "array", "items": {"type": "integer"}}}, "required": ["tokens"]},
         "KoboldRequest": {"type": "object", "properties": {
             "prompt": {"type": "string"}, "token_count": {"type": "integer"}, "template": {"type": "string"},
+            "priority": _PRIORITY,
             "stop": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}},
             "additionalProperties": True},
         "ControlRequest": {"type": "object", "properties": {
@@ -406,6 +416,8 @@ def _paths() -> dict:
         "required": False, "schema": image_session,
         "description": "Returned for an unkeyed request containing UUID images. Send this token on later image "
                        "requests to retain the same caller scope; absent on ordinary requests and keyed requests."}}
+
+    response_id = {"name": "response_id", "in": "path", "required": True, "schema": {"type": "string"}}
 
     def post(tag, op, desc, req, extra=None):
         out = {"tags": [tag], "summary": desc, "operationId": op,
@@ -456,7 +468,7 @@ def _paths() -> dict:
              "responses": {"200": {"description": "the token count", "headers": image_session_headers,
                                    "content": {"application/json": {"schema": _ref("CountTokensResponse")}}},
                            "400": _err(), "401": _err()}})},
-        "/v1/responses": {"post": post("Responses", "createResponse", "one stateless response, streamed or not",
+        "/v1/responses": {"post": post("Responses", "createResponse", "one response, streamed or not",
                                        "ResponsesRequest",
                                        {"parameters": [image_session_parameter],
                                         "responses": {"200": {"description": "the response object, or `text/event-stream` events under `stream`",
@@ -466,7 +478,21 @@ def _paths() -> dict:
                                                                               "type": "string",
                                                                               "description": "Optional `timings` appear beside `response` "
                                                                                              "on `response.completed` or `response.incomplete`."}}}},
-                                                      "400": _err(), "401": _err()}})},
+                                                      "400": _err(), "401": _err(), "413": _err(), "429": _err()}})},
+        "/v1/responses/{response_id}": {
+            "get": {"tags": ["Responses"], "summary": "a stored response, as it was returned", "operationId": "getResponse",
+                    "parameters": [response_id],
+                    "description": "Needs `--responses-store-mib`. Only the API key that made a response finds it.",
+                    "responses": {"200": {"description": "the response",
+                                          "content": {"application/json": {"schema": _ref("ResponseObject")}}},
+                                  "400": _err(), "401": _err(), "404": _err(), "429": _err()}},
+            "delete": {"tags": ["Responses"], "summary": "delete a stored response", "operationId": "deleteResponse",
+                       "parameters": [response_id],
+                       "description": "The turns after it can still be read but not continued.",
+                       "responses": {"200": {"description": "it is gone", "content": {"application/json": {"schema": {
+                                         "type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "response"},
+                                                                          "deleted": {"const": True}}}}}},
+                                     "401": _err(), "404": _err()}}},
         "/v1/models": {"get": {"tags": ["Models"], "summary": "the configured models and their status", "operationId": "listModels",
                                "description": "Includes models still starting and those whose checks failed. Their capabilities are not yet known.",
                                "responses": {"200": {"description": "the list",
@@ -539,8 +565,8 @@ def spec(version: str | None = None) -> dict:
                                        "Control", "Compat")],
         "paths": _paths(),
         "components": {"schemas": _schemas(), "securitySchemes": {
-            "bearerAuth": {"type": "http", "scheme": "bearer", "description": "`--api-key KEY`"},
-            "apiKey": {"type": "apiKey", "in": "header", "name": "x-api-key", "description": "`--api-key KEY`"}}},
+            "bearerAuth": {"type": "http", "scheme": "bearer", "description": "`--api-key KEY`, or a named API key on the model routes"},
+            "apiKey": {"type": "apiKey", "in": "header", "name": "x-api-key", "description": "`--api-key KEY`, or a named API key on the model routes"}}},
     }
 
 

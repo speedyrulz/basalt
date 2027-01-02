@@ -165,6 +165,12 @@ class DailySpeeds:
         with self._lock:
             _add(self._new, key, sums)
 
+    def change(self, setup: list, facts) -> None:
+        """The model runs with other settings from here on; what was counted before stays with the ones it ran with."""
+        with self._io:
+            self._gather()
+            self.setup, self.facts, self._known = setup, facts, None
+
     def waiting(self) -> bool:
         """Whether something was counted that the file does not have."""
         return bool(self._new or self._unsaved)

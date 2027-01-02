@@ -10,13 +10,32 @@ figure: what an API would have charged for the same work.
 from __future__ import annotations
 import json
 import math
-import os
 import time
 from pathlib import Path
 
-from serve.util.atomic_file import create_temp_file
+from serve.util.atomic_file import write_file
 
 TOTALS_KEYS = ("requests", "prompt", "reused", "written", "prompt_ms", "decode_ms")
+
+
+def new_totals() -> dict:
+    """The sums of a model's finished requests, or of one API key's on it, before the first."""
+    return {"prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0}
+
+
+def new_key_totals() -> dict:
+    """What one named API key used of a model, before its first request. `last`: when its latest one ended, 0 before."""
+    return {"requests": 0, **new_totals(), "last": 0}
+
+
+def key_totals_saved(saved: dict) -> dict[str, dict]:
+    """The counts per named API key of a saved file, under each key's id; what is not a finite number counts as none."""
+    rows, out = saved.get("keys"), {}
+    for key, row in rows.items() if isinstance(rows, dict) else ():
+        if isinstance(row, dict):
+            out[key] = totals_add_saved(new_key_totals(), {k: v for k, v in row.items() if k in TOTALS_KEYS})
+            out[key]["last"] = int(row["last"]) if _finite_number(row.get("last")) else 0
+    return out
 
 
 def totals_path_of(given: str, config: str | None) -> str | None:
@@ -79,8 +98,8 @@ def totals_add_saved(totals: dict, saved: dict) -> dict:
     return totals
 
 
-def totals_write_file(path: str | Path, totals: dict) -> None:
-    """Write the totals to a file atomically (via a temp file in the same directory)."""
+def totals_write_file(path: str | Path, totals: dict, key_totals: dict[str, dict] | None = None) -> None:
+    """Write the totals, and the counts per named API key if there are any, to a file atomically."""
     data = {"since": totals.get("since", time.time())}
     for key in TOTALS_KEYS:
         data[key] = totals.get(key, 0)
@@ -89,18 +108,9 @@ def totals_write_file(path: str | Path, totals: dict) -> None:
                 "cost_cache_write_per_million", "cost_cache_hit_per_million", "cost_usd"):
         if key in totals:
             data[key] = totals[key]
-    directory = os.path.dirname(os.path.abspath(path))
-    fd, tmp = create_temp_file(directory, prefix=".basalt-totals-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    if key_totals:
+        data["keys"] = key_totals
+    write_file(path, json.dumps(data, indent=2).encode(), prefix=".basalt-totals-", sync=False)
 
 
 def totals_reset_file(path: str | Path) -> Path | None:
