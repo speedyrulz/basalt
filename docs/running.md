@@ -136,10 +136,10 @@ borrows the cache's last slots, and a reply decoding beside it can then differ b
 ### Request priority
 
 `priority` in the request body decides who goes first when requests wait. It is an integer, 0 by default. The lower number goes
-first, as in vLLM, and requests with the same number go in arrival order. Every generating endpoint takes it. The order holds in
-the server's queue, for a slot, for KV room and for the turn to read a prompt. A much shorter prompt can still be read before a
-longer one with the same number. The next engine pass of a reply that has already started goes before new requests with the same
-number.
+first, as in vLLM, and requests with the same number go in arrival order. Every generating endpoint takes it, and a
+[named API key](configuration/api-keys.md#priority) limits how urgent its requests can be. The order holds in the server's queue,
+for a slot, for KV room and for the turn to read a prompt. A much shorter prompt can still be read before a longer one with the
+same number. The next engine pass of a reply that has already started goes before new requests with the same number.
 
 - Priority does not stop a request that generates. When the KV pool is full, the engine can still pause the newest running
   requests, whatever their priority.

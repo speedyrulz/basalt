@@ -778,6 +778,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     except ValueError as e:
                         self._json(409, {"error": {"type": "server_error", "message": str(e)}})
                     return
+                req = self.caller.limited(req)               # before the monitor: it shows the priority the request runs with
                 requested = req.get("model")
                 # llama.cpp's tokenizer and template routes name no model: the shown one's tokenizer, as /props describes it
                 raw_model_optional = requested is None and path in (
