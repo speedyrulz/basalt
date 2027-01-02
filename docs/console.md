@@ -299,6 +299,8 @@ its requests, tokens and, with prices set, cost on each model. Revoked keys stay
 - **Create key** makes one under the name you type and shows it once, with a copy button. The page forgets it at Done or when the
   dialog closes, and asks first if it was not copied. While a key is being made the dialog stays open. A lost key can't be shown
   again: revoke it and make another.
+- **Priority** is the most urgent one the key's requests may have: Urgent (-1) goes ahead of other waiting requests, Background (1)
+  behind them. It can't be changed later. The [API](configuration/api-keys.md#priority) takes other numbers too.
 - **Revoke** asks with the key's name, then ends that key alone, from its next request on. It can't be undone.
 - **Without the server's own key** (`--api-key`), or without a file to keep keys in, the dialog says what the start needs.
 - **Last used and the counts** are kept with the model's [totals](#pricing-and-totals) and go back to none when those are reset.

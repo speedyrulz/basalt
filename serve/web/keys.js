@@ -8,6 +8,7 @@ const BTKeys = (function () {
   const isolated = name => `\u2068${name}\u2069`;              // a name inside a sentence keeps its own direction
   const date = s => BTI18N.date(s * 1000, { day: "numeric", month: "short", year: "numeric" });
   const moment = s => BTI18N.date(s * 1000, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const LEVELS = { "-1": "keys.urgent", 0: "keys.normal", 1: "keys.background" };      // the priorities the form offers; the API takes more
   let d = null, rows = null, unavailable = null, made = null, busy = false;
   let visit = 0, reading = 0;                                  // count openings and reads of the list: an answer to an earlier one is dropped
 
@@ -38,7 +39,8 @@ const BTKeys = (function () {
     + `${num(u.cost_usd) && u.cost_usd > 0 ? `<span>${usd(u.cost_usd)}</span>` : ""}</li>`;
   function row(k) {
     const last = Math.max(0, ...k.usage.map(u => u.last));
-    const facts = [t("keys.created", { date: date(k.created) }), k.revoked === null ? "" : t("keys.revoked", { date: date(k.revoked) }), last ? t("keys.lastUse", { date: moment(last) }) : t("keys.noUse")];
+    const facts = [t("keys.created", { date: date(k.created) }), k.revoked === null ? "" : t("keys.revoked", { date: date(k.revoked) }), last ? t("keys.lastUse", { date: moment(last) }) : t("keys.noUse"),
+                   !k.priority ? "" : LEVELS[k.priority] ? `${t("keys.priority")}: ${t(LEVELS[k.priority])}` : t("monitor.index.priority", { n: k.priority })];
     return `<li class="row"><div class="h"><bdi class="n" id="n-${esc(k.id)}">${esc(k.name)}</bdi>`
       + (k.revoked === null ? `<button type="button" class="price-ghost" id="r-${esc(k.id)}" data-id="${esc(k.id)}" aria-labelledby="r-${esc(k.id)} n-${esc(k.id)}"${busy ? " disabled" : ""}>${esc(t("keys.revoke"))}</button>` : "")
       + `</div><p>${facts.filter(Boolean).map(f => `<span>${esc(f)}</span>`).join("")}</p>${k.usage.length ? `<ul class="use">${k.usage.map(used).join("")}</ul>` : ""}</li>`;
@@ -95,8 +97,8 @@ const BTKeys = (function () {
     const field = $("#k-name"), name = field.value.trim();
     const wrong = !name ? "keys.needName" : rows.some(k => k.revoked === null && k.name === name) ? "keys.taken" : "";
     if (wrong) { say(t(wrong), "err"); field.focus(); return; }
-    await change("api/keys/create", { name }, got => {
-      field.value = "";
+    await change("api/keys/create", { name, priority: Number($("#k-prio").value) }, got => {
+      field.value = ""; $("#k-prio").value = "0";
       made = { name: got.name, key: got.key, copied: false };
       drawMade(); $("#k-copy").focus();
     });
@@ -128,7 +130,7 @@ const BTKeys = (function () {
     d = document.createElement("dialog"); d.id = "keys-dlg"; d.className = "price keys";
     d.setAttribute("aria-labelledby", "k-title");
     d.innerHTML = `<div class="price-head"><h3 id="k-title" data-i18n="keys.title"></h3><p data-i18n="keys.lede"></p></div><p class="why" id="k-why" hidden></p>`
-      + `<form id="k-form" hidden><label class="price-f"><span data-i18n="keys.name"></span><span class="price-in"><input id="k-name" type="text" dir="auto" maxlength="64" autocomplete="off" spellcheck="false"></span></label><button class="price-save" data-i18n="keys.create"></button></form>`
+      + `<form id="k-form" hidden><label class="price-f"><span data-i18n="keys.name"></span><span class="price-in"><input id="k-name" type="text" dir="auto" maxlength="64" autocomplete="off" spellcheck="false"></span></label><label class="price-f lvl"><span data-i18n="keys.priority"></span><span class="price-in"><select id="k-prio">${Object.entries(LEVELS).sort((a, b) => a[0] - b[0]).map(([n, k]) => `<option value="${n}"${n === "0" ? " selected" : ""} data-i18n="${k}"></option>`).join("")}</select></span></label><button class="price-save" data-i18n="keys.create"></button></form>`
       + `<section id="k-made" role="group" aria-labelledby="k-made-t" aria-describedby="k-made-n" hidden></section><div id="k-list" tabindex="-1"></div>`
       + `<div class="price-foot"><span class="price-msg" id="k-msg" role="status"></span><span class="grow"></span><button type="button" class="price-ghost" id="k-close" autofocus data-i18n="topbar.close"></button></div>`;
     BTI18N.apply(d);
@@ -155,7 +157,7 @@ const BTKeys = (function () {
   }
   // nothing of one opening is left for the next one, or on the page between them
   function clear() {
-    visit++; reading++; busy = false; rows = unavailable = null; $("#k-name").value = "";
+    visit++; reading++; busy = false; rows = unavailable = null; $("#k-name").value = ""; $("#k-prio").value = "0";
     forget();
   }
   BTI18N.onChange(() => { if (d?.open) { draw(); drawMade(); } });
