@@ -15,6 +15,7 @@ import os
 import re
 from collections import Counter
 
+from serve import adapters
 from serve.config import ENGINE_FLAGS, SERVER_FLAGS, check_engine_flags, config_name, model_settings, secret_name
 from serve.config_check import problems, raising_parser
 from serve.config_edit import BY_HAND, ENGINE_KEYS, ENTRY_KEYS, SERVER_KEYS, ConfigEditor, Conflict, _Block
@@ -27,7 +28,7 @@ SALT, BOOT = os.urandom(16), os.urandom(4).hex()    # dots and revisions of an e
 # a key and its value: a string, a list or a bare word
 PAIR = re.compile(r'("((?:[^"\\\n]|\\.)*)"\s*:\s*)("(?:[^"\\\n]|\\.)+"|\[[^\]]*\]|[^\s,"\[\]{}/]+)')
 # what the config may hold in each block, for the page to complete
-KEYS = {"server": sorted(SERVER_KEYS), "engine": sorted(ENGINE_KEYS), "entry": sorted(ENTRY_KEYS)}
+KEYS = {"server": sorted(SERVER_KEYS), "engine": sorted(ENGINE_KEYS), "entry": sorted((*ENTRY_KEYS, *adapters.ENTRY_KEYS))}
 # the JSON reader's words, for a person
 SYNTAX = {"Expecting ',' delimiter": "a comma is missing after this", "Expecting ':' delimiter": "a colon is missing after the key",
           "Expecting value": "a value is missing here", "Extra data": "the file already ended before this",
@@ -222,13 +223,13 @@ class _Lines:
 
 
 def unknown(lines: _Lines) -> dict[str, str]:
-    """{place: words} of every key that no flag has, with the closest one its block takes."""
+    """{place: words} of every key that is no setting, with the closest one its block takes."""
     out = {}
     for block, (_, keys) in lines.blocks.items():
         known = KEYS["entry" if block.startswith("models[") else block] if block in ("server", "engine") or "[" in block else []
         for key in keys if known else ():
             name = config_name(key)
-            if name not in SERVER_FLAGS and name not in ENGINE_FLAGS and not name.replace("-", "").startswith("apikey"):
+            if name not in SERVER_FLAGS and name not in ENGINE_FLAGS and name not in known and not name.replace("-", "").startswith("apikey"):
                 near = difflib.get_close_matches(name, known, 1, 0.6)
                 out[f"{block}.{key}"] = "not a setting" + (f"; did you mean {near[0]}?" if near else "")
     return out

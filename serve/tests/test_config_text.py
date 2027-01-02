@@ -72,6 +72,12 @@ class Text(unittest.TestCase):
         self.assertEqual(self.problems('"fp8"', "[" * 100000 + "]" * 100000), [(0, "nested too deep")])
         self.assertEqual(self.problems('"kv": "fp8"', '"kv": "fp8",\n"kv": "int8"'), [(6, "kv: already set in this block")])
 
+    def test_an_adapter_entry(self):
+        entry = ',\n    { "alias": "t", "base": "a", "adapter": "t.gguf", "auto-route": true }'
+        self.assertEqual(self.problems('"alias": "a" }', '"alias": "a" }' + entry), [])
+        self.assertEqual(self.problems('"alias": "a" }', '"alias": "a" }' + entry.replace("auto-route", "auto-rout")),
+                         [(10, "auto-rout: not a setting; did you mean auto-route?")])
+
     def test_repeated_top_level_keys_cannot_silently_replace_a_section(self):
         for key, first, line in (("version", "2", 3), ("server", '{"port": 9000}', 4), ("engine", '{"spec": 3}', 5),
                                  ("models", '[{"model": "other.basalt"}]', 9)):
