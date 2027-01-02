@@ -6,13 +6,14 @@ named keys works as it does with `--api-key` alone.
 
 ## Making and revoking keys
 
-These routes take the server's own key and a JSON body. With `--web-port` they answer on the page's port; a key works on `--port`.
+[API keys](../console.md#api-keys) in the console's `...` menu lists, makes and revokes them. So do these routes, which take the
+server's own key and a JSON body. With `--web-port` they answer on the page's port; a key works on `--port`.
 
 | Route | Body | Answer |
 |---|---|---|
 | `POST /api/keys/create` | `{"name": "laptop"}` | `id`, `name`, `created`, `revoked` and `key`, the key itself |
 | `POST /api/keys/revoke` | `{"id": "key_..."}` | the same without `key`; 404 for an unknown id |
-| `GET /api/keys` | | `keys`: every key ever made, without the keys themselves but with their [usage](#usage), and `unavailable`: why none can be made, or null |
+| `GET /api/keys` | | `keys`: every key ever made, without the keys themselves but with their [usage](#usage), and `unavailable`: why none can be made, as a `code` (`no_server_key` or `no_keys_file`) and a `message`, or null |
 
 ```bash
 curl -s http://127.0.0.1:8080/api/keys/create -H "Authorization: Bearer $ADMIN_KEY" \
@@ -42,8 +43,8 @@ the same beginning before. Plain HTTP carries keys readable on the network; put 
 ## Usage
 
 `GET /api/keys` gives each key's `usage`: one entry per model it used, with `requests`, `prompt`, `reused` and `written` tokens,
-`prompt_ms`, `decode_ms` and `cost_usd` at that model's prices. The counts start with the model's totals (`since`), are kept in the same
-file (`totals-file`) and are reset with them. Without one they last until a restart. The totals still count every request, so what the
+`prompt_ms`, `decode_ms`, `cost_usd` at that model's prices, and `last`, when the latest of those requests ended. They start with the
+model's totals (`since`), are kept in the same file (`totals-file`) and are reset with them. Without one they last until a restart. The totals still count every request, so what the
 server's own key used is the total less the named keys. Only this route shows usage per key: `/metrics` and the console's live data name
 no key. The request monitor shows the name of the key a request came with.
 
