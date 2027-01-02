@@ -3,8 +3,8 @@
 A proposal is a target block ("engine", "server", a model entry, or "new" for another one) and the keys to set in it, null
 removing one, or the removal of the whole block. The server makes the edit itself on the text on disk, so comments, order and
 formatting stay, and checks the result as a start does. A flag marked `by_hand` in data/flags.toml (who may use the server,
-a program, a diagnostic) is refused: only a person changes those, in the file. The file is read at start only, so a saved
-change waits for the server's restart.
+a program, a diagnostic) is refused: only a person changes those, in the file. A saved change waits for a
+reload of its model (serve/reload.py), or for the server's restart.
 """
 from __future__ import annotations
 
@@ -506,8 +506,8 @@ class ConfigEditor:
             want = {k: v for k, v in want.items() if (k in have if v is None else k not in have
                                                       or type(have[k]) is not type(v) or have[k] != v)}
             if not want:
-                raise ValueError("nothing to change: the config file already says so. If the server doesn't show it yet, it "
-                                 "needs a restart")
+                raise ValueError("nothing to change: the config file already says so. If the server doesn't show it yet, the "
+                                 "model needs a reload, or the server a restart")
             if at == NEW:
                 want = {k: want[k] for k in sorted(want, key=lambda k: ("model", "alias").index(k) if k in ("model", "alias") else 2)}
             new = edit_text(text, at, want)

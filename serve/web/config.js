@@ -1,7 +1,7 @@
 "use strict";
 /* The config editor, a dialog over the console: the server's own config file as text. What an edit changes is marked in place,
    the old line dim above the new one, and so is a change Salty suggests in the chat; Save writes what is marked. The server
-   reads, checks, merges and writes (POST api/config/read, check, merge, save). A transparent textarea of the same letters lies
+   reads, checks, merges and writes, and reloads a model with its new settings (POST api/config/read, check, merge, save, reload). A transparent textarea of the same letters lies
    over the drawn lines; an old line that is only shown has a line of its own in it, holding one invisible mark. Everything but
    the textarea counts in the draft, the text without those. Apply on Salty's card in the chat opens his change here, and Save writes it (BTChat.apply); put on an
    unsaved edit, it is saved with that. */
@@ -110,19 +110,35 @@ function cfgKeyAt(text, caret) {
   return block ? { block, word: m[1] } : null;
 }
 // what the file sets that the server does not run with (`changes` of the server's answer): a row for each model and one for the
-// whole server, the settings by name
-function cfgPending(c, t) {
+// whole server, the settings by name. `job`: the reload under way, whose row can cancel it while it waits; null for a browser that may not reload
+function cfgPending(c, t, job) {
   if (!c || c.invalid) return "";
-  const row = (who, names) => `<div><dt><bdi>${cfgEsc(who)}</bdi></dt><dd>${names.map(n => `<code>${cfgEsc(n)}</code>`).join("")}</dd></div>`;
-  return `<dl>${Object.entries(c.reload).map(([name, names]) => row(name, names)).join("")}${c.restart.length ? row(t("reload.server"), c.restart) : ""}</dl><p>${cfgEsc(t("reload.how"))}</p>`;
+  const button = (name, stop) => `<button type="button" class="btn sm${stop ? " q" : ""}" data-a="${stop ? "cancel" : "reload"}" data-m="${cfgEsc(name)}" aria-label="${cfgEsc(t(stop ? "reload.stop" : "reload.model", { name }))}"${!stop && job.running ? ' aria-disabled="true"' : ""}>${cfgEsc(t(stop ? "reload.cancel" : "reload.load"))}</button>`;
+  const row = (who, names, end = "") => `<div><dt><bdi>${cfgEsc(who)}</bdi></dt><dd>${names.map(n => `<code>${cfgEsc(n)}</code>`).join("")}</dd>${end}</div>`;
+  return `<dl>${Object.entries(c.reload).map(([name, names]) => row(name, names, job ? button(name, job.model === name && CFG_WAITS.includes(job.phase)) : "")).join("")}`
+    + `${c.restart.length ? row(t("reload.server"), c.restart) : ""}</dl><p>${cfgEsc(t("reload.how"))}</p>`;
 }
-if (typeof module !== "undefined") module.exports = { cfgPending, CFG_OLD, cfgPaint, cfgDiff, cfgLines, cfgAdded, cfgField, cfgIn, cfgOut, cfgDraft, cfgHolds, cfgKeyAt };
+const CFG_WAITS = ["checking", "waiting"];
+// a reload in words, [the footer's state, the text]: where it is, or how it ended
+function cfgReload(job, t) {
+  const name = job.model, say = (state, key, more) => [state, t(key, { name, ...more })];
+  if (job.phase === "done") return say("ok", job.loaded ? "reload.done" : "reload.next");
+  if (job.phase === "cancelled") return say("warn", "reload.cancelled");
+  if (job.phase === "failed") return say("bad", "reload.failed");
+  return say("busy", { waiting: "reload.waiting", loading: "reload.loading", restoring: "reload.restoring" }[job.phase] || "reload.checking", { n: job.requests || 0 });
+}
+// why the last reload of the file as it is failed, what runs now, and the way back while the version before is there
+function cfgFailed(job, back, t) {
+  return `<div class="cfl"><p class="er"><bdi>${cfgEsc(job.error)}</bdi></p><p>${cfgEsc(t(job.restored === false ? "reload.down" : "reload.kept", { name: job.model }))} ${cfgEsc(t("reload.warn"))}</p>`
+    + `${back ? `<button type="button" class="btn sm q" data-a="back">${cfgEsc(t("reload.back"))}</button>` : ""}</div>`;
+}
+if (typeof module !== "undefined") module.exports = { cfgPending, cfgReload, cfgFailed, CFG_OLD, cfgPaint, cfgDiff, cfgLines, cfgAdded, cfgField, cfgIn, cfgOut, cfgDraft, cfgHolds, cfgKeyAt };
 
 const BTConfig = typeof document === "undefined" ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p), $ = s => pane.querySelector(s);
   const phone = matchMedia("(max-width: 760px)");         // a phone reads and applies; typing JSON is for a keyboard
-  let host = null, pane = null, shown = false, timer = 0, reopen = false;     // reopen: the chat was shut to make room
-  let file = null;          // the server's answer: { file, text, revision, why, keys, changes }
+  let host = null, pane = null, shown = false, timer = 0, watch = 0, reopen = false;     // reopen: the chat was shut to make room
+  let file = null;          // the server's answer: { file, text, revision, why, keys, changes, previous, reload }
   let draft = "";           // the text Save writes
   let check = null;         // the last answer about the draft: { problems }
   let moved = false;        // the file on disk is no longer the one the draft was made from, and they are not merged yet
@@ -132,6 +148,7 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
   const seen = new WeakSet();
   let adding = null, carried = null;       // the card whose change goes on an unsaved edit, and the one that is in it: { m, rows, text }
   let from = null;          // the card the dialog was opened from: focus goes back there
+  let follow = false;       // a reload was seen under way: how it ends is said once
   let asking = false, busy = false, lost = false, note = "", bad = false, checking = 0, fade = 0, done = new Set();
   let rows = [], past = [], ahead = [], lastTyped = 0, column = 0;
   const dirty = () => !!file && file.text !== undefined && draft !== file.text;
@@ -139,6 +156,8 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
   const drawn = () => !!salty && salty.text !== undefined;            // his change is on screen
   const editing = () => canEdit() && !drawn() && !over && !busy;
   const wrong = () => !!check && check.problems.length > 0;
+  const reloading = () => !!file && !!file.reload && !["done", "failed", "cancelled"].includes(file.reload.phase);
+  const failed = () => !!file && !!file.reload && file.reload.phase === "failed" && file.reload.revision === file.revision;
   const say = (text, isBad = false) => { note = text; bad = isBad; };
 
   async function post(what, body) {
@@ -156,8 +175,10 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
       const same = got.text === undefined && got.why !== "no-file";
       if (!same && (draft !== was || dirty())) { await merge(); return false; }
       if (!dirty() && (!same || JSON.stringify(got.changes) !== JSON.stringify(file.changes))) say("");     // it was about the file as it was
-      if (same) file.changes = got.changes;
+      if (same) Object.assign(file, { changes: got.changes, previous: got.previous, reload: got.reload });
       else { file = got; draft = got.text || ""; check = null; past = []; ahead = []; }
+      if (reloading()) { follow = true; clearTimeout(watch); watch = setTimeout(() => { if (shown && !busy && !over && !moved) read(); }, 700); }
+      else if (follow) { follow = false; if (!failed()) say(cfgReload(file.reload, t)[1]); }
       draw();
       return true;
     } catch (e) { if (!file || force) { lost = true; say(e.message, true); } draw(); return false; }
@@ -278,13 +299,31 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
       busy = false; file.text = text; file.changes = null;
       if (carried && carried.m.card.state === "open" && cfgHolds(carried.rows, carried.text, text)) BTChat.applied(carried.m, got.backup);
       carried = null;
-      say(t(await read(true) && !file.changes ? "reload.same" : "cfg.saved"));
+      say(await read(true) && !file.changes ? t("reload.same") : `${t("cfg.saved")} ${use()}`);
       mark(lines); if (salty) preview();
     } catch (e) {
       busy = false;
       if (e.status === 409) { await merge(); return; }
       say(t("cfg.notSaved", { error: e.message }), true); draw();
     }
+  }
+  // what makes the server use the file
+  const use = () => t(file.changes && !Object.keys(file.changes.reload).length ? "reload.restart" : "chat.cfgRestart");
+  async function reload(b, cancel) {
+    say("");
+    try {
+      const got = await post("reload", { model: b.dataset.m, ...(cancel ? { cancel } : { revision: file.revision }) });
+      if (got.phase) { file.reload = got; follow = true; }
+      await read();
+    } catch (e) { say(e.message, true); draw(); }
+  }
+  // the version from before the saves, as an unsaved edit: its lines are seen before Save writes them
+  async function back() {
+    try {
+      const got = await post("read", { previous: true });
+      if (!editing() || dirty()) return;
+      keep(draft, 0); draft = got.text; say(""); draw(); later(); reveal(".cl.ad, .cl.rm");
+    } catch (e) { say(e.message, true); draw(); }
   }
   function jump(n) {
     const lines = draft.split("\n"), at = lines.slice(0, n - 1).join("\n").length + (n > 1 ? 1 : 0), ta = $("textarea");
@@ -293,7 +332,7 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
   }
   const row = n => { let k = 0; return rows.findIndex(r => r[0] !== "-" && ++k === n); };       // where line n of the draft is drawn
   const pick = side => { picks.push(side); merge(); };
-  const ACTIONS = { save, close: () => close(), mine: () => pick("mine"), theirs: () => pick("file"), go: b => jump(+b.dataset.n) };
+  const ACTIONS = { save, close: () => close(), mine: () => pick("mine"), theirs: () => pick("file"), go: b => jump(+b.dataset.n), reload: b => reload(b), cancel: b => reload(b, true), back };
 
   /* ---- the names of the keys, while one is typed ---- */
   let names = [], chosen = 0;
@@ -408,7 +447,8 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
     if (file.why) return ["idle", t({ "read-only": "cfg.readOnly" }[file.why] || "cfg.remote")];
     if (salty && dirty()) return ["warn", t("cfg.waits")];
     if (dirty()) return [check ? "ok" : "busy", t("cfg.unsaved")];
-    if (file.changes) return file.changes.invalid ? ["bad", t("reload.invalid")] : ["warn", t("chat.cfgRestart")];
+    if (reloading() || failed()) return cfgReload(file.reload, t);
+    if (file.changes) return file.changes.invalid ? ["bad", t("reload.invalid")] : ["warn", use()];
     return phone.matches ? ["idle", t("cfg.phone")] : null;
   }
   function draw() {
@@ -424,8 +464,10 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
     put($(".cst"), !st ? "" : st[2] ? `<button type="button" data-a="go" data-n="${st[2]}">${words}</button>` : words);
     const can = drawn() ? !salty.card.p.paste && salty.card.state === "open" : dirty() && !wrong() && !over && !busy;
     put($(".csv"), canEdit() || drawn() ? `<button type="button" class="btn sm" data-a="save"${can ? "" : ' aria-disabled="true"'}>${cfgEsc(t("cfg.save"))}</button>` : "");
-    const wait = $(".cpd"), pending = dirty() || drawn() || over ? "" : cfgPending(file.changes, t);
+    const wait = $(".cpd"), job = file.why === "remote" ? null : { ...file.reload, running: reloading() }, on = wait.contains?.(document.activeElement);
+    const pending = dirty() || drawn() || over ? "" : (failed() ? cfgFailed(file.reload, file.previous && canEdit(), t) : "") + cfgPending(file.changes, t, job);
     wait.hidden = !pending; wait.setAttribute("aria-label", t("reload.title")); put(wait, pending);
+    if (on && !wait.contains(document.activeElement)) (wait.querySelector('button:not([aria-disabled="true"])') || (pending ? wait : pane)).focus({ preventScroll: true });
     rows = over ? over.rows : cfgDiff(file.text, drawn() ? salty.text : draft);
     paint();
     const ta = $("textarea"), field = cfgField(rows), focused = document.activeElement === ta, at = place();
@@ -475,7 +517,7 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
     if (salty) seen.add(salty.m);
     if (dirty()) { draft = file.text; file.revision = null; }
     moved = false; over = check = salty = want = adding = carried = null; picks = []; past = []; ahead = []; done = new Set(); say("");
-    clearInterval(timer); clearTimeout(checking);
+    clearInterval(timer); clearTimeout(watch); clearTimeout(checking);
     shown = false; host.hidden = true;
     document.body.classList.remove("cfg-on"); page().forEach(el => { el.inert = false; });
     if (reopen) BTChat.toggle(); else if (from) BTChat.focus(from); else document.querySelector('#top [data-k="config"]')?.focus();

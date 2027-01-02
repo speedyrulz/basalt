@@ -33,13 +33,17 @@
 #p-cfg .cem .mi { min-height: 26px; font: 400 12.5px/1 var(--font-mono); cursor: pointer; }
 #p-cfg .cem .mi[aria-selected="true"], #p-cfg .cem .mi:hover { background: var(--basalt-800); color: var(--fg); }
 /* what the file sets that the server does not run with: a model or the server a row, its settings by name */
-#p-cfg .cpd { flex: none; max-height: calc(24 * var(--vh)); margin-top: 10px; overflow: auto; border-radius: 4px; font: 400 var(--fs-body)/1.4 var(--font-sans); color: var(--fg-2); }
+#p-cfg .cpd { flex: none; max-height: calc(24 * var(--vh)); margin: 6px -4px 0; padding: 4px; overflow: auto; border-radius: 4px; font: 400 var(--fs-body)/1.4 var(--font-sans); color: var(--fg-2); }   /* the padding holds a button's focus ring */
 #p-cfg .cpd dl { display: grid; gap: 6px; margin: 0; }
-#p-cfg .cpd dl > div { display: grid; grid-template-columns: minmax(90px, 30%) minmax(0, 1fr); gap: 12px; }
+#p-cfg .cpd dl > div { display: grid; grid-template-columns: minmax(90px, 30%) minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; }
 #p-cfg .cpd dt { overflow-wrap: anywhere; color: var(--fg); }
 #p-cfg .cpd dd { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
 #p-cfg .cpd code { overflow-wrap: anywhere; font: 400 12.5px/1.5 var(--font-mono); color: var(--warn); }
 #p-cfg .cpd p { margin: 8px 0 0; color: var(--fg-3); }
+/* a reload that failed: why, and the way back */
+#p-cfg .cfl { margin-bottom: 12px; }
+#p-cfg .cfl p { margin: 0 0 8px; overflow-wrap: anywhere; color: var(--fg-2); }
+#p-cfg .cfl .er { color: var(--err); }
 /* the footer: the status at the start, Save at the end; long words take a second line and leave Save where it is */
 #p-cfg .cfo { flex: none; display: flex; align-items: center; gap: 16px; min-height: 52px; padding: 8px 0; }
 #p-cfg .cst { flex: 1; min-width: 0; }
@@ -72,5 +76,7 @@
   #p-cfg .cec { flex: 1; }
   #p-cfg .cet { width: auto; }
   #p-cfg .cel { font-size: 12px; }
+  #p-cfg .cpd { max-height: calc(40 * var(--vh)); }
+  #p-cfg .cpd .btn { white-space: normal; line-height: 1.2; text-align: start; }
   #p-cfg .cl span { padding-right: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 }
