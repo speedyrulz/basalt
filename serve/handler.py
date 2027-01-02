@@ -601,6 +601,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._salty_change(path, req)
                 if path == "/api/fit":
                     return self._fit(req)
+                if path == "/api/tune":
+                    return self._tune(req)
                 if path in CONFIG_ROUTES:
                     return self._config_text(path.rpartition("/")[2], req)
                 if path in ("/sleep", "/wake"):

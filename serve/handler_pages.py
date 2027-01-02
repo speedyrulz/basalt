@@ -294,15 +294,26 @@ def page_routes(router, shared):
         def _fit(self, req: dict) -> None:
             """POST /api/fit: what the engine says about a start before it is made (serve/fit.py). It runs the engine and its
             answer names files, so it takes who may save the config."""
-            fit = getattr(shared, "fit", None)
-            if fit is None:
-                return self._json(409, {"error": {"message": "this server's settings are not known"}})
-            if not may_save(self.client_address, self.headers, shared.api_key, shared.host_names):
-                return self._json(403, {"error": {"message": "without an API key a start can be planned only from a "
-                                                             "browser on the server's own machine or its private network"}})
-            if router.registering:                       # the start asks the engine about its own models
-                return self._json(503, {"error": {"message": "the server is still starting: try again in a moment"}})
-            self._json(200, fit.answer(req, self._client_cancel()))
+            if self._may_start("fit", "a start can be planned"):
+                self._json(200, shared.fit.answer(req, self._client_cancel()))
+
+        def _tune(self, req: dict) -> None:
+            """POST /api/tune: benchmark a few drafting settings of one model, and how that goes (serve/tune.py)."""
+            if self._may_start("tuner", "drafting settings can be tuned"):
+                self._json(200, shared.tuner.answer(req))
+
+        def _may_start(self, tool: str, what: str) -> bool:
+            """Whether this client may use `shared`'s `tool`, which starts engines of its own; else it is answered why not."""
+            if getattr(shared, tool, None) is None:
+                self._json(409, {"error": {"message": "this server's settings are not known"}})
+            elif not may_save(self.client_address, self.headers, shared.api_key, shared.host_names):
+                self._json(403, {"error": {"message": f"without an API key {what} only from a browser on the server's own machine "
+                                                      "or its private network"}})
+            elif router.registering:                     # the start asks the engine about its own models
+                self._json(503, {"error": {"message": "the server is still starting: try again in a moment"}})
+            else:
+                return True
+            return False
 
         def _config_text(self, what: str, req: dict) -> None:
             """The console's config editor, all POSTs of the server's own page: read {revision?} gives the file as text, {previous: true} the version before; check {text}

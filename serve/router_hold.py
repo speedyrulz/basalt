@@ -7,7 +7,8 @@ held model's Service can be exchanged for another one meanwhile.
   * `claim` waits for the model to be idle and bars every swap, unload and sleep until `unclaim`: the time to end its engine
     and `replace` its Service. A load goes through the router's queue, where the claim would bar it too, so it comes after.
   * `hold_server` holds every model for work that needs the cards themselves. It is claimed from the start or refused: it takes
-    each engine's own turn too, which an idle sleep, an unload, a resize and the load at start take past the router.
+    each engine's own turn too, which an idle sleep, an unload, a resize and the load at start take past the router. Work that
+    needs the cards empty ends every engine (`end_server`), and `load_ended` loads again what was loaded.
   * `release` lets the waiting requests go on, and ends a claim that is left.
 """
 from __future__ import annotations
@@ -28,6 +29,7 @@ class Hold:
         self.svcs = {svc}                               # the service and the ones it was exchanged for; {None}: every model
         self.turns: list = []                           # the engine turns (Service.fifo) a hold on every model has taken
         self.kept: deque[Turn] = deque()                # the requests that came since
+        self.ended: list = []                           # the models `end_server` took out, least recently used first
         self.claiming = self.claimed = False
 
     @property
@@ -182,6 +184,33 @@ class RouterHold:
                         continue
             if r.loaded():
                 r.swap_out()
+
+    def end_server(self, hold: Hold) -> None:
+        """End every engine under a hold on all models, parked ones too; EngineStuck when one still runs."""
+        with self.cv:
+            hold.ended = [s for s in self.active if any(r.loaded() for r in self.replicas_for(s))]
+            for svc in hold.ended:                      # not loaded from here on, so `load_ended` or a request loads it
+                del self.active[svc]
+        for r in self.engines:
+            if self.cache is not None:
+                with self.park_lock:
+                    if r in self.cache:
+                        self.cache.take(r)
+                        r.end(parked=True)
+                        continue
+            if r.loaded():
+                r.end()
+
+    def load_ended(self, hold: Hold) -> None:
+        """Load the models again that `end_server` took out, before the requests that waited go on. A server paused meanwhile
+        stays unloaded and paused: the first request after the pause loads its model."""
+        self.unclaim(hold)
+        try:
+            turns = [self.preload(svc) for svc in hold.ended]
+        except (ServerPaused, GpuBusy):
+            return
+        for turn in turns:
+            self.wait(turn, None)
 
     def replace(self, hold: Hold, new, replicas: list, adapted: list, file: str) -> None:
         """Put `new`, its `replicas` and its adapter entries' services in the place of the claimed service, unloaded. The

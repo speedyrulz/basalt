@@ -108,14 +108,14 @@ class Fit:
         a, _, file, cli = self._settings(text, lambda path, group: path == a.model and flag_refused(a.engine_bin, path, group))[place]
         return a, file + cli
 
-    def _hold(self):
+    def _hold(self, owner=OWNER, reason=REASON):
         if self.reloader is None:
-            return self.router.hold_server(OWNER, REASON)
+            return self.router.hold_server(owner, reason)
         with self.reloader.lock:                        # a reload that only checks its file so far holds nothing yet
             job = self.reloader.job
             if job is not None and job.running:
                 raise ModelBusy(f"{job.model} is being reloaded; try again once it is done")
-            return self.router.hold_server(OWNER, REASON)
+            return self.router.hold_server(owner, reason)
 
     def _loaded(self) -> tuple[dict | None, list[str]]:
         """What the running engines and image encoders hold, as the answer's {"vram_mib", "ram_mib"}, None for a figure that can't
