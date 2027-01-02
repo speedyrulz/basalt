@@ -149,6 +149,6 @@ const BTImages = (function () {
         bad.length && t("chat.imgBad", { names: named(bad) })].filter(Boolean)).join("\n"),
     };
   }
-  return { content, held, stored, unsend, html, panel, FIELD };
+  return { content, named, held, stored, unsend, html, panel, FIELD };
 })();
 if (typeof module !== "undefined") module.exports = BTImages;

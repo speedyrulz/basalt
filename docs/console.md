@@ -30,7 +30,9 @@ benchmark run as the way to help without money. It never opens by itself.
 Chat in the top bar opens a drawer on the right, a test bench for the loaded model: one conversation, streamed from
 `POST /v1/chat/completions`. Enter sends, Shift+Enter starts a new line, Stop ends a reply, `+` starts a new chat and Escape
 closes the drawer. The conversation and both toggles are kept for the browser tab, so a reload keeps them and a new tab starts
-fresh; a conversation over the few megabytes a browser keeps says so, and a reload then loses its newest messages.
+fresh; a conversation over the few megabytes a browser keeps says so, and a reload then loses its newest messages, unless it is
+a saved chat: that one is read back from there, without Salty's tool calls and cards. To keep chats for longer, turn on
+[saved chats](#saved-chats). While the page is locked for want of an API key, the drawer is hidden.
 
 - **Thinking on or off:** sends `enable_thinking` to the chat template; off also sends `reasoning_effort: "none"`. A reply's
   thinking folds into a Thinking row above the answer.
@@ -57,6 +59,33 @@ fresh; a conversation over the few megabytes a browser keeps says so, and a relo
   first one loaded and awake; an asleep model wakes for the request, and a model parked in RAM is not offered.
 - Each reply ends with its tokens, decode rate and time to first token. One cut off at its token limit, or by a connection
   that ended early, says so under its text.
+
+### Saved chats
+
+The clock icon in the chat's header opens the saved chats in the conversation's place. Saving is off until you turn on **Keep
+chats in this browser** there; that also saves the chat on screen. From then on a chat is saved with each message you send and
+each reply that ends.
+
+- **Where they are:** in the browser's own storage (IndexedDB) for the console's address and port, never on the server. Another
+  browser, or the console opened under another name or port, has its own list. Clearing the site's data deletes them, and a browser
+  short of space may too: it is no backup.
+- **Who can read them:** they are not encrypted. Anyone who uses the browser profile can, and so can any other program served later
+  at the same address and port. The API key is not stored with them.
+- **What is saved:** your messages, the answers and their thinking, and the reply statistics. Of a picture only its name stays, and
+  the model is told that it is gone, as after a reload. Salty's tool calls, their results and his config cards are left out: they
+  quote the config file and the command line. His answers stay, with what they quote.
+- **Open, search, delete:** a click opens a chat, which goes on where it ended. When the chat on screen is not saved, opening
+  another takes a second press. The search looks through the messages and the pictures' names, whatever the case and the accents.
+  Deleting one chat, or all, takes a second press within four seconds. A deleted chat too long for the tab does not survive a
+  reload.
+- **Turning it off** stops the saving at once and asks whether to delete what is stored, or says so when that can't be read.
+- **One chat in two tabs:** the tab that saves second keeps its version as a second chat, and says so. A chat deleted while it is
+  open in a tab stays deleted; what is added to it there is not saved.
+- **Markdown:** the download icon writes one `.md` file, each message in a fenced block as it was typed or generated, so nothing in
+  a message acts as Markdown or HTML of the file.
+- **When it can't save:** a full storage, or a browser that allows none, is named under the message field and in the list, and the
+  chat goes on unsaved; nothing is deleted to make room. A damaged chat is listed as unreadable and can only be deleted. Chats
+  stored by a newer Basalt are left as they are.
 
 ## Salty
 
