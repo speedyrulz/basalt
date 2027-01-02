@@ -66,8 +66,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         for key in ("status_lock", "history", "monitor", "request_ctx", "prom", "totals", "requests_done", "totals_since",
                     "totals_path", "_totals_broken", "_totals_warned", "cost_input_per_million", "cost_output_per_million",
                     "cost_cache_write_per_million", "cost_cache_hit_per_million", "last_timings", "last_request_at", "started_at",
-                    "image_ids"):
+                    "image_ids", "key_totals", "bench", "daily"):
             setattr(self, key, getattr(old, key))
+        self.bench.setup = self.setup
+        self.daily.change(self.setup, self.facts)
         self.monitor.svc = self
         with old.vram_cv:
             self.vram_reserve = old.vram_queued["reserve_mib"] if old.vram_queued is not None else old.vram_reserve

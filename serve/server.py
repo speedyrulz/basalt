@@ -465,7 +465,17 @@ def retire_model(replicas: list[Service]) -> None:
                 _LOG_ENGINES[key] = tuple(e for e in engines if e is not r.engine)
 
 
-def rebuild_model(router: Router, old: Service, settings: tuple, engine_bin, logs) -> tuple[list[Service], list]:
+def speed_identity(router: Router, m, settings: tuple, replicas: list[Service], known_cards) -> tuple[list, object]:
+    """What a model's speeds are filed under: its setup, and what gives the engine's build and the names of its cards."""
+    from serve.bench_history import setup_of
+
+    def facts():
+        names = {c["index"]: c["name"] for c in known_cards()}
+        return router.build(), [names.get(i) for i in sorted(router.cards_of(replicas))]
+    return setup_of(m, settings[2] + settings[3]), facts
+
+
+def rebuild_model(router: Router, old: Service, settings: tuple, engine_bin, logs, known_cards) -> tuple[list[Service], list]:
     """model_services() for one served model with other settings (one of model_settings()), by every check of a start."""
     m, used, file_engine, cli_engine = settings
     known = engine_flags_of(engine_bin) if engine_bin else None
@@ -485,6 +495,7 @@ def rebuild_model(router: Router, old: Service, settings: tuple, engine_bin, log
     except (ModelError, ValueError) as e:
         retire_model(replicas)
         raise ModelError(str(e)) from None
+    replicas[0].setup, replicas[0].facts = speed_identity(router, m, settings, replicas, known_cards)
     for r in replicas:
         r.on_loaded = announcer(r, m, router.multi)
     return replicas, adapted
@@ -634,9 +645,10 @@ def main() -> int:
                           configured_max_context(cli_engine, file_engine), [e.alias for e, _ in m.adapters],
                           os.path.abspath(m.model) if m.model else "")
                          for m, _, file_engine, cli_engine in settings])
+    known_cards = list if a.mock_engine else machine_cards
     shared.config_editor = ConfigEditor(a.config, sys.argv[1:], engine_bin,
                                         lambda: [(s.name, s.file, s.pack_path) for s in registry.slots],
-                                        cards=list if a.mock_engine else machine_cards)
+                                        cards=known_cards)
     shared.config_text = ConfigText(shared.config_editor)
     from serve.engine import modelfile
     router = Router([], shared=shared, registry=registry, max_loaded=a.max_loaded_models, max_queue=a.max_queue,
@@ -669,7 +681,7 @@ def main() -> int:
         if shared.config_text.pending() is None:        # every model runs with the file as it is: Salty is told that one
             shared.settings_view = settings_view(a.config, sys.argv[1:])
     shared.reloader = Reloader(router, shared.config_text, settled=settled, retire=retire_model,
-                               build=lambda old, new: rebuild_model(router, old, new, engine_bin, logs))
+                               build=lambda old, new: rebuild_model(router, old, new, engine_bin, logs, known_cards))
 
     def register() -> None:
         """Check each model with the engine and put its Service on the router, in the config's order. A model that fails
@@ -702,10 +714,13 @@ def main() -> int:
         line, shared_sleep = shared_line(shared_items, [checked[i][0].idle_sleep for i in ok])
         if line:
             print(tagged("engine", line), flush=True)
-        from serve.bench_history import BenchHistory, bench_path_of, setup_of
+        from serve.bench_history import BenchHistory
+        from serve.daily_speeds import DailySpeeds, Running, save_regularly
         from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file
+        from serve.util.history_file import history_path
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
+        running = Running()
         for i in ok:
             if stopped.is_set():
                 return
@@ -743,7 +758,9 @@ def main() -> int:
                 s.totals_path = tp
                 s.load_totals(pricing_cli)
             # the words as written: `checked` leaves out what this engine refuses, which another build may take
-            s.bench = BenchHistory(bench_path_of(tp), setup_of(m, settings[i][2] + settings[i][3]))
+            s.setup, s.facts = speed_identity(router, m, settings[i], replicas, known_cards)
+            s.bench = BenchHistory(history_path(tp, "bench"), s.setup)
+            s.daily = DailySpeeds(history_path(tp, "speeds"), s.setup, s.facts, running)
             for replica in replicas:
                 replica.on_loaded = announcer(replica, m, multi)
             start_timers(replicas, router, multi, announce_sleep=not shared_sleep)
@@ -766,6 +783,7 @@ def main() -> int:
                 router.set_cache(*model_cache_plan(a, services))
         except SystemExit:                              # fail() printed why
             return give_up(None)
+        threading.Thread(target=save_regularly, args=([s.daily for s in services], stopped), daemon=True, name="daily-speeds").start()
         router.start_telemetry()
         if router.cache is not None:
             router.start_guard()
@@ -837,6 +855,7 @@ def main() -> int:
         closers = [router.stop, httpd.shutdown]
         for s in router.engines:
             closers += [getattr(s.engine, "close", None), s.vision.close if s.vision else None]
+        closers += [s.daily.save for s in services]     # last, with the requests that ended meanwhile
         for close in filter(None, closers):
             try:
                 close()

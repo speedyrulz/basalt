@@ -198,14 +198,14 @@ function drawSalty(c, d, k, frame) {
 const shareWidth = (w, h) => Math.min(900, w > 900 ? .65 * w : w - 20, (h - (w > 900 ? 130 : 180)) * 1200 / 630);
 
 // puts the page behind a modal dialog out of reach of the keyboard; the returned function gives it back, and the focus to what
-// held it: a top bar that redrew meanwhile has the same button again under its key
+// held it: a top bar or a Stats tab that redrew meanwhile has the same button again under its key
 function coverPage(host) {
   const from = document.activeElement, key = from?.dataset?.k;
   const behind = [...document.body.children].filter(el => el !== host && !el.inert);
   behind.forEach(el => { el.inert = true; });
   return () => {
     behind.forEach(el => { el.inert = false; });
-    (from?.isConnected || !key ? from : document.querySelector(`#top [data-k="${CSS.escape(key)}"]`))?.focus();
+    (from?.isConnected || !key ? from : document.querySelector(`:is(#top, #p-stats) [data-k="${CSS.escape(key)}"]`))?.focus();
   };
 }
 

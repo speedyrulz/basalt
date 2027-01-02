@@ -541,8 +541,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._salty(path)
             elif path == "/api/bench":
-                if self._authorized():
-                    self._bench_runs()
+                if self._authorized():                  # the stored benchmark runs, and how the newest compares
+                    self._history(lambda svc: svc.bench.view())
+            elif path == "/api/speeds":
+                if self._authorized():                  # the finished requests' speeds by day
+                    self._history(lambda svc: svc.daily.view(svc.vram_reserve))
             elif path == "/api/keys":
                 if self._authorized():
                     self._keys()

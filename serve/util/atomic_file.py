@@ -1,4 +1,4 @@
-"""Replace a file atomically through a sibling temporary file, without Windows mkstemp spin.
+"""Replace a file atomically through a sibling temporary file, without Windows mkstemp spin, and lock a file between processes.
 
 Python's `tempfile.mkstemp` retries `PermissionError` up to `TMP_MAX` (2^31 - 1 on Windows)
 whenever `os.access(dir, os.W_OK)` returns True, assuming a same-named directory collided.
@@ -80,3 +80,19 @@ def _sync_folder(folder: str) -> bool:
     except OSError:
         return False
     return True
+
+
+def locked(path: str | os.PathLike[str], mode="ab"):
+    """The file, open, and locked until it is closed or this process ends. OSError while another process holds it."""
+    f = open(path, mode)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise
+    return f

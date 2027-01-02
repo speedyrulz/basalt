@@ -23,6 +23,7 @@ from serve.engine.media_file import (DataUriHashCache, Media, MediaFile, MediaMa
 from serve.engine.vision_env import (GPU_MODES, VISION_MODES, VISION_USAGE, check_gpu, child_env, engine_args,
                                      gpu_card_name, gpu_list, gpu_text, gpus_in_play, vision_card, vision_env,
                                      vision_item, vision_mode)
+from serve.util.atomic_file import locked
 from serve.util.console import tagged
 from serve.util.file_lock import locked
 

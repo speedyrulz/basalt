@@ -129,6 +129,39 @@ class Reloads(ReloadBase):
         self.chat("A")
         self.assertEqual(new.requests_done, before[1] + 1)
 
+    def test_the_histories_and_the_keys_use_go_on(self):
+        """The benchmark runs, the daily speeds and each key's use, and a speed counts for the settings it ran with: also for the
+        old ones, when a failed load puts them back."""
+        self.chat("A")
+        old, build = self.router.service_for("A"), self.reloader.build
+        old.setup, old.facts, old.key_totals = ["old"], lambda: (None, ["card"]), {"key_1": {"requests": 3}}
+        old.bench.setup = old.setup
+        old.daily.change(old.setup, old.facts)
+        kept = old.bench, old.daily, old.key_totals
+
+        def rebuilt(*args):
+            new, adapted = build(*args)
+            new[0].setup, new[0].facts = ["new"], lambda: (None, ["card"])
+            return new, adapted
+        self.reloader.build = rebuilt
+
+        def spoken():
+            """The setup a request that ends now is counted for."""
+            svc = self.router.service_for("A")
+            self.assertEqual([a is b for a, b in zip((svc.bench, svc.daily, svc.key_totals), kept)], [True] * 3)
+            svc.daily.record(time.time(), 10, False, None, decode=(1000, 1000))
+            return svc.bench.setup, svc.daily.view(None)["setup"]
+        first = spoken()
+        old.daily.record(time.time(), 10, False, None, decode=(1000, 1000))         # counted, and not filed before the reload
+        self.built = lambda engines: setattr(engines[0], "fail", "out of memory")
+        self.assertEqual(self.reload()["phase"], "failed")
+        self.assertEqual(spoken(), first)
+        self.built = lambda engines: None
+        self.assertEqual(self.reload()["phase"], "done")
+        second = spoken()
+        self.assertEqual((first[0], second[0]), (["old"], ["new"]))
+        self.assertEqual({d["setup"]: d["decode"]["n"] for d in kept[1].view(None)["days"]}, {first[1]: 3, second[1]: 1})
+
     def test_a_vram_reserve_goes_on(self):
         """One set since the start, applied or still queued: the new engine keeps that much free too."""
         self.chat("A")
