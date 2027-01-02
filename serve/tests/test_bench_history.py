@@ -39,7 +39,7 @@ def run(build=OLD, setup="s1", rev=1, shared=False, at=1000, limits=(300.0,), dr
 class Setup(unittest.TestCase):
     def hash_of(self, *cli, cards=("RTX",)):
         a, _, file_words, cli_words = model_settings(build_parser(), list(cli))[0]
-        return bh.setup_hash(bh.setup_of(a, file_words + cli_words), list(cards))
+        return bh.setup_hash(bh.setup_of(a, file_words + cli_words), list(cards), None)
 
     def test_every_setting_that_changes_the_speed_changes_it(self):
         base = ("--model", "m.basalt", "--max-context", "8192")
@@ -132,6 +132,8 @@ class Files(unittest.TestCase):
         self.assertEqual(bh.bench_path_of(base), str(Path("/m/c.totals.bench.jsonl")))
         self.assertEqual(bh.bench_path_of(totals_path_for_model(base, "Qwen 3.8")), str(Path("/m/c.totals.qwen3.8.bench.jsonl")))
         self.assertNotEqual(bh.bench_path_of(totals_path_for_model(base, "bench")), bh.bench_path_of(base))
+        self.assertEqual(bh.bench_path_of("/x/run.a"), "/x/run.a.bench.jsonl")
+        self.assertEqual(bh.bench_path_of("/x/run.b"), "/x/run.b.bench.jsonl")
         for off in (totals_path_of("none", "/m/c.json"), totals_path_of("off", "/m/c.json"), totals_path_of("", None)):
             self.assertIsNone(bh.bench_path_of(off))
 
@@ -170,6 +172,28 @@ class Files(unittest.TestCase):
         self.out.truncate(0)
         self.assertEqual(self.ats(self.open()), [5, 1])
         self.assertEqual(self.out.getvalue().strip("\0"), "", "the file reads clean from then on")
+
+    def test_a_second_damage_keeps_the_copy_of_the_first(self):
+        first = json.dumps(run(at=1)).encode() + b"\nDAMAGE-ONE\n"
+        self.path.write_bytes(first)
+        self.open()
+        second = self.path.read_bytes() + b"DAMAGE-TWO\n"
+        for _ in range(2):                              # the same damage again needs no copy of its own
+            self.path.write_bytes(second)
+            self.assertEqual(self.ats(self.open()), [1])
+        self.assertEqual(self.bad.read_bytes(), first)
+        self.assertEqual((self.dir / "c.totals.bench.bad2.jsonl").read_bytes(), second)
+        self.assertEqual(len(list(self.dir.iterdir())), 3)
+        self.assertIn("bad2.jsonl", self.out.getvalue())
+
+    def test_a_run_of_a_later_build_reads_without_what_it_added(self):
+        later = copy.deepcopy(run(at=1))
+        for part in (later, later["facts"], later["build"], later["rows"], later["rows"]["conv"]):
+            part["added"] = 5
+        self.path.write_text(json.dumps(later) + "\n", encoding="utf-8")
+        self.assertEqual(self.open().view()["runs"], [run(at=1)])
+        self.assertFalse(self.bad.exists())
+        self.assertEqual(self.out.getvalue(), "")
 
     def test_a_file_that_is_all_garbage_starts_anew(self):
         self.path.write_bytes(b"\0" * 500)
@@ -236,12 +260,27 @@ class Routes(unittest.TestCase):
         r = answer["runs"][0]
         self.assertEqual((r["rows"], r["rev"], r["shared"], r["build"]), (rows(), 1, False, None))
         self.assertGreaterEqual(r["at"], before)
-        self.assertEqual(r["setup"], bh.setup_hash(["m.basalt"], r["facts"]["cards"]))
+        self.assertEqual(r["setup"], bh.setup_hash(["m.basalt"], r["facts"]["cards"], None))
         self.assertEqual(r["facts"]["context"], 32768)
         self.assertEqual(answer["compare"], {"status": "unknown_build"})
         self.assertEqual(self.req(), (200, answer))
         self.assertEqual(self.req(f"/api/bench?model={self.svc.model}"), (200, answer))
         self.assertEqual(len(self.path.read_text(encoding="utf-8").splitlines()), 1)
+
+    def test_a_reserve_set_while_running_is_another_setup(self):
+        self.svc.engine.vram = lambda reserve_mib: {"reserve_mib": reserve_mib}
+
+        def bench(build):
+            self.httpd.router.shared.build = build
+            return self.req(body=self.body)[1]["compare"]["status"]
+
+        def reserve(mib):
+            self.assertEqual(self.req("/v1/vram", {"reserve_mib": mib})[0], 200)
+        self.assertEqual(bench(OLD), "first")
+        reserve(20000)
+        self.assertEqual(bench(NEW), "setup")
+        reserve(None)
+        self.assertEqual(bench(NEW), "compared")
 
     def test_the_key_the_page_and_the_model_are_checked(self):
         self.assertEqual(self.req(key=None)[0], 401)

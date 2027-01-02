@@ -211,8 +211,9 @@ def page_routes(router, shared):
                 return
             facts = facts_of(router, svc)
             self._json(200, {"model": svc.model, **svc.bench.add({
-                "at": int(time.time()), "build": router.build(), "setup": setup_hash(svc.bench.setup, facts["cards"]),
-                "shared": others_ran(router, result["took_s"]), "facts": facts, **result})})
+                "at": int(time.time()), "build": router.build(), "facts": facts,
+                "setup": setup_hash(svc.bench.setup, facts["cards"], svc.vram_reserve),
+                "shared": others_ran(router, result["took_s"]), **result})})
 
         def _logs(self):
             """GET /api/logs?after=<id>&limit=<n>: the newest lines after that id, and the newest id."""

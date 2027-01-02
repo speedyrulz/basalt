@@ -1,9 +1,9 @@
 """The console's benchmark runs, kept beside the model's totals file, and how the newest compares with an earlier build.
 
 The page sends a finished run's figures; the server adds the time, the build, the setup and what else it knows, and
-compares. Only runs of one setup are compared: the setup is a hash of the model file, the cards and the settings as the
-person wrote them, never of what the server or the engine derives from those, which an update may change. One run is a
-single pass and noisy, so a comparison states a difference and no cause.
+compares. Only runs of one setup are compared: the setup is a hash of the model file, the cards, the settings as the
+person wrote them and a VRAM reserve set since the start, never of what the server or the engine derives from those, which
+an update may change. One run is a single pass and noisy, so a comparison states a difference and no cause.
 
     python -m unittest serve.tests.test_bench_history -v
 """
@@ -33,8 +33,9 @@ EDGE_S = 0.5                    # a request that ended this close to the run's s
 
 
 def bench_path_of(totals_path: str | None) -> str | None:
-    """The runs' file beside a model's totals file ('c.totals.json' -> 'c.totals.bench.jsonl'); None where none is kept."""
-    return str(Path(totals_path).with_suffix(".bench.jsonl")) if totals_path else None
+    """The runs' file beside a model's totals file ('c.totals.json' -> 'c.totals.bench.jsonl', another name whole: 'run.a' ->
+    'run.a.bench.jsonl'); None where none is kept."""
+    return totals_path.removesuffix(".json") + ".bench.jsonl" if totals_path else None
 
 
 def setup_of(a, words: list[str]) -> list:
@@ -52,11 +53,13 @@ def setup_of(a, words: list[str]) -> list:
             sorted(a.sampling_launch.items())]
 
 
-def setup_hash(setup: list, cards: list[str]) -> str:
-    return hashlib.sha256(json.dumps([setup, cards]).encode()).hexdigest()[:16]
+def setup_hash(setup: list, cards: list[str], reserve_mib: int | None) -> str:
+    """`reserve_mib`: the VRAM reserve POST /v1/vram set, which resizes the expert cache; None while the start's applies."""
+    return hashlib.sha256(json.dumps([setup, cards, reserve_mib]).encode()).hexdigest()[:16]
 
 
-# ---- one run's fields, from the page or from the file: known names and types only, else ValueError
+# ---- one run's fields, from the page or from the file: known types only, else ValueError. The page's names must match too
+# (`exact`); in the file a name this build does not know is left out, so a run a later build stored still reads
 def _number(value, what: str, low, high, whole=False):
     if type(value) is not int and (whole or type(value) is not float) or not low <= value <= high:
         raise ValueError(f"{what}: a {'whole ' if whole else ''}number from {low} to {high}")
@@ -81,15 +84,15 @@ def _list(value, what: str) -> list:
     return value
 
 
-def _object(value, what: str, keys) -> dict:
-    if not isinstance(value, dict) or set(value) != set(keys):
+def _object(value, what: str, keys, exact: bool) -> dict:
+    if not isinstance(value, dict) or not set(keys) <= set(value) or exact and len(value) > len(keys):
         raise ValueError(f"{what}: an object with {', '.join(keys)}")
-    return value
+    return {k: value[k] for k in keys}
 
 
-def _row(name: str, row) -> dict:
+def _row(name: str, row, exact: bool) -> dict:
     what = f"rows.{name}"
-    row = _object(row, what, ("tps", "n", "est") if name == "prefill" else ("tps", "n", "acc", "len", "est"))
+    row = _object(row, what, ("tps", "n", "est") if name == "prefill" else ("tps", "n", "acc", "len", "est"), exact)
     out = {"tps": _number(row["tps"], f"{what}.tps", 0, MAX_TOK_S), "n": _number(row["n"], f"{what}.n", 1, MAX_TOKENS, True),
            "est": _flag(row["est"], f"{what}.est")}
     if not out["tps"]:
@@ -100,12 +103,12 @@ def _row(name: str, row) -> dict:
     return out
 
 
-def measured(req: dict) -> dict:
+def measured(req: dict, exact: bool = True) -> dict:
     """What the page measured, from the body of its POST (`model` aside)."""
-    req = _object({k: v for k, v in req.items() if k != "model"}, "a benchmark result", ("rev", "took_s", "rows"))
-    rows = _object(req["rows"], "rows", ROWS)
+    req = _object({k: v for k, v in req.items() if k != "model"}, "a benchmark result", ("rev", "took_s", "rows"), exact)
+    rows = _object(req["rows"], "rows", ROWS, exact)
     return {"rev": _number(req["rev"], "rev", 1, MAX_TOKENS, True), "took_s": _number(req["took_s"], "took_s", 0, MAX_TOOK_S),
-            "rows": {name: _row(name, rows[name]) for name in ROWS}}
+            "rows": {name: _row(name, rows[name], exact) for name in ROWS}}
 
 
 STORED = ("at", "build", "setup", "shared", "facts", "rev", "took_s", "rows")
@@ -114,10 +117,10 @@ FACTS = ("cards", "power_limits", "driver", "kv", "slots", "context")
 
 def stored(run) -> dict:
     """A run as the file keeps it."""
-    run = _object(run, "a run", STORED)
-    facts, build = _object(run["facts"], "facts", FACTS), run["build"]
+    run = _object(run, "a run", STORED, exact=False)
+    facts, build = _object(run["facts"], "facts", FACTS, exact=False), run["build"]
     if build is not None:
-        build = {k: _text(v, f"build.{k}") for k, v in _object(build, "build", ("version", "commit")).items()}
+        build = {k: _text(v, f"build.{k}") for k, v in _object(build, "build", ("version", "commit"), exact=False).items()}
     if not isinstance(run["setup"], str):
         raise ValueError("setup: a text")
     return {"at": _number(run["at"], "at", 0, 1 << 40, True), "build": build, "setup": _text(run["setup"], "setup"),
@@ -127,7 +130,7 @@ def stored(run) -> dict:
                                        for p in _list(facts["power_limits"], "power_limits")],
                       "driver": _text(facts["driver"], "driver"), "kv": _text(facts["kv"], "kv"),
                       **{k: None if facts[k] is None else _number(facts[k], k, 0, MAX_TOKENS, True) for k in ("slots", "context")}},
-            **measured({k: run[k] for k in ("rev", "took_s", "rows")})}
+            **measured({k: run[k] for k in ("rev", "took_s", "rows")}, exact=False)}
 
 
 # ---- the comparison
@@ -204,9 +207,9 @@ def facts_of(router, svc) -> dict:
 class BenchHistory:
     """One model's runs, oldest first, and their file: a JSON object a line, written whole and replaced at once.
 
-    A line that does not read as a run is left out; the file as it was is then kept as '<name>.bad.jsonl'. A file that
-    cannot be read is never written over. Without a file, or while it cannot be written, the runs last until the server
-    stops, and `saved` is False."""
+    A line that does not read as a run is left out; the file as it was is then kept as '<name>.bad.jsonl', or '.bad2.jsonl'
+    and on beside earlier ones. A file that cannot be read is never written over. Without a file, or while it cannot be
+    written, the runs last until the server stops, and `saved` is False."""
 
     def __init__(self, path: str | None = None, setup: list | None = None):
         self.path, self.setup = Path(path) if path else None, setup or []
@@ -235,8 +238,11 @@ class BenchHistory:
         del self._runs[:-KEEP]
         if not bad:
             return
-        kept = self.path.with_suffix(".bad.jsonl")
         try:
+            kept, n = self.path.with_suffix(".bad.jsonl"), 1
+            while kept.exists() and kept.read_bytes() != raw:       # an earlier damage keeps its copy
+                n += 1
+                kept = self.path.with_suffix(f".bad{n}.jsonl")
             self._replace(kept, raw)
             self._replace(self.path, self._text())
         except OSError as e:
