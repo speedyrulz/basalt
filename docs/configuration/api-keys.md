@@ -38,6 +38,8 @@ from -1000 to 1000, where the lower number goes first. It is set when the key is
 
 - A request that asks for more is not refused: it runs with the key's. The request monitor shows the priority it ran with.
 - A request that names none gets the key's, so an app that cannot send `priority` goes first or last by its key.
+- The limit is not one on how many requests wait. A key with priority 0 can still send 1000, then 999 and so on, and each passes
+  [`max-queue`](models.md#queue-limits), which counts only the requests ahead.
 - The server's own key and a server without an API key have no limit: there, any client can ask for any priority.
 
 ## What a named key can do

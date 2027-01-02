@@ -142,9 +142,10 @@ Requests that wait for their model's turn queue without a limit by default: for 
 or for a free slot of a model that already runs its `max-running` requests (one, by default). With either limit set, all three
 waits are in one queue, by [priority](../running.md#request-priority), then first come first served:
 
-- `max-queue` (server section or command line) is the most requests waiting. One more is answered at once with a `429` and
-  `Retry-After`. The limit counts only the requests ahead of the new one, so a more urgent request can
-  still join a full queue.
+- `max-queue` (server section or command line) is the most requests waiting ahead of a new one. With that many, it is answered at once
+  with a `429` and `Retry-After`. Less urgent requests do not count, so a more urgent request can still join a full queue.
+  It therefore does not limit how many wait in total when clients choose their own `priority`: one that sends a lower number each
+  time is never refused. A [named key](api-keys.md#priority) does not stop that either, as its limit leaves every higher number free.
 - `queue-timeout` is the most seconds a request waits. Then it leaves the queue and is answered with a `503` and `Retry-After`. A
   streamed request that already got keep-alive comments ends with an error event instead.
 - A request that waits for a swap and then for a slot waits once: it holds one place in the queue, and its seconds count from
