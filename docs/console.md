@@ -169,7 +169,32 @@ idle server. A generation row reports decode tokens a second and, with a drafter
 verify pass; rates come from the server's `timings`, else from the wall clock, and the panel says so.
 
 It is one pass, a quick look at this machine. A number to publish comes from `basalt-bench`
-([community runs](community.md)). The result stays with the tab; Salty's `live_state` includes it.
+([community runs](community.md)). The latest result stays with the tab; Salty's `live_state` includes it.
+
+### Benchmark history
+
+The server keeps each finished run, and the line under the result card says how it compares with the last run of another build.
+History, on the card and in the Benchmark panel, lists the runs with one sentence on the newest: decode (the geometric mean of
+its three rows) and prefill, in percent. It states the difference, never a cause. Each run is a single pass and speeds vary from
+run to run, so run it again before you trust a difference.
+
+- **What is compared:** runs with the same setup and the same benchmark prompts. The setup is the model file (name and size), the
+  cards, the engine settings as you wrote them in the config and on the command line, `gpu`, `gpu-mode`, `gpu-share`, `vision`,
+  `max-running`, `more-samplers`, the sampling defaults, and the VRAM reserve when `POST /v1/vram` has changed it since the
+  start. A default that changes with an update is part of the build. With other settings the page says so and gives no
+  percentage; the older figures stay in the list.
+- **What is not:** a run during which this server handled other requests, one without the server's `timings`, and one of an
+  unknown build. Another program on the machine is not noticed. A changed power limit or driver is named beside the figures.
+- **What is kept:** the time, the build, a hash of the setup, the cards with their power limits and driver, the KV type, slots
+  and context, and the figures; no prompt, answer or key. The newest 200 runs of each model stay.
+- **Where:** beside the [totals file](#pricing-and-totals), as `<config>.totals.bench.jsonl`, or `<config>.totals.<model>.bench.jsonl` with
+  several models; a `totals-file` name that does not end in `.json` stays whole (`run.a.bench.jsonl`). With `totals-file`
+  set to `none`, or no config and no `totals-file`, the runs last until the server stops, and the page says so. To clear the history, stop the server and delete the file; Reset totals leaves it.
+- **A damaged file:** lines that do not read are left out with a warning, and the file as it was is kept as `.bench.bad.jsonl`, a later
+  one as `.bench.bad2.jsonl` and so on. What a newer build added to a run is not damage: the run stays without it. A file that
+  cannot be read is left alone. After a failed write the next run tries again and writes the missed ones too.
+
+The page calls `GET /api/bench?model=` and `POST /api/bench` (`model`, `rev`, `took_s`, `rows`); the POST only from the server's own page.
 
 ## Share card
 

@@ -5,6 +5,7 @@ import collections
 import threading
 import time
 
+from serve.bench_history import BenchHistory
 from serve.engine.mock import Engine
 from serve.frontend import ChatTemplate
 from serve.prompt import CTX_SLACK
@@ -374,6 +375,7 @@ class ServiceCore:
         from serve.prometheus import PromStats
         self.prom = PromStats()                          # latency histograms & finish/draft totals for /metrics
         self.totals_path = None                          # persistent counters file (None: this start only)
+        self.bench = BenchHistory()                      # the console's benchmark runs (server.py gives it its file)
         self.cost_input_per_million = 0.0                # what a million input tokens costs (US dollars)
         self.cost_output_per_million = 0.0               # what a million output tokens costs
         self.cost_cache_write_per_million = None          # cache write rate (None: use input rate)
