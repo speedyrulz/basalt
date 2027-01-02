@@ -66,19 +66,24 @@ def _model_differs(old: ModelSettings, new: ModelSettings) -> list[str]:
     return names
 
 
-def differences(old: Effective, new: Effective) -> tuple[dict[int, list[str]], list[str]]:
-    """({place in old.models: names}, names): the settings of each model that differ, which a new start of that model alone would
-    take, and those that belong to the whole server. A model is the one with its alias, else the one with its file under another
-    alias (`alias`); a model that comes or goes is `models`."""
-    left, pairs = list(new.models), {}
+def same_models(old: Effective, new: Effective) -> dict[int, int]:
+    """{place in old.models: place in new.models}: a model is the one with its alias, else the one with its file under another."""
+    left, pairs = list(range(len(new.models))), {}
     for same in (lambda o, n: o.alias == n.alias and (o.alias or o.path == n.path), lambda o, n: o.path == n.path):
         for i, o in enumerate(old.models):
-            found = None if i in pairs else next((n for n in left if same(o, n)), None)
-            if found:
+            found = None if i in pairs else next((j for j in left if same(o, new.models[j])), None)
+            if found is not None:
                 pairs[i] = found
                 left.remove(found)
-    models = {i: names for i, n in sorted(pairs.items()) if (names := _model_differs(old.models[i], n))}
-    server = ["alias"] if any(old.models[i].alias != n.alias for i, n in pairs.items()) else []
-    if left or len(pairs) < len(old.models):
+    return pairs
+
+
+def differences(old: Effective, new: Effective) -> tuple[dict[int, list[str]], list[str]]:
+    """({place in old.models: names}, names): the settings of each model that differ, which a new start of that model alone would
+    take, and those that belong to the whole server: `alias` for a model with another name, `models` for one that comes or goes."""
+    pairs = same_models(old, new)
+    models = {i: names for i, j in sorted(pairs.items()) if (names := _model_differs(old.models[i], new.models[j]))}
+    server = ["alias"] if any(old.models[i].alias != new.models[j].alias for i, j in pairs.items()) else []
+    if len(pairs) < max(len(new.models), len(old.models)):
         server.append("models")
     return models, server + _differ(old.server, new.server)

@@ -39,6 +39,7 @@ class Shared:
         self.settings_view: dict = {}                 # the --config file and command line, secrets dropped, for /api/salty/config
         self.config_editor = None                     # the changes the console's Salty may propose to it (config_edit)
         self.config_text = None                       # the same file as text, for the console's config editor (config_text)
+        self.reloader = None                          # takes a model's changed settings from that file (reload)
         self.build: dict | None = None                # the engine binary's {"version", "commit"} (--version); None: unknown
         self.config_entries: list[dict] = []          # the --config file's "models", as written, for the models page
         self.config_dir: str = ""                     # the --config file's directory: the models page resolves packs against it
@@ -121,6 +122,17 @@ class Registry:
             slot.svc, slot.names, slot.model = svc, svc.served_names(), svc.model
             self.by_id.setdefault(svc.model, slot)
             slot.state = READY
+            self.cv.notify_all()
+
+    def replace(self, index: int, svc, views, file: str) -> None:
+        """The slot's model has another service: its names, and its adapter entries', are the new one's."""
+        with self.cv:
+            slot = self.slots[index]
+            self.by_id = {name: s for name, s in self.by_id.items() if s is not slot}
+            slot.svc, slot.views, slot.names = svc, list(views), svc.served_names()
+            slot.file, slot.adapted = file, [v.model for v in views]
+            for name in (slot.model, *slot.adapted):
+                self.by_id.setdefault(name, slot)
             self.cv.notify_all()
 
     def failed(self, index: int, why: str) -> None:

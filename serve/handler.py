@@ -61,6 +61,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         cancel = None                                       # set when the client left
         turn = None                                         # this request's router turn
         held = 0                                            # the bytes this request holds in the response store
+        waited = None                                       # the turn it waited with before that one (router.enter)
+        inside = None                                       # the model it is counted in on (router.enter)
         sse_open = False                                    # the stream's headers went out
         live = None                                         # this request's entry in router.live (answer now)
         caller = None                                       # who sent this request (_authorized)
@@ -266,7 +268,24 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                             break
                     prefix = "".join(chunks)
             self.turn = router.join(self.svc, generation=live is not None, session=live.session if live else None,
-                                    prefix=prefix, forced=forced)
+                                    prefix=prefix, forced=forced, after=self.waited)
+            self._wait_turn(stream)
+            self.svc = on_replica(self.svc, self.turn.replica)
+
+        def _enter(self, find, stream: bool = False) -> bool:
+            """Set `self.svc` to the service `find()` gives and count this request in on it, once no hold keeps new requests out
+            of its model; the name is looked up again after a wait, which may have given it another service. False: no such model."""
+            while (svc := find()) is not None:
+                self.svc, self.turn = svc, router.enter(svc, self.waited)
+                if self.turn is None:
+                    self.inside = svc
+                    return True
+                self.waited = self.turn
+                self._wait_turn(stream)
+            self.svc = None
+            return False
+
+        def _wait_turn(self, stream: bool) -> None:
             if not router.wait(self.turn, 0):
                 cancel, beat = self._client_cancel(), time.monotonic()
                 while not router.wait(self.turn, router.poll_s(self.turn, TURN_POLL_S)):
@@ -281,7 +300,6 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                             self.wfile.flush()
                         except OSError:
                             raise ClientGone from None
-            self.svc = on_replica(self.svc, self.turn.replica)
 
         def _split_page(self, origin) -> bool:
             """On the API listener of split ports: `origin` is this server's own page, on the web port."""
@@ -618,8 +636,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self._json(409 if r == "busy" else 200, {"status": r})
                 return
             if path == "/load":                              # load ahead of a request
-                self.svc = router.shown()
                 try:
+                    self._enter(router.shown)
                     self._take_turn()
                     router.load(self.svc)
                     self._json(200, {"status": "loaded"})
@@ -690,15 +708,17 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if path in ("/v1/load", "/v1/unload", "/models/load", "/models/unload"):
                     if req.get("model") is not None:
                         router.await_model(req["model"])
-                    target = router.shown() if req.get("model") is None else router.service_for(req["model"])
+                    find = router.shown if req.get("model") is None else lambda: router.service_for(req["model"])
+                    unload = path in ("/v1/unload", "/models/unload")
+                    target = find() if unload else self.svc if self._enter(find) else None
                     if target is None:
                         self._json(404, {"error": {"message": "model not found"}})
                         return
                     self.svc = target = base_of(target)
-                    if path in ("/v1/unload", "/models/unload"):
+                    if unload:
                         result = router.unload(target)
                         if result == "busy":
-                            raise ModelBusy("a request is running or queued")
+                            raise ModelBusy(getattr(result, "reason", None) or "a request is running or queued")
                     elif target in router.pools or target.loading:                 # a load in progress: wait for it like any request
                         self._take_turn()
                         router.load(target)
@@ -804,13 +824,17 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     "/tokenize", "/detokenize", "/apply-template", "/v1/completions", "/v1/completions/stream",
                     "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount")
                 router.await_model(requested)                # a model still being registered is waited for, bounded
-                self.svc = router.shown() if raw_model_optional else router.service_for(requested)
-                if self.svc is None and router.one_name and isinstance(requested, str) and requested.strip():
-                    # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
-                    # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never
-                    # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
-                    self.svc = router.shown()
-                if self.svc is None:
+
+                def find():
+                    svc = router.shown() if raw_model_optional else router.service_for(requested)
+                    if svc is None and router.one_name and isinstance(requested, str) and requested.strip():
+                        # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
+                        # as Strata and llama.cpp's single-model servers do. The reply names the served model, never
+                        # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
+                        svc = router.shown()
+                    return svc
+                if not self._enter(find, bool(req.get("stream")) and path in (
+                        "/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/completions")):
                     self._unknown_model(path, requested)
                     return
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
@@ -904,7 +928,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.monitor.finish()
             if self.turn is not None:
                 router.leave(self.turn)
-                self.turn = None
+            self.turn = self.waited = None
+            if self.inside is not None:
+                router.exit(self.inside)
+                self.inside = None
             if self.held:
                 shared.response_store.release(self.held)
                 self.held = 0

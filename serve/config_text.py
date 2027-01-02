@@ -14,12 +14,14 @@ import json
 import os
 import re
 from collections import Counter
+from dataclasses import dataclass, replace
+from pathlib import Path
 
 from serve import adapters
-from serve.config import ENGINE_FLAGS, SERVER_FLAGS, check_engine_flags, config_name, model_settings, secret_name
+from serve.config import ENGINE_FLAGS, SERVER_FLAGS, check_engine_flags, config_name, model_settings, read_config, secret_name
 from serve.config_check import problems, raising_parser
-from serve.config_edit import BY_HAND, ENGINE_KEYS, ENTRY_KEYS, SERVER_KEYS, ConfigEditor, Conflict, _Block
-from serve.config_effective import Effective, differences, effective
+from serve.config_edit import BOM, BY_HAND, ENGINE_KEYS, ENTRY_KEYS, SERVER_KEYS, ConfigEditor, Conflict, _Block
+from serve.config_effective import Effective, differences, effective, same_models
 from serve.start_checks import check_start, model_file_problems
 from serve.util.config_json import without_comments
 
@@ -247,18 +249,74 @@ def _by_hand(text: str) -> Counter:
                    if config_name(k) in BY_HAND)
 
 
+class NeedsRestart(ValueError):
+    """What the file changes is used by a new start of the whole server only; `names` says which settings."""
+
+    def __init__(self, names: list[str]):
+        super().__init__(f"{', '.join(names)}: used after a restart of the server only")
+        self.names = names
+
+
+@dataclass(frozen=True)
+class ModelChange:
+    """What a reload of one running model takes from the file."""
+    names: list[str]                                # its settings that differ; none: nothing to do
+    restart: list[str]                              # the ones of the whole server that differ and stay as they run
+    text: str                                       # the config the model is built from: the file, with the start's "server"
+    place: int                                      # the model's in that config, as model_settings() gives them
+    revision: str                                   # the file's, for the page
+
+
 class ConfigText:
     def __init__(self, editor: ConfigEditor):
         self.editor = editor
+        self.server: dict = {}                          # the "server" block the start read: a model is built with it until the next
         self.running: Effective | None = None           # what the server's models run with; None until they are registered
         self.lacks: set[tuple] = set()                  # (model file, flag) of each "engine" flag its model does not have
         self._seen: tuple | None = None                 # what changes() last read: (the file's stat, _compared() of it)
 
-    def runs(self, settings: list[tuple]) -> None:
-        """The start's settings (model_settings), which the file is compared with from now on."""
+    def runs(self, settings: list[tuple], text: str | None = None) -> None:
+        """The start's settings (model_settings), which the file is compared with from now on, and the text they came from."""
+        self.server = read_config(self.editor.path, text).get("server", {}) if text is not None else {}
         self.lacks = {(m.model, flag) for m, *_ in settings for flag in m.skipped}
         self._seen = None
         self.running = effective(settings)
+
+    def reload_of(self, index: int, revision: str | None = None) -> ModelChange:
+        """What the running model at place `index` would take from the file. ValueError for a file the next start would refuse,
+        Conflict when it is not the one `revision` names, NeedsRestart when only the whole server's settings changed."""
+        if self.running is None or not self.editor.path:
+            raise ValueError("the server was started without a config file")
+        text, now = self._disk()
+        if revision is not None and revision != now:
+            raise Conflict("the config file changed on disk")
+        self.editor._check_start(text, files=True)
+        new = effective(model_settings(raising_parser(), self.editor.cli, self._lacked, text))
+        models, restart = differences(self.running, new)
+        place = same_models(self.running, new).get(index)
+        if place is None:
+            raise NeedsRestart(["models"])
+        if self.running.models[index].alias != new.models[place].alias:
+            raise NeedsRestart(["alias"])
+        if index not in models and restart:
+            raise NeedsRestart(restart)
+        text = json.dumps({**read_config(self.editor.path, text), "server": self.server})
+        return ModelChange(models.get(index, []), restart, text, place, now)
+
+    def reloaded(self, index: int, settings: tuple, loaded: bool) -> None:
+        """The model at place `index` runs with these settings (one of model_settings()) now. Once the whole file is in use and
+        a load has shown that it works, the next save keeps it as the version from before."""
+        m = settings[0]
+        self.lacks |= {(m.model, flag) for flag in m.skipped}
+        models = list(self.running.models)
+        models[index] = effective([settings]).models[0]
+        self.running = replace(self.running, models=models)
+        self._seen = None
+        if loaded and self.pending() is None:
+            self.editor.written = None
+
+    def _lacked(self, path: str, group: list[str]) -> bool:
+        return (path, group[0]) in self.lacks
 
     def changes(self) -> dict | None:
         """What the file sets that the server does not run with, by name: `reload` {model: names} of each model's own settings,
@@ -288,7 +346,7 @@ class ConfigText:
             text = self.editor._read()[0]
             if problems(self.editor.path, None, text):
                 return None
-            settings = model_settings(raising_parser(), self.editor.cli, lambda path, group: (path, group[0]) in self.lacks, text)
+            settings = model_settings(raising_parser(), self.editor.cli, self._lacked, text)
             check_start(settings)
             for _, _, words, _ in settings:
                 check_engine_flags(words, {f"--{k}" for k in ENGINE_FLAGS}, "")
@@ -325,11 +383,27 @@ class ConfigText:
         if not self.editor.path:
             return {"why": "no-file"}
         text, now = self._disk()
-        out = {"revision": now, "changes": self.pending()}
+        out = {"revision": now, "changes": self.pending(), "previous": self._replaced(now) is not None}
         if revision == now:
             return out
         why = "" if local and self.editor.writable() else "read-only" if local else "remote"
         return {**out, "file": self.editor.path, "text": self._shown(text, local), "why": why, "keys": KEYS}
+
+    def previous(self, local: bool) -> dict:
+        """The version the saves since the start, or since everything was last in use, replaced: what the models run with."""
+        old = self._replaced(self._disk()[1])
+        if old is None:
+            raise ValueError("the version before is not there")
+        return {"text": self._shown(old, local)}
+
+    def _replaced(self, revision: str) -> str | None:
+        """The text of the backup while the file, at `revision`, is this server's own save."""
+        if revision != f"{self.editor.written}.{BOOT}":
+            return None
+        try:
+            return Path(self.editor.backup).read_bytes().removeprefix(BOM).decode("utf-8").replace("\r\n", "\n")
+        except (OSError, UnicodeDecodeError):
+            return None
 
     def _problems(self, text: str, old: str, here: bool) -> list[dict]:
         """[{line, message}] of a text, `line` 0 for the file as a whole, by the checks a start makes. Without `here`, a browser
@@ -414,7 +488,7 @@ class ConfigText:
             if revision != f"{now}.{BOOT}":
                 raise Conflict("the config file changed on disk")
             old = raw.replace("\r\n", "\n")
-            new = unhide(text, hide(old)[1])
+            new = unhide(text, [*hide(self._replaced(revision) or "")[1], *hide(old)[1]])
             found = self._problems(new, old, here)
             if found:
                 raise ValueError((f"line {found[0]['line']}: " if found[0]["line"] else "") + found[0]["message"])
