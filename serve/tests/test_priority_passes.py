@@ -59,6 +59,20 @@ class Passes(EngineCase):
                 self.assertEqual(self.order(), "AABBCCDD")
                 self.assertIdle()
 
+    def test_a_replys_place_has_the_requests_priority(self):
+        self.start(2, **self.SLOTS)
+        real, places = self.engine.reply_place, []
+
+        def place(stamps, priority):
+            places.append(priority)
+            return real(stamps, priority)
+        self.engine.reply_place = place
+        for path in ("/v1/chat/completions", "/v1/messages"):
+            self.ask("urgent", -1, path)
+            self.ask("ordinary", path=path)
+        self.assertEqual(places, [-1, 0, -1, 0])
+        self.assertIdle()
+
     def test_a_long_read_gives_way_to_the_next_pass_of_a_reply(self):
         self.start(2, continuous=True)
         stamps = {}

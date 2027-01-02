@@ -97,15 +97,25 @@ class OverHttp(TempKeys):
         return r.status, r.read().decode()
 
     def test_every_route_that_generates_follows_it(self):
+        """In the server's queue and in the engine."""
+        router, turns = self.httpd.router, []
+        join = router.join
+
+        def joined(*args, **kw):
+            turns.append(join(*args, **kw))
+            return turns[-1]
+        router.join = joined
         for path, body in ROUTES.items():
             for limit, asked, want in ((1, -5, 1), (1, None, 1), (1, 3, 3), (0, -5, 0), (0, None, 0), (-1, -5, -1), (-1, None, -1),
                                        (None, -5, -5), (None, None, 0)):
                 with self.subTest(path=path, limit=limit, asked=asked):
                     self.engine.requests.clear()
+                    turns.clear()
                     code, text = self.call(path, {"model": "m", **body, **({} if asked is None else {"priority": asked})},
                                            self.keys[limit])
                     self.assertEqual(code, 200, text)
                     self.assertEqual([s.get("priority") or 0 for _, s in self.engine.requests], [want])
+                    self.assertEqual([t.priority for t in turns], [want])
             for limit in (1, None):
                 code, text = self.call(path, {"model": "m", **body, "priority": "high"}, self.keys[limit])
                 self.assertEqual(code, 400)

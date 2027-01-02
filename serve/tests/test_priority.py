@@ -893,6 +893,26 @@ class Endpoints(unittest.TestCase):
                     prompts = [self.tok.decode(ids) for ids, _ in self.engine.requests]
                     self.assertEqual(["hasty" in p for p in prompts], [True, False])
 
+    def test_an_urgent_request_goes_first_in_the_servers_queue(self):
+        router = self.httpd.router
+        router.max_queue = 10
+        for path in self.PATHS:
+            with self.subTest(path=path):
+                self.engine.requests.clear()
+                threads, replies = [], []
+                running = router.join(self.svc, generation=True)
+                for i, (text, more) in enumerate((("plain", {}), ("hasty", {"priority": -1}))):
+                    body = self.body(path, text, **more)
+                    threads.append(threading.Thread(target=lambda b=body: replies.append(self.post(path, b)), daemon=True))
+                    threads[-1].start()
+                    until(lambda: len(router.queue) == i + 1)
+                self.assertEqual([t.priority for t in router.queue], [-1, 0])
+                router.leave(running)
+                finish(self, threads)
+                self.assertEqual([code for code, _ in replies], [200, 200], replies)
+                prompts = [self.tok.decode(ids) for ids, _ in self.engine.requests]
+                self.assertEqual(["hasty" in p for p in prompts], [True, False])
+
     def test_an_urgent_request_runs_beside_an_ordinary_one(self):
         """Two slots, one kept: the ordinary requests run one at a time, the urgent one beside the first."""
         self.engine.batch, self.engine.priority_slots, self.engine.delay = 2, 1, 0.05
