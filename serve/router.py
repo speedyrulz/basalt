@@ -38,6 +38,7 @@ from serve.live import LiveRequests
 from serve.parking import ModelCache
 from serve.pool_load import load_replicas_parallel, parallel_loads_admitted
 from serve.prometheus import Peaks, note_peaks
+from serve.router_hold import RouterHold
 from serve.router_status import RouterStatus
 from serve.service_core import Outcome
 from serve.session_dates import SessionDates
@@ -57,7 +58,7 @@ def gib(mib: int) -> str:
     return f"{mib / 1024:.1f} GiB"
 
 
-class Router(RouterQueue, RouterStatus):
+class Router(RouterQueue, RouterHold, RouterStatus):
     clock = staticmethod(time.time)                     # when a request arrived and how long it waited (tests set it)
 
     def __init__(self, services: list, cache_mib: int = 0, ram_floor_mib: int = 0, shared=None, registry=None, *, pools=None,
@@ -98,6 +99,8 @@ class Router(RouterQueue, RouterStatus):
         self.running = 0                                # granted requests that have not left
         self.swap = None                                # the swap under way: {"svc", "from", "victims", "phase", "since"}
         self._unloading = None                          # active service being unloaded; holds its new turns and swaps
+        self.hold = None                                # the one model kept from new requests (serve/router_hold.py)
+        self.inside = collections.Counter()             # each model's requests from their first look at it to their end
         self._sleep_control = False                     # reject arrivals during an external ownership transition
         self.paused = False                             # POST /pause: new requests are refused until POST /wake
         self._pause_generation = 0
@@ -135,7 +138,11 @@ class Router(RouterQueue, RouterStatus):
 
     def cards(self, svc) -> frozenset:
         """The cards a model uses: every replica's engine cards and its numbered vision sidecar's."""
-        return frozenset(i for r in self.replicas_for(svc)
+        return self.cards_of(self.replicas_for(svc))
+
+    @staticmethod
+    def cards_of(replicas) -> frozenset:
+        return frozenset(i for r in replicas
                          for i in [*(getattr(r, "gpu_indices", None) or [int(getattr(r, "gpu_index", 0) or 0)]),
                                    *([r.vision_card] if getattr(r, "vision_card", None) is not None else [])])
 
@@ -273,7 +280,7 @@ class Router(RouterQueue, RouterStatus):
         if self.max_loaded > 1:                         # each loaded model's own load: its requests granted and waiting
             with self.cv:
                 model["running"] = self.busy[svc]
-                model["queued"] = sum(t.holds for t in self.queue if t.svc is svc)
+                model["queued"] = len(self.waiting(svc))
         return model
 
     def starting_frame(self) -> dict:
@@ -304,7 +311,7 @@ class Router(RouterQueue, RouterStatus):
         if self.max_queue or self.queue_timeout:
             with self.cv:
                 out["queue_limits"] = {"max": self.max_queue or None, "timeout_s": self.queue_timeout or None,
-                                       "waiting": sum(t.holds for t in self.queue), "refused": dict(self.refused)}
+                                       "waiting": len(self.waiting()), "refused": dict(self.refused)}
         if self.paused:
             out["paused"] = True
         return out
@@ -323,29 +330,34 @@ class Router(RouterQueue, RouterStatus):
                 turn.state, turn.error = FAILED, ServerPaused("the server is paused; POST /wake to serve requests again")
             elif self.slept or self._sleep_control:
                 turn.state, turn.error = FAILED, GpuBusy("GPU control is held; POST /wake before using the model")
+            elif svc not in self.services or (hold := self.held(svc)) is not None and hold.claimed:
+                turn.state, turn.error = FAILED, ServerStarting(f"{svc.model} takes new settings; try again shortly")
             elif not self._held_back(svc) and not any(t.svc is svc for t in self.queue) and self._has_slot(turn):
                 self._grant(turn)
-            elif self.max_queue and sum(t.holds for t in self.queue) >= self.max_queue:
-                self.refused["full"] += 1
-                turn.state, turn.error = FAILED, QueueFull(
-                    f"{self.max_queue} requests are waiting already (max-queue); try again shortly")
-                print(tagged("queue", f"full: {svc.model} refused, {self.max_queue} waiting (max-queue)"), flush=True)
             else:
-                self.queue.append(turn)
-                self._start_worker()
-                self.cv.notify_all()
+                try:
+                    self.check_room(svc)
+                except QueueFull as e:
+                    turn.state, turn.error = FAILED, e
+                else:
+                    self.queue.append(turn)
+                    self._start_worker()
+                    self.cv.notify_all()
         return turn
 
-    def preload(self, svc) -> None:
-        """Load `svc` through the queue, with no request behind it."""
+    def preload(self, svc) -> Turn:
+        """Load `svc` through the queue, with no request behind it. The turn says when it is loaded, or why it is not."""
         with self.cv:
             if self.paused:
                 raise ServerPaused("the server is paused; POST /wake before loading a model")
-            if self.slept or self._sleep_control:
+            # a sleep_control that waits for the hold on this model to end lets its load go first
+            if self.slept or self._sleep_control and self.held(svc) is None:
                 raise GpuBusy("GPU control is held; POST /wake before loading a model")
-            self.queue.append(Turn(svc, holds=False))
+            turn = Turn(svc, holds=False)
+            self.queue.append(turn)
             self._start_worker()
             self.cv.notify_all()
+            return turn
 
     def wait(self, turn: Turn, timeout: float | None) -> bool:
         """Whether `turn` is granted after up to `timeout` seconds; raises the load's error when it failed."""
@@ -368,7 +380,7 @@ class Router(RouterQueue, RouterStatus):
         with self.cv:
             if turn.state != WAITING:
                 return
-            self.queue.remove(turn)
+            self._drop(turn)
             turn.state = LEFT
             self.refused["timeout"] += 1
             self.cv.notify_all()
@@ -388,9 +400,14 @@ class Router(RouterQueue, RouterStatus):
                     if turn.forced:
                         self.forced_in_flight[turn.svc] -= 1
             elif turn.state == WAITING:
-                self.queue.remove(turn)
+                self._drop(turn)
             turn.state = LEFT
             self.cv.notify_all()
+
+    def _drop(self, turn: Turn) -> None:
+        """Take a waiting turn out of the line it stands in. Caller holds the lock."""
+        hold = self.hold
+        (hold.kept if hold is not None and turn in hold.kept else self.queue).remove(turn)
 
     def stop(self) -> None:
         """Shutdown: the waiting requests get an error and no swap starts."""
@@ -400,6 +417,7 @@ class Router(RouterQueue, RouterStatus):
             for turn in self.queue:
                 turn.state, turn.error = FAILED, EngineDied("the server is stopping")
             self.queue.clear()
+            self.fail_kept(EngineDied("the server is stopping"))
             self.cv.notify_all()
         for svc in self.engines:
             svc.stop()
@@ -423,17 +441,19 @@ class Router(RouterQueue, RouterStatus):
         """An external owner takes or returns the GPU between turns, for every loaded model at once. On sleep,
         wait_s gives already admitted turns time to finish while new arrivals are refused."""
         with self.cv:
-            if not wake and wait_s and (self.running or self.queue or self.swap) and not (
+            if not wake and wait_s and (self.running or self.queue or self.swap or self.hold) and not (
                     self.stopping or self._sleep_control or self._unloading):
                 # _sleep_control bars arrivals. Leave _unloading clear so queued turns can still swap models.
                 # After the wait we hold the lock through the busy check and the handoff to the checkpoint.
                 self._sleep_control = True
                 try:
                     self.cv.wait_for(lambda: self.stopping or not (
-                        self.swap or self.running or self.queue or self._unloading), wait_s)
+                        self.swap or self.running or self.queue or self._unloading or self.hold), wait_s)
                 finally:
                     self._sleep_control = False
                     self.cv.notify_all()
+            if self.hold is not None:
+                return Outcome("busy", self.hold.why)
             if self.stopping or self.swap or self._unloading or self.running or self.queue or self._sleep_control:
                 return Outcome("busy", "another model is swapping, unloading or serving a request")
             generation = self._pause_generation
@@ -491,9 +511,10 @@ class Router(RouterQueue, RouterStatus):
         with self.cv:
             self.paused = True
             self._pause_generation += 1
+            self.fail_kept(ServerPaused("the server is paused; POST /wake to serve requests again"))
             self.cv.notify_all()
             # Already admitted turns can load a model after the active set is sampled, even when it is empty.
-            if unload and (self.queue or self.swap or self._unloading or self._sleep_control or any(self.busy.values())):
+            if unload and (self.hold or self.queue or self.swap or self._unloading or self._sleep_control or any(self.busy.values())):
                 return "busy"
         if not unload:
             return "paused"
@@ -514,6 +535,8 @@ class Router(RouterQueue, RouterStatus):
         with self.cv:
             if self.stopping or self.slept or self._sleep_control:
                 return Outcome("busy", "GPU control is held; POST /wake before using the models")
+            if self.held(svc) is not None:
+                return Outcome("busy", self.hold.why)
             if self.swap or self._unloading:
                 return Outcome("busy", "another model is swapping or unloading")
             if self.busy[svc] or any(t.svc is svc for t in self.queue):
@@ -535,6 +558,9 @@ class Router(RouterQueue, RouterStatus):
         """Unload `svc`: evict a parked model without waking it; else stop its engine and drop it from the loaded."""
         svc = base_of(svc)
         primary = self.primary.get(svc, svc)
+        with self.cv:
+            if self.held(primary) is not None:
+                return Outcome("busy", self.hold.why)
         if primary in self.pools:
             return self._unload_pool(primary, svc, idle_for)
         if not self.multi:

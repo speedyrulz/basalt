@@ -101,7 +101,7 @@ class RouterStatus:
         now = self.clock()
         with self.cv:
             waiting = [{"api": None, "model": t.svc.model, "prompt_tokens": None, "waited_s": round(now - t.at, 1)}
-                       for t in self.queue if t.holds and (not model_queue or t.svc is svc)]
+                       for t in self.waiting(svc if model_queue else None)]
         m["live"]["queued"] += len(waiting)
         m["live"]["queue"] = m["live"]["queue"] + waiting
         startup = {"startup": self.registry.status()} if self.registry is not None else {}

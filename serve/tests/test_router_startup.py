@@ -98,6 +98,54 @@ class Startup(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(events, ["load", "open", "return"])
 
+    def test_a_reload_builds_the_model_from_the_file_as_a_start_does(self):
+        """Two models, the first one's entry changed after the start: its new engine has the new words and the checks of a
+        start, what they refuse leaves it as it is, and the whole server's settings stay."""
+        from serve import server
+        from serve.startup import Registry
+        seen, finish = {}, Registry.finish
+
+        def reload(shared, change):
+            path = Path(shared.config_editor.path)
+            path.write_text(json.dumps(change(json.loads(path.read_text()))))
+            job = shared.reloader
+            job.start("a")
+            while job.job.running:
+                time.sleep(0.01)
+            return job.status()
+
+        def settings(**entry):
+            return lambda cfg: {**cfg, "models": [{**cfg["models"][0], **entry}, cfg["models"][1]]}
+
+        def then(registry):
+            finish(registry)
+            shared = routers[0].shared
+            before = registry.slots[0].svc
+            seen["done"] = reload(shared, settings(**{"max-context": 16384, "idle-unload": 50}))
+            seen["new"], seen["old"] = registry.slots[0].svc, before
+            seen["pending"] = shared.config_text.pending()
+            seen["refused"] = reload(shared, settings(gpu="7"))
+            seen["after"] = registry.slots[0].svc
+
+        def plan(*args):
+            if args[2] == "7":
+                raise ValueError("no GPU 7")
+            return {"devices": "0", "cards": [{"smi": 0}]}
+        routers = []
+        with mock.patch.object(Registry, "finish", then):
+            code, err, plans, _ = self.run_main({"engine": {"kv": "fp8"}, "models": [
+                {"model": "a.basalt", "alias": "a", "max-context": 32768}, {"model": "b.basalt", "alias": "b"}]},
+                plan=plan, listen=lambda router, **k: routers.append(router) or mock.MagicMock())
+        self.assertEqual(code, 0, err)
+        self.assertEqual((seen["done"]["phase"], seen["done"]["loaded"], seen["pending"]), ("done", False, None), seen)
+        self.assertEqual([c.args[3] for c in plans][2], ["--kv", "fp8", "--max-context", "16384"])
+        self.assertIsNot(seen["new"], seen["old"])
+        self.assertTrue(seen["old"].stopping.is_set())
+        self.assertEqual((seen["refused"]["phase"], seen["refused"].get("restored")), ("failed", None))
+        self.assertIn("no GPU 7", seen["refused"]["error"])
+        self.assertIs(seen["after"], seen["new"])
+        self.assertFalse(any(seen["old"].engine in engines for engines in server._LOG_ENGINES.values()))
+
     def test_every_entry_is_checked_with_its_own_words(self):
         code, _, calls, _ = self.run_main({"engine": {"pool-workers": 8},
                                         "models": [{"model": "a.basalt", "gpu": "all", "gpu-mode": "peer", "kv": "int8", "max-context": 262144},

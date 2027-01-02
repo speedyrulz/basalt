@@ -132,7 +132,7 @@ def note_peaks(router) -> None:
         replicas = router.replicas_for(svc)
         stats = [r.slot_stats() for r in replicas]
         with router.cv:
-            turns = sum(1 for t in router.queue if t.holds and t.svc is svc)
+            turns = len(router.waiting(svc))
         router.peaks.note(svc.model, running=sum(x["active"] for x in stats),
                           waiting=sum(x["queue_depth"] for x in stats) + turns,
                           kv_used_tokens=sum(r.kv_cells()["used_tokens"] for r in replicas))
