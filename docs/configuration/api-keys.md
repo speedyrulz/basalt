@@ -11,7 +11,7 @@ server's own key and a JSON body. With `--web-port` they answer on the page's po
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /api/keys/create` | `{"name": "laptop"}` | `id`, `name`, `created`, `revoked` and `key`, the key itself |
+| `POST /api/keys/create` | `{"name": "laptop"}`, optionally with a [`priority`](#priority) | `id`, `name`, `created`, `revoked`, `priority` and `key`, the key itself |
 | `POST /api/keys/revoke` | `{"id": "key_..."}` | the same without `key`; 404 for an unknown id |
 | `GET /api/keys` | | `keys`: every key ever made, without the keys themselves but with their [usage](#usage), and `unavailable`: why none can be made, as a `code` (`no_server_key` or `no_keys_file`) and a `message`, or null |
 
@@ -23,6 +23,25 @@ curl -s http://127.0.0.1:8080/api/keys/create -H "Authorization: Bearer $ADMIN_K
 The server makes the key and shows it in this one answer. A lost key cannot be read back: revoke it and make another. A name has 1 to
 64 printable characters and no two active keys share one; up to 256 keys can be active. A revoked key gets a 401 from its next request
 on, and a reply already running finishes.
+
+## Priority
+
+A key's `priority`, 0 unless given, is the most urgent [request priority](../running.md#request-priority) it may use: a whole number
+from -1000 to 1000, where the lower number goes first. It is set when the key is made.
+
+| Key's `priority` | Request asks for | It runs with |
+|---|---|---|
+| 0 | nothing, or -5 | 0 |
+| 1, such as for background agents | nothing, 0 or -5 | 1 |
+| 1 | 3 | 3 |
+| -1, such as for a chat app | nothing, -1 or -5 | -1 |
+| -1 | 0 | 0 |
+
+- A request that asks for more is not refused: it runs with the key's. The request monitor shows the priority it ran with.
+- A request that names none gets the key's, so an app that cannot send `priority` goes first or last by its key.
+- The limit is not one on how many requests wait. A key with priority 0 can still send 1000, then 999 and so on, and each passes
+  [`max-queue`](models.md#queue-limits), which counts only the requests ahead.
+- The server's own key and a server without an API key have no limit: there, any client can ask for any priority.
 
 ## What a named key can do
 
@@ -52,7 +71,7 @@ no key. The request monitor shows the name of the key a request came with.
 ## The keys file
 
 The keys are kept in `<config>.keys.json` next to the config file, or in `--keys-file FILE`. Without either, none can be made. The file
-holds names, dates and the SHA-256 of each key, and on Linux only its owner can read it; on Windows it has its folder's permissions.
+holds names, dates, priorities and the SHA-256 of each key, and on Linux only its owner can read it; on Windows it has its folder's permissions.
 
 - **One server per file.** It is read at the start. If something else changed it since, making or revoking a key answers 409 until a
   restart, so a key revoked elsewhere never comes back.

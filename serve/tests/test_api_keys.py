@@ -47,7 +47,7 @@ class KeysFile(TempKeys):
         self.assertEqual((a.name, a.revoked), ("laptop", None))
         self.assertNotEqual(secret_a, secret_b)
         for store in (keys, NamedKeys(str(self.path))):
-            self.assertEqual(store.match(secret_a), Caller(a.id, "laptop", hashlib.sha256(secret_a.encode()).hexdigest()))
+            self.assertEqual(store.match(secret_a), Caller(a.id, "laptop", hashlib.sha256(secret_a.encode()).hexdigest(), 0))
             self.assertEqual(store.match(secret_b).key_id, b.id)
             for wrong in ("", "basalt-", secret_a[:-1], secret_a + " ", a.id, a.sha256, "clé"):
                 self.assertIsNone(store.match(wrong))

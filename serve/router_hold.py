@@ -85,9 +85,9 @@ class RouterHold:
                 self.cv.notify_all()
 
     def check_room(self, turn: Turn) -> None:
-        """Give `turn` a place among the waiting requests; QueueFull when `max_queue` wait already and its request had none
-        before. Caller holds the lock."""
-        if not turn.placed and self.max_queue and len(self.waiting()) >= self.max_queue:
+        """Give `turn` a place among the waiting requests; QueueFull when `max_queue` wait ahead of it already and its request
+        had none before. Caller holds the lock."""
+        if not turn.placed and self.max_queue and sum(t.priority <= turn.priority for t in self.waiting()) >= self.max_queue:
             self.refused["full"] += 1
             print(tagged("queue", f"full: {turn.svc.model} refused, {self.max_queue} waiting (max-queue)"), flush=True)
             raise QueueFull(f"{self.max_queue} requests are waiting already (max-queue); try again shortly")

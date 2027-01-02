@@ -3,7 +3,9 @@
 A swap ends the engine processes of the models that must make room and starts the next model's. A model makes room when
 the newcomer needs one of its cards (two models never share a card), or when the count is full: then the least recently
 used idle one goes. A request holds a turn from before its model is used until its reply ends. Turns follow one rule, so
-mixed traffic cannot starve or thrash:
+mixed traffic of one priority cannot starve or thrash:
+  * A request's `priority` orders the queue, the lower number first; requests of one priority go first come first served.
+    "Queue behind" and "first" below mean in that order.
   * A request for a loaded model goes at once while no waiting request needs that model gone. Once one does, later
     arrivals for it queue behind that request.
   * The first queued request whose model is not loaded decides the next swap. It starts when the models it ends have
@@ -81,6 +83,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
         self.engines = [r for s in self.services for r in self.replicas_for(s)]
         self.primary = {r: s for s, replicas in self.pools.items() for r in replicas}
         self.in_flight = collections.Counter()
+        self.urgent_in_flight = collections.Counter()   # the part of in_flight with a priority below 0
         self.forced_in_flight = collections.Counter()
         self.pool_sessions = collections.defaultdict(collections.OrderedDict)
         self.pool_session_cursors = collections.defaultdict(int)
@@ -159,14 +162,15 @@ class Router(RouterQueue, RouterHold, RouterStatus):
             out += ([s for s in rest if not self.busy[s]] + [s for s in rest if self.busy[s]])[:over]
         return out
 
-    def _held_back(self, svc) -> bool:
+    def _held_back(self, svc, queue=None) -> bool:
         """Whether turns for `svc` wait rather than go: it is not loaded, being unloaded or swapped out, or the first
-        waiting request for a model not loaded, queued before any of its own, needs it gone. Caller holds the lock."""
+        waiting request for a model not loaded, queued before any of its own, needs it gone. `queue`: the queued turns
+        that count, all by default. Caller holds the lock."""
         if svc not in self.active or self._unloading is svc:
             return True
         if self.swap is not None and svc in self.swap["victims"]:
             return True
-        for turn in self.queue:
+        for turn in self.queue if queue is None else queue:
             if turn.svc is svc:                         # its own waiting request is ahead of any swap
                 return False
             if turn.svc not in self.active:
@@ -320,13 +324,15 @@ class Router(RouterQueue, RouterHold, RouterStatus):
         return out
 
     def join(self, svc, *, generation: bool = False, session: str | None = None, prefix: str = "",
-             forced: bool = False, after: Turn | None = None) -> Turn:
+             forced: bool = False, priority: int = 0, after: Turn | None = None) -> Turn:
         """Take a turn for a model. Select the generation replica when the turn is granted. `after`: see Turn."""
         svc = base_of(svc)
         key = hashlib.blake2b(session.encode("utf-8", "surrogatepass"), digest_size=16).digest() if (
             session and svc in self.pools) else None
-        turn = Turn(svc, generation=generation, session=key, prefix=prefix, forced=forced, at=self.clock(), after=after)
+        turn = Turn(svc, generation=generation, session=key, prefix=prefix, forced=forced, at=self.clock(),
+                    priority=priority, after=after)
         with self.cv:
+            ahead = self._ahead(turn)
             if self.stopping:
                 turn.state, turn.error = FAILED, EngineDied("the server is stopping")
             elif self.paused:
@@ -340,7 +346,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
                     f"{svc.model} was deleted from the config: restart the server to drop it")
             elif svc not in self.services or (hold := self.held(svc)) is not None and hold.claimed:
                 turn.state, turn.error = FAILED, ServerStarting(f"{svc.model} takes new settings; try again shortly")
-            elif not self._held_back(svc) and not any(t.svc is svc for t in self.queue) and self._has_slot(turn):
+            elif not self._held_back(svc, ahead) and not any(t.svc is svc for t in ahead) and self._has_slot(turn):
                 self._grant(turn)
             else:
                 try:
@@ -348,7 +354,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
                 except QueueFull as e:
                     turn.state, turn.error = FAILED, e
                 else:
-                    self.queue.append(turn)
+                    self._enqueue(turn)
                     self._start_worker()
                     self.cv.notify_all()
         return turn
@@ -370,7 +376,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
             if self.stopping:                           # the worker is gone: nothing would end the wait
                 turn.state, turn.error = FAILED, EngineDied("the server is stopping")
                 return turn
-            self.queue.append(turn)
+            self._enqueue(turn)
             self._start_worker()
             self.cv.notify_all()
             return turn
@@ -458,6 +464,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
                 self.busy[turn.svc] -= 1
                 if turn.generation:
                     self.in_flight[turn.replica] -= 1
+                    self.urgent_in_flight[turn.replica] -= turn.priority < 0
                     if turn.forced:
                         self.forced_in_flight[turn.svc] -= 1
             elif turn.state == WAITING:

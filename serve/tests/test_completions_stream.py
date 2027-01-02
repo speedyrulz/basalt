@@ -246,6 +246,15 @@ class StreamSession(unittest.TestCase):
         self.assertEqual([(s["temperature"], s.get("top_a")) for _, s in self.engine.requests],
                          [(0, 0.5), (0.8, None)])
 
+    def test_the_first_lines_priority_holds_for_the_session(self):
+        for first, want in (({"priority": 3}, 3), ({}, None)):
+            self.engine.requests.clear()
+            body = ndjson({**REQUEST, "stream": False, **first}, {"prompt": "A", "sampling": {"priority": -9, "temperature": 0}},
+                          {"prompt": "B", "sampling": {"priority": -9}})
+            self.assertEqual(self.post(body)[0], 200)
+            self.assertEqual([s.get("priority") for _, s in self.engine.requests], [want, want])
+        self.assertEqual(self.post(ndjson({**REQUEST, "priority": "high"}, {"prompt": "A"}))[0], 400)
+
     def test_bad_sampling_override_ends_the_stream_before_its_chunk(self):
         body = ndjson(REQUEST, {"prompt_tokens": [65]}, {"prompt_tokens": [66], "sampling": {"seed": "bad"}})
         status, _, rest = self.post(body)

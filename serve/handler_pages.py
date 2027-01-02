@@ -398,8 +398,7 @@ def page_routes(router, shared):
         def _keys(self) -> None:
             """GET /api/keys: the named API keys, the revoked ones too, with each one's use of each model since that model's totals
             began, and why none can be made, if so."""
-            rows = [{"id": k.id, "name": k.name, "created": k.created, "revoked": k.revoked, "usage": []}
-                    for k in shared.named_keys.keys]
+            rows = [{**k.shown(), "usage": []} for k in shared.named_keys.keys]
             for svc in list(router.services):
                 with svc.status_lock:
                     used, since = {k: dict(v) for k, v in svc.key_totals.items()}, int(svc.totals_since)
@@ -421,16 +420,18 @@ def page_routes(router, shared):
             return None
 
         def _keys_change(self, path: str, req: dict) -> None:
-            """POST /api/keys/create {name}: a new named key, in this answer and never again. POST /api/keys/revoke {id}: its next
-            request gets a 401; a reply already running finishes."""
+            """POST /api/keys/create {name, priority}: a new named key, in this answer and never again.
+            POST /api/keys/revoke {id}: its next request gets a 401; a reply already running finishes."""
             create = path == "/api/keys/create"
-            if set(req) != {"name" if create else "id"}:
-                raise ValueError('send {"name": NAME}' if create else 'send {"id": ID}')
+            if set(req) - {"priority"} != {"name"} if create else set(req) != {"id"}:
+                raise ValueError('send {"name": NAME}, with "priority": N if its requests have a limit other than 0' if create
+                                 else 'send {"id": ID}')
             why = self._keys_unavailable()
             if why:
                 return self._json(409, {"error": why})
             try:
-                key, secret = shared.named_keys.create(req["name"]) if create else (shared.named_keys.revoke(req["id"]), None)
+                key, secret = (shared.named_keys.create(req["name"], req.get("priority", 0)) if create
+                               else (shared.named_keys.revoke(req["id"]), None))
             except KeysChanged as e:
                 return self._json(409, {"error": {"message": str(e)}})
             except OSError as e:
@@ -439,8 +440,7 @@ def page_routes(router, shared):
             if key is None:
                 return self._json(404, {"error": {"message": "no API key has this id"}})
             print(tagged("keys", f"{'created' if create else 'revoked'} {key.id} {key.name!r}"), flush=True)
-            row = {"id": key.id, "name": key.name, "created": key.created, "revoked": key.revoked}
-            self._json(200, {**row, "key": secret} if create else row, {"Cache-Control": "no-store"})
+            self._json(200, {**key.shown(), "key": secret} if create else key.shown(), {"Cache-Control": "no-store"})
 
         def _config_reload(self, req: dict) -> None:
             """POST /api/config/reload {model, revision?, wait_s?}: that model takes its changed settings from the file (serve/reload.py);

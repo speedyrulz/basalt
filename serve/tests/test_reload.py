@@ -575,6 +575,18 @@ class Reloads(ReloadBase):
         self.assertEqual(bad, [])
         self.assert_free()
 
+    def test_a_reload_and_a_deletion_of_one_model_exclude_each_other(self):
+        r, svc = self.router, self.router.services[0]
+        hold = r.hold_model(svc, "a test", "it looks")
+        self.assertEqual(r.hold_for_delete(svc), ("busy", svc.model))
+        r.release(hold)
+        self.assertEqual(r.hold_for_delete(svc), (None, None))
+        with self.assertRaises(ModelBusy):
+            r.may_hold(svc)
+        r.finish_delete(svc)
+        with self.assertRaises(ModelBusy):
+            r.may_hold(svc)
+
 
 class OneModel(ReloadBase):
     """A server of one model answers to any name, or none, during a reload as before it."""
