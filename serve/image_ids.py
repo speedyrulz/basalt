@@ -59,10 +59,10 @@ def image_parts(req, responses=False):
                     pending.append(part.get("content"))
 
 
-def owner(headers, authenticated_key):
-    """Return a trusted owner and the session token to echo for unkeyed callers."""
-    if authenticated_key:
-        return ("api-key", hashlib.sha256(authenticated_key.encode()).hexdigest()), None
+def owner(headers, digest):
+    """Return a trusted owner and the session token to echo for unkeyed callers. `digest`: of the caller's API key."""
+    if digest:
+        return ("api-key", digest), None
     session = headers.get("X-Basalt-Image-Session", "")
     if not re.fullmatch(r"[0-9a-f]{64}", session):
         session = secrets.token_hex(32)

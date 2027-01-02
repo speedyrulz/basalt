@@ -18,7 +18,8 @@ be read]` or `[video omitted: it could not be read]` in the prompt, with a warni
 policy below refuses is refused in any turn.
 
 **This machine** means a loopback peer with no forwarding header, no non-local `Host`, and no `Origin` or `Sec-Fetch-Site` other than
-`none` (any web page counts as remote, including the server's own page). `--image-remote-only` makes every request remote.
+`none` (any web page counts as remote, including the server's own page). `--image-remote-only` makes every request remote, and a
+[named API key](api-keys.md) makes its own so.
 
 - `--image-url-host HOST[:PORT]`: exactly that host. A name must resolve only to public addresses. An IP address is taken as written, so
   `192.168.1.20:8000` works for a machine on the network.

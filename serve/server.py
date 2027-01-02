@@ -30,7 +30,8 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
-from serve import ROOT, service  # noqa: E402
+from serve import ROOT, model_catalog, service  # noqa: E402
+from serve.api_keys import NamedKeys, keys_path_of  # noqa: E402
 from serve.config import (build_parser,  # noqa: E402
                           engine_build_of, engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text)
@@ -449,6 +450,7 @@ def main() -> int:
     shared.image_sources = image_sources
     shared.settings_view = settings_view(a.config, sys.argv[1:])
     shared.build = engine_build_of(engine_bin) if engine_bin else None   # the console shows it before any model loads
+    model_catalog.attach(shared, a.config)              # the models page's start: --config entries and pack folder
     used_argv = settings[0][1]
     if any(x == "--api-key" and i + 1 < len(used_argv) and not used_argv[i + 1].strip() or x.strip() == "--api-key="
            for i, x in enumerate(used_argv)):
@@ -471,6 +473,14 @@ def main() -> int:
     except ValueError as e:
         print(f"[server] error: {e}: give a key, or leave --api-key out", file=sys.stderr)
         return 2
+    try:
+        shared.named_keys = NamedKeys(keys_path_of(a.keys_file, a.config))
+    except ValueError as e:
+        fail(str(e))
+    named = len(shared.named_keys.active())
+    if named and not shared.api_key:                    # without the server's own key every request would pass
+        fail(f"API keys file {shared.named_keys.path} has {named} active key{'s' if named > 1 else ''}: start with --api-key KEY "
+             "or --api-key-file FILE")
     try:
         shared.cors_origins = origins_of(a.cors_origin, "--cors-origin", wildcard=True)
         shared.session_headers = tuple(h.strip().lower() for h in (a.session_headers or "").split(",") if h.strip())
@@ -508,9 +518,11 @@ def main() -> int:
                                f"url-hosts={','.join(a.image_url_host) or '-'} "
                                f"dirs={','.join(image_sources.dirs) or '-'}"), flush=True)
     registry = Registry([(m.alias, Path(m.model).name if m.model else "basalt",
-                          configured_max_context(cli_engine, file_engine), [e.alias for e, _ in m.adapters])
+                          configured_max_context(cli_engine, file_engine), [e.alias for e, _ in m.adapters],
+                          os.path.abspath(m.model) if m.model else "")
                          for m, _, file_engine, cli_engine in settings])
-    shared.config_editor = ConfigEditor(a.config, sys.argv[1:], engine_bin, lambda: [(s.name, s.file) for s in registry.slots],
+    shared.config_editor = ConfigEditor(a.config, sys.argv[1:], engine_bin,
+                                        lambda: [(s.name, s.file, s.pack_path) for s in registry.slots],
                                         cards=list if a.mock_engine else machine_cards)
     shared.config_text = ConfigText(shared.config_editor)
     from serve.engine import modelfile
@@ -522,7 +534,7 @@ def main() -> int:
     here, page = url_host(a.host), f"http://{url_host(page_host)}:{page_port}/"
     # the one place the addresses and the APIs are printed: the server listens before the models are checked
     print(tagged("ready", f"http://{here}:{a.port}/v1  openai+anthropic  stats {page}"
-                 + (" api-key=on" if shared.api_key else "") + (f" listen-fd={a.listen_fd}" if listen else "")), flush=True)
+                 + (" api-key=on" if shared.api_key else "") + (f" named-keys={named}" if named else "") + (f" listen-fd={a.listen_fd}" if listen else "")), flush=True)
     # reachable from other devices: print the addresses
     listeners = [(a.host, a.port, "/v1")] + ([(web_host, a.web_port, "/")] if split else [])
     for host, port, path in [x for x in listeners if x[0] not in LOOPBACK_NAMES]:
@@ -591,6 +603,7 @@ def main() -> int:
         line, shared_sleep = shared_line(shared_items, [checked[i][0].idle_sleep for i in ok])
         if line:
             print(tagged("engine", line), flush=True)
+        from serve.bench_history import BenchHistory, bench_path_of, setup_of
         from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
@@ -637,6 +650,8 @@ def main() -> int:
                         print(tagged("totals", f"reset {s.model}, previous saved to {prev}"), flush=True)
                 s.totals_path = tp
                 s.load_totals(pricing_cli)
+            # the words as written: `checked` leaves out what this engine refuses, which another build may take
+            s.bench = BenchHistory(bench_path_of(tp), setup_of(m, settings[i][2] + settings[i][3]))
             for replica in replicas:
                 replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))
                 replica.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
