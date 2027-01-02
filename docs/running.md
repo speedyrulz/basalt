@@ -270,7 +270,7 @@ can be published (a tunnel, `--host 0.0.0.0`) while the page stays on this PC. E
 
 | Answers on | Routes |
 | --- | --- |
-| the page's port only | the page, `/web/*`, the fonts, `/api-monitor`, `/status`; the page's data (`/api/state/stream`, `/api/logs`, `/api/logs/stream`, `/api/monitor`, `/api/monitor/clear`, `/api/pricing`, `/api/totals-reset`); the [named API keys](configuration/api-keys.md) (`/api/keys`, `/api/keys/create`, `/api/keys/revoke`); the chat's routes (`/api/docs/*`, `/api/salty/*`) and the config editor's (`/api/config/*`); the model controls (`/load`, `/unload`, `/sleep`, `/wake`, `/pause`, `/v1/load`, `/v1/unload`, `/models/load`, `/models/unload`, `/v1/vram`, `/v1/trace`, `/v1/cache/clear`) |
+| the page's port only | the page, `/web/*`, the fonts, `/api-monitor`, `/status`; the page's data (`/api/state/stream`, `/api/logs`, `/api/logs/stream`, `/api/monitor`, `/api/monitor/clear`, `/api/pricing`, `/api/totals-reset`, `/api/bench`); the [named API keys](configuration/api-keys.md) (`/api/keys`, `/api/keys/create`, `/api/keys/revoke`); the chat's routes (`/api/docs/*`, `/api/salty/*`) and the config editor's (`/api/config/*`); the model controls (`/load`, `/unload`, `/sleep`, `/wake`, `/pause`, `/v1/load`, `/v1/unload`, `/models/load`, `/models/unload`, `/v1/vram`, `/v1/trace`, `/v1/cache/clear`) |
 | `--port` only | everything else: the rest of `/v1/*`, the Anthropic paths, Kobold, the tokenizer routes, `/metrics`, `/props`, `/slots` |
 | both | `/health`, `/api/health`, `/openapi.json`, `/docs`, `/redoc` |
 

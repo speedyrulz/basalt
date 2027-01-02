@@ -126,8 +126,28 @@
 #chat textarea:focus { border-color: var(--accent-line); }
 #chat .cin .btn { flex: none; height: 40px; min-height: 40px; padding: 0 16px; border-radius: 8px; }   /* as tall as the one-line field */
 #chat .cno { flex: none; margin: -2px 16px 12px; font: 400 12.5px/1.4 var(--font-sans); color: var(--fg-2); }   /* why Send did nothing, or what a reload would lose */
+#chat .cno { white-space: pre-line; overflow-wrap: anywhere; }   /* a line for each thing it says */
 #chat .cno:empty { display: none; }
 #chat .btn.q { border-color: var(--line); color: var(--fg-2); }
+/* pictures (chat-images.js): the button in the field, the ones waiting above its text, and the sent ones above their message */
+#chat .cbox { flex-wrap: wrap; }
+#chat.drop .cbox { border-color: var(--accent); border-style: dashed; }
+#chat .att { display: grid; place-items: center; flex: none; width: 36px; height: 38px; border-radius: 8px; color: var(--fg-3); }
+#chat .att:hover:not([aria-disabled="true"]) { color: var(--fg); }
+#chat .att[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+#chat .att:focus-visible { outline-offset: -3px; }
+#chat .att + input + textarea { padding-left: 2px; }
+#chat .cpp { flex: 0 0 100%; display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 8px 2px; }
+#chat .cpp[hidden] { display: none; }
+#chat .cpi { position: relative; width: 56px; height: 56px; border: 1px solid var(--line); border-radius: 6px; background: var(--basalt-800); }
+#chat .cpi img { display: block; width: 100%; height: 100%; border-radius: 5px; object-fit: cover; }
+:is(#chat .cpi, #chat .cps) button { position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 5px; color: var(--fg); background: rgba(9, 11, 13, .8); }
+:is(#chat .cpi, #chat .cps) button:hover { background: #090B0D; }
+:is(#chat .cpi, #chat .cps) .ic { width: 14px; height: 14px; }
+#chat .cps { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-bottom: 6px; }
+#chat .cps span { position: relative; min-width: 28px; min-height: 28px; }   /* room for the button on a sliver of a picture */
+#chat .cps img { display: block; max-width: 160px; max-height: 160px; border: 1px solid var(--line); border-radius: 8px; }
+#chat .cpg { margin: 0 4px 6px; font: 400 12.5px/1.4 var(--font-sans); color: var(--fg-3); overflow-wrap: anywhere; }
 
 /* ---------- the Bench panel (bench.js): the fixtures as rows over the dimmed page; the result swaps to the card above ---------- */
 .bnp { width: min(520px, calc(calc(100 * var(--vw)) - 40px)); padding: 20px 22px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; outline: none; box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }
@@ -146,8 +166,9 @@
 .bnp .bv { color: var(--fg); font-variant-numeric: tabular-nums; }
 .bnp .bu, .bnp .bd, .bnp .bw { color: var(--fg-3); }
 .bnp .br[data-s="running"] .bv { color: var(--accent); }
-.bnp .bf { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 16px; min-height: 32px; }
-.bnp .bs { margin: 0; font: 400 12.5px/1.4 var(--font-sans); color: var(--fg-3); }
+.bnp .bf { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 16px; min-height: 32px; }
+.bnp .bs { flex: 1 1 140px; margin: 0; font: 400 12.5px/1.4 var(--font-sans); color: var(--fg-3); }   /* a line of its own where the buttons leave it no room */
+.bnp .bs:empty { flex-basis: 0; }
 .shr .bs .btn.q { background: #090B0D; }
 /* very wide windows (a 4K screen at 100%): the whole console scales up, so it lays out as a 1920-2560 px window would */
 @media (min-width: 2600px) { :root { zoom: 1.33; --vw: calc(1vw / 1.33); --vh: calc(1vh / 1.33); } }

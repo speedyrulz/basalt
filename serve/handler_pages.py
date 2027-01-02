@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from serve.api_keys import KeysChanged
 from serve.api.responses import error_body as responses_error_body
+from serve.bench_history import facts_of, measured, others_ran, setup_hash
 from serve.engine.errors import EngineDied, EngineStuck, GpuBusy
 from serve.config_edit import Conflict
 from serve.docs_api import INDEX as DOCS_INDEX, DocsError
@@ -185,6 +186,41 @@ def page_routes(router, shared):
                     self._json(403, {"error": {"message": f"{what} only from the server's own page"}})
                     return False
             return True
+
+        def _account(self, req: dict):
+            """The configured model whose figures a control names, else the one shown; None once a 404 is sent. A model
+            change since the page's dialog opened must not redirect an edit to another account."""
+            if "model" not in req:
+                return router.shown()
+            name = req["model"]
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("model: a non-empty model name")
+            router.await_model(name)
+            svc = next((s for s in list(router.services) if s.model == name), None)
+            if svc is None:
+                self._json(404, {"error": {"message": "model not found"}})
+            return svc
+
+        def _bench_runs(self) -> None:
+            """GET /api/bench?model=NAME: the model's stored benchmark runs, newest first, and how the newest compares."""
+            name = parse_qs(urlsplit(self.path).query).get("model", [None])[0]
+            svc = router.shown() if name is None else next((s for s in list(router.services) if s.model == name), None)
+            if svc is None:
+                return self._json(404, {"error": {"message": "model not found"}})
+            self._json(200, {"model": svc.model, **svc.bench.view()})
+
+        def _bench_store(self, req: dict) -> None:
+            """POST /api/bench {model?, rev, took_s, rows}: keep a run the page has just finished. The server adds the time,
+            the build, the setup and whether anything else ran."""
+            result = measured(req)
+            svc = self._account(req)
+            if svc is None:
+                return
+            facts = facts_of(router, svc)
+            self._json(200, {"model": svc.model, **svc.bench.add({
+                "at": int(time.time()), "build": router.build(), "facts": facts,
+                "setup": setup_hash(svc.bench.setup, facts["cards"], svc.vram_reserve),
+                "shared": others_ran(router, result["took_s"]), **result})})
 
         def _logs(self):
             """GET /api/logs?after=<id>&limit=<n>: the newest lines after that id, and the newest id."""

@@ -514,6 +514,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             elif path in ("/api/docs/search", "/api/docs/read", "/api/salty/config"):
                 if self._authorized():
                     self._salty(path)
+            elif path == "/api/bench":
+                if self._authorized():
+                    self._bench_runs()
             elif path == "/api/keys":
                 if self._authorized():
                     self._keys()
@@ -616,6 +619,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._salty_change(path, req)
                 if path in CONFIG_ROUTES:
                     return self._config_text(path.rpartition("/")[2], req)
+                if path == "/api/bench":
+                    return self._bench_store(req)
                 if path in KEY_ROUTES:
                     return self._keys_change(path, req)
                 if path in ("/sleep", "/wake"):
@@ -690,18 +695,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(200, {"status": result, **target.v1_status(), "engine": build["version"] if build else None})
                     return
                 if path in ("/api/pricing", "/api/totals-reset"):
-                    # A model change since the dialog opened must not redirect an edit to another account.
-                    if "model" in req:
-                        name = req["model"]
-                        if not isinstance(name, str) or not name.strip():
-                            raise ValueError("model: a non-empty model name")
-                        router.await_model(name)
-                        shown = next((s for s in list(router.services) if s.model == name), None)
-                        if shown is None:
-                            self._json(404, {"error": {"message": "model not found"}})
-                            return
-                    else:
-                        shown = router.shown()
+                    shown = self._account(req)
+                    if shown is None:
+                        return
                 if path == "/api/pricing":
                     updates: dict[str, float | None] = {}
                     for field in ("cost_input_per_million", "cost_output_per_million",

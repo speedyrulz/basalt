@@ -601,6 +601,7 @@ def main() -> int:
         line, shared_sleep = shared_line(shared_items, [checked[i][0].idle_sleep for i in ok])
         if line:
             print(tagged("engine", line), flush=True)
+        from serve.bench_history import BenchHistory, bench_path_of, setup_of
         from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
@@ -647,6 +648,8 @@ def main() -> int:
                         print(tagged("totals", f"reset {s.model}, previous saved to {prev}"), flush=True)
                 s.totals_path = tp
                 s.load_totals(pricing_cli)
+            # the words as written: `checked` leaves out what this engine refuses, which another build may take
+            s.bench = BenchHistory(bench_path_of(tp), setup_of(m, settings[i][2] + settings[i][3]))
             for replica in replicas:
                 replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))
                 replica.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
