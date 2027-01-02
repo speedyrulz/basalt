@@ -173,6 +173,7 @@ window.BASALT_LOCALES.en = {
   "models.downloadAsk": "Download {file}?",
   "models.downloadNote": "{size} from Hugging Face, saved in {dir}. {free} is free there.",
   "models.downloadFailed": "Download failed: {why}",
+  "models.dropPart": "Drop the partial file ({size})",
   "models.failed": "Could not read the model list",
   "models.footHint": "The server loads the packs its config names",
   "models.gib": "{n} GiB",

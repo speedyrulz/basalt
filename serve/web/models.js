@@ -172,8 +172,10 @@ function downloadBlock(model) {
     </div>`;
   }
   if (rec && rec.state === "failed") {
+    // what it got stays on the disk for a retry to go on from, until this drops it
+    const drop = rec.kept > 0 ? `<button type="button" class="btn q sm" data-act="cancel" data-model="${esc(model.id)}">${ICON.delete}<span>${esc(BTI18N.t('models.dropPart', { size: gib(rec.kept) }))}</span></button>` : "";
     return `<div class="mdown"><p class="mfail" role="alert">${ICON.warn}<span>${esc(BTI18N.t('models.downloadFailed', { why: rec.error || "" }))}</span></p>` +
-      `<button type="button" class="btn sm" data-act="download" data-model="${esc(model.id)}">${ICON.download}<span>${esc(BTI18N.t('models.download'))}</span></button></div>`;
+      `<div class="macts"><button type="button" class="btn sm" data-act="download" data-model="${esc(model.id)}">${ICON.download}<span>${esc(BTI18N.t('models.download'))}</span></button>${drop}</div>${refused}</div>`;
   }
   return `<div class="mdown"><button type="button" class="btn sm" data-act="download" data-model="${esc(model.id)}">${ICON.download}<span>${esc(BTI18N.t('models.download'))}</span></button></div>`;
 }
@@ -371,7 +373,7 @@ async function pollDownloads() {
 /* a download says what it will fetch, how large it is and where it goes, and starts once that is confirmed */
 async function requestDownload(id) {
   if (!id || pending.has(id)) return;
-  const spot = focusSpot();
+  const spot = focusSpot(), kept = (downloads[id] || {}).kept;
   pending.add(id);
   starting.add(id);
   delete downloads[id];
@@ -390,7 +392,7 @@ async function requestDownload(id) {
   } catch (e) {
     starting.delete(id);
     pending.delete(id);
-    downloads[id] = { state: "failed", error: e.message || String(e) };
+    downloads[id] = { state: "failed", error: e.message || String(e), kept };
     draw();
   }
 }

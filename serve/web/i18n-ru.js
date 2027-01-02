@@ -173,6 +173,7 @@ window.BASALT_LOCALES.ru = {
   "models.downloadAsk": "Скачать {file}?",
   "models.downloadNote": "{size} с Hugging Face, сохранится в {dir}. Там свободно {free}.",
   "models.downloadFailed": "Не удалось скачать: {why}",
+  "models.dropPart": "Удалить незавершённый файл ({size})",
   "models.failed": "Не удалось прочитать список моделей",
   "models.footHint": "Сервер загружает паки, указанные в его конфигурации",
   "models.gib": "{n} GiB",

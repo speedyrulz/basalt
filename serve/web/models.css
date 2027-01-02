@@ -71,6 +71,7 @@
 .mprogline .btn { flex: none; }
 .mprogline > .btn { margin-inline-start: auto; }
 .mprogline .macts { margin-inline-start: auto; display: flex; gap: 6px; flex: none; overflow: visible; }
+.mdown > .macts { display: flex; flex-wrap: wrap; gap: 6px; }
 .mfail { display: flex; align-items: center; gap: 6px; font: var(--fs-meta)/1.4 var(--font-sans); color: var(--err); }
 .mfail .ic { flex: none; }
 /* a running load or download: the spinner turns; reduced motion keeps the arc still */

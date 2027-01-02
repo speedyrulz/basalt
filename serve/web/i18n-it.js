@@ -173,6 +173,7 @@ window.BASALT_LOCALES.it = {
   "models.downloadAsk": "Scaricare {file}?",
   "models.downloadNote": "{size} da Hugging Face, salvati in {dir}. Lì sono liberi {free}.",
   "models.downloadFailed": "Download non riuscito: {why}",
+  "models.dropPart": "Elimina il file parziale ({size})",
   "models.failed": "Impossibile leggere l'elenco dei modelli",
   "models.footHint": "Il server carica i pack indicati dalla sua configurazione",
   "models.gib": "{n} GiB",

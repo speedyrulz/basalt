@@ -118,7 +118,7 @@ def catalog_routes(router, shared):
                 busy = manager.busy()
                 if busy:
                     return self._json(409, {"error": {"message": "the model folder cannot change while a pack "
-                                                                 "download is running or paused "
+                                                                 "download is running, paused or left unfinished "
                                                                  f"({', '.join(busy)}): finish or cancel it first"}})
                 if value is None or (isinstance(value, str) and not value.strip()):
                     model_catalog.clear_dir(shared)
@@ -208,11 +208,12 @@ def catalog_routes(router, shared):
             self._json(202, {"status": "resuming", "model": model_id})
 
         def _catalog_cancel(self, req) -> None:
-            """POST /api/model-catalog/download/cancel {"model": id}: stop that download and drop its .part file."""
+            """POST /api/model-catalog/download/cancel {"model": id}: stop that download, or end a paused or failed one,
+            and drop its .part file."""
             from serve.pack_download import manager_for
             model_id = self._model_param(req)
             if not manager_for(shared).cancel(model_id):
-                return self._json(409, {"error": {"message": f"no download for {model_id} is running"}})
+                return self._json(409, {"error": {"message": f"no download for {model_id} to cancel"}})
             self._json(202, {"status": "cancelling", "model": model_id})
 
         def _pack_param(self, req) -> Path:

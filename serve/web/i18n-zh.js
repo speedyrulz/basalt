@@ -173,6 +173,7 @@ window.BASALT_LOCALES.zh = {
   "models.downloadAsk": "下载 {file}？",
   "models.downloadNote": "从 Hugging Face 下载 {size}，保存到 {dir}。那里还有 {free} 可用空间。",
   "models.downloadFailed": "下载失败：{why}",
+  "models.dropPart": "删除未完成的文件（{size}）",
   "models.failed": "无法读取模型列表",
   "models.footHint": "服务器只加载配置中指定的 pack",
   "models.gib": "{n} GiB",

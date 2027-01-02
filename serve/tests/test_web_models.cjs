@@ -12,7 +12,7 @@ const M = "/root/basalt-src/model/";     // the folder the fixture's packs sit i
 const EN = {
   "models.badgeDownloaded": "Downloaded", "models.badgeNotDownloaded": "Not downloaded",
   "models.config": "Configured", "models.onDisk": "On disk", "models.noPack": "No pack here yet",
-  "models.configAdd": "Add to config", "models.delete": "Delete", "models.download": "Download", "models.starting": "Starting",
+  "models.configAdd": "Add to config", "models.delete": "Delete", "models.dropPart": "Drop the partial file ({size})", "models.download": "Download", "models.starting": "Starting",
   "models.downloadFailed": "Download failed: {why}", "models.verifying": "Checking {percent}% \u00b7 {done} / {total}",
   "models.packFailed": "Could not change the pack: {why}", "models.restartToLoad": "Restart the server to load this pack",
   "models.cancel": "Cancel", "models.pause": "Pause", "models.paused": "Paused", "models.progress": "{percent}% \u00b7 {done} / {total}",
@@ -555,6 +555,28 @@ async function main() {
     assert.ok(els.grid.innerHTML.includes(">Paused<") && els.grid.innerHTML.includes("Download failed: not enough disk space"));
     view.stop();
     console.log("models view: the hash check and a refused resume are shown");
+  }
+
+  // a failed download that left a partial file can be tried again or given up
+  {
+    const { els, state, view } = boot();
+    const rec = { state: "failed", file: "Beta.basalt", done: 0, total: 100, speed: 0, error: "disk full", kept: 0 };
+    const drop = 'data-act="cancel" data-model="Beta-27B"';
+    state.downloadsAnswer = { status: 200, body: { downloads: { "Beta-27B": rec } } };
+    view.start(); await tick();
+    assert.ok(!els.grid.innerHTML.includes(drop), "nothing was left, so there is nothing to drop");
+    rec.kept = 3 * 1024 ** 3;
+    view.stop(); view.start(); await tick();
+    assert.ok(els.grid.innerHTML.includes(drop) && els.grid.innerHTML.includes("Drop the partial file (3.00 GiB)"));
+    assert.ok(els.grid.innerHTML.includes('data-act="download" data-model="Beta-27B"'), "the retry is beside it");
+    state.checkAnswer = { status: 507, body: { error: { message: "no room" } } };
+    await view.download("Beta-27B");
+    assert.ok(els.grid.innerHTML.includes("Download failed: no room") && els.grid.innerHTML.includes(drop), "a refused retry keeps it");
+    state.downloadsAnswer = { status: 200, body: { downloads: { "Beta-27B": { ...rec, state: "cancelled", kept: 0 } } } };
+    await view.cancel("Beta-27B"); await tick();
+    assert.ok(state.urls.includes("api/model-catalog/download/cancel") && !els.grid.innerHTML.includes(drop));
+    view.stop();
+    console.log("models view: a failed download's partial file can be dropped");
   }
 
   // a slow lookup is polled at once, so the resolving record's Pause and Cancel show while its POST is in flight

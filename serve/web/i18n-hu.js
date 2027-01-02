@@ -575,6 +575,7 @@ window.BASALT_LOCALES.hu = {
   "models.downloadAsk": "Letölti: {file}?",
   "models.downloadNote": "{size} a Hugging Face-ről, ide mentve: {dir}. Szabad hely ott: {free}.",
   "models.downloadFailed": "A letöltés nem sikerült: {why}",
+  "models.dropPart": "Részleges fájl törlése ({size})",
   "models.failed": "Nem sikerült beolvasni a modelllistát",
   "models.footHint": "A szerver a konfigurációjában megnevezett csomagokat tölti be",
   "models.gib": "{n} GiB",

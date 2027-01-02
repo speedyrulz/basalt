@@ -200,13 +200,18 @@ it, and under them the packs in the same folders that belong to no listed model.
 its row.
 
 - **Download:** the server looks the model's pack up on Hugging Face, then the page shows the file, its size, the folder and the
-  space free there, and starts when you confirm. Pause keeps what is there and Resume goes on from it, also after a restart
-  when the same pack is downloaded again; Cancel drops it. One download runs at a time.
+  space free there, and starts when you confirm. Pause keeps what is there and Resume goes on from it; Cancel drops it. One
+  download runs at a time.
+- **A download that failed, or that a restart ended:** Download goes on from the partial file as long as the repository still has the
+  same file, whatever else changed there. After a failure the page also shows the size of the partial file and can drop it; until then
+  the model folder cannot change. When the disk is too full, the message names the partial files in the folder, which can be deleted
+  by hand.
 - **What is checked:** the size, the hash and the bytes all come from one commit of the repository. The file gets its name only
   when its SHA-256 is the one Hugging Face publishes for it; bytes that do not match are dropped. A file without a
-  published hash is not downloaded, and the page says so. A download that would not fit the disk does not start.
+  published hash is not downloaded, and the page says so; neither is a pack with a part missing in its repository. A download
+  that would not fit the disk does not start.
 - **While a pack downloads,** its bytes are in `NAME.basalt.part`, and `NAME.basalt.lock` keeps another Basalt server from writing
-  the same pack; neither counts as a pack.
+  the same pack; neither counts as a pack. A folder whose file system has no file locks takes no download.
 - **Gated repositories:** set `HF_TOKEN` in the server's environment. The token goes to huggingface.co alone, never to the storage it
   redirects to.
 - **Add to config:** writes a model entry for the pack, by the rules of [changing the config](#changing-the-config). The server loads

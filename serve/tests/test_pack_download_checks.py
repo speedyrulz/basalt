@@ -3,6 +3,7 @@ stays in, the one process that writes it, and who may ask for it."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -20,9 +21,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from serve import pack_download  # noqa: E402
+from serve import model_catalog, pack_download  # noqa: E402
 from serve.pack_download import DownloadError, Manager, look_up, pick_pack  # noqa: E402
 from serve.tests.test_pack_download import REVISION, FakeHandler, FakeHF, wait_state  # noqa: E402
+from serve.util import file_lock  # noqa: E402
 from serve.tests import test_salty_api as salty  # noqa: E402
 
 BODY = b"c" * 4096
@@ -36,18 +38,21 @@ class CheckHF(FakeHF):
     body = BODY                            # what its file's address answers
     asked: list = []                       # every path asked for
     chunked = False                        # the file is sent without a length
+    revision = REVISION                    # the commit its main branch is on
 
 
 class CheckHandler(FakeHandler):
     def do_GET(self):
         CheckHF.asked.append(self.path)
-        if self.path == f"/api/models/x/Check-Basalt/tree/{REVISION}":
+        if self.path == "/api/models/x/Check-Basalt/revision/main":
+            return self._json({"sha": CheckHF.revision})
+        if self.path == f"/api/models/x/Check-Basalt/tree/{CheckHF.revision}":
             body = json.dumps(CheckHF.listing).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             return self.wfile.write(body)
-        if self.path.startswith(f"/x/Check-Basalt/resolve/{REVISION}/"):
+        if self.path.startswith(f"/x/Check-Basalt/resolve/{CheckHF.revision}/"):
             if CheckHF.chunked:
                 self.send_response(200)
                 self.send_header("Connection", "close")
@@ -65,6 +70,7 @@ def listed(path=NAME, size=len(BODY), sha256=SHA):
 class Origin(unittest.TestCase):
     def setUp(self):
         CheckHF.listing, CheckHF.body, CheckHF.asked, CheckHF.chunked = [listed()], BODY, [], False
+        CheckHF.revision = REVISION
         FakeHF.ranges, FakeHF.honor_range, FakeHF.range_body = [], True, b"r" * 4194304
         server = CheckHF(("127.0.0.1", 0), CheckHandler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -87,6 +93,25 @@ class Origin(unittest.TestCase):
     def finish(self):
         self.start()
         return wait_state(self.mgr, "Check-Model", ("done", "failed"))
+
+    def leave_part(self, body=BODY[:1000], sha256=SHA, name=NAME):
+        part = self.folder / (name + ".part")
+        part.write_bytes(body)
+        pack_download._save_meta(part, sha256)
+        return part
+
+    def broken_off(self):
+        """A download that got a part and failed."""
+        part = self.leave_part()
+        with mock.patch.object(pack_download._OPENER, "open", side_effect=self.only_the_listing):
+            self.assertEqual(self.finish()["state"], "failed")
+        return part
+
+    @staticmethod
+    def only_the_listing(request, timeout, real=pack_download._OPENER.open):
+        if "/resolve/" in request.full_url:
+            raise ConnectionResetError(104, "Connection reset by peer")
+        return real(request, timeout=timeout)
 
     def files(self):
         return sorted(p.name for p in self.folder.iterdir())
@@ -115,12 +140,11 @@ class Hash(Origin):
         self.assertEqual(self.files(), [])
 
     def test_a_kept_part_counts_in_the_hash(self):
-        source = pack_download._source_url("x/Check-Basalt", REVISION, NAME)
         for kept, state in ((BODY[:1000], "done"), (b"?" * 1000, "failed"), (b"?" * len(BODY), "failed")):
             with self.subTest(kept=kept[:1], size=len(kept)):
                 part = self.folder / (NAME + ".part")
                 part.write_bytes(kept)
-                pack_download._save_meta(part, source, SHA)
+                pack_download._save_meta(part, SHA)
                 self.assertEqual(self.finish()["state"], state)
                 self.assertEqual(self.files(), [NAME] if state == "done" else [])
                 (self.folder / NAME).unlink(missing_ok=True)
@@ -182,7 +206,7 @@ class Space(Origin):
     def test_bytes_kept_from_an_earlier_run_need_no_space(self):
         part = self.folder / (NAME + ".part")
         part.write_bytes(BODY[:4000])
-        pack_download._save_meta(part, pack_download._source_url("x/Check-Basalt", REVISION, NAME), SHA)
+        pack_download._save_meta(part, SHA)
         with self.short(100):
             self.assertEqual(self.finish()["state"], "done")
 
@@ -212,6 +236,184 @@ class Space(Origin):
         self.assertFalse(folder.exists(), "looking up writes nothing")
 
 
+    def test_a_new_commit_that_leaves_the_file_as_it_was_keeps_the_part(self):
+        self.leave_part(BODY[:4000])
+        CheckHF.revision = "b" * 40
+        with self.short(100):
+            self.start("b" * 40)
+            self.assertEqual(wait_state(self.mgr, "Check-Model", ("done", "failed"))["state"], "done")
+        self.assertEqual([header for _, header in FakeHF.ranges], ["bytes=4000-"])
+
+    def test_the_space_of_a_part_that_will_be_dropped_counts_as_free(self):
+        part = self.leave_part(b"?" * (1 << 20), sha256="f" * 64)
+        seen = []
+        real = pack_download.Manager._fetch_part
+
+        def fetch(*args):
+            seen.append(part.exists())
+            return real(*args)
+
+        with self.short(1000), mock.patch.object(pack_download.Manager, "_fetch_part", fetch):
+            self.assertEqual(self.finish()["state"], "done")
+        self.assertEqual(seen, [False], "it is gone before the first byte is asked for")
+
+    def test_a_full_disk_names_the_partial_files_there(self):
+        self.leave_part(name="Other-Model.basalt")
+        with self.short(1000):
+            self.refused(507, "partial downloads there: Other-Model.basalt.part (")
+
+
+class Failed(Origin):
+    """What a failed download leaves, and what it must not hold up."""
+
+    def test_a_cancel_drops_what_a_failed_download_left(self):
+        part = self.broken_off()
+        rec = self.mgr.snapshot()["Check-Model"]
+        self.assertEqual(rec["error"], "Connection reset by peer")
+        self.assertGreater(rec["kept"], 0)
+        self.assertEqual(self.mgr.busy(), ["Check-Model"], "a folder change would leave the part behind unseen")
+        self.assertTrue(part.exists())
+        self.assertTrue(self.mgr.cancel("Check-Model"))
+        self.assertEqual(self.files(), [])
+        rec = self.mgr.snapshot()["Check-Model"]
+        self.assertEqual((rec["state"], rec["kept"], self.mgr.busy()), ("cancelled", 0, []))
+
+    def test_a_failure_that_left_nothing_has_nothing_to_cancel(self):
+        CheckHF.body = b"d" * len(BODY)
+        self.assertEqual(self.finish()["kept"], 0)
+        self.assertFalse(self.mgr.cancel("Check-Model"))
+        self.assertEqual(self.mgr.busy(), [])
+
+    def test_an_unexpected_error_does_not_hold_up_the_next_download(self):
+        for what in ("pick_pack", "_check_space", "_here"):
+            with self.subTest(what=what):
+                with mock.patch.object(pack_download, what, side_effect=RuntimeError("no")), self.assertRaises(RuntimeError):
+                    self.start()
+                rec = self.mgr.snapshot()["Check-Model"]
+                self.assertEqual((rec["state"], rec["error"]), ("failed", "RuntimeError"))
+                self.assertEqual(self.files(), [], "its lock is free again")
+                self.mgr.start("Range-Model", "x/Range-Basalt", REVISION, self.folder)
+                self.mgr.cancel("Range-Model")
+                wait_state(self.mgr, "Range-Model", ("cancelled",))
+
+    def test_a_folder_below_one_that_cannot_be_entered_gets_its_answer(self):
+        with mock.patch.object(Path, "exists", side_effect=PermissionError(13, "Permission denied")):   # as Python 3.12 does
+            with self.assertRaises(DownloadError) as e:
+                look_up("x/Check-Basalt", "Check-Model", self.folder)
+            self.assertEqual(str(e.exception), f"cannot write to {self.folder}: Permission denied")
+            with self.assertRaisesRegex(ValueError, "cannot create .*: Permission denied"):
+                model_catalog.checked_dir(str(self.folder))
+
+    def test_a_cancel_after_the_download_paused_or_failed_still_counts(self):
+        for stopped in (pack_download._Paused(), OSError(5, "Input/output error")):
+            with self.subTest(stopped=stopped):
+                def fetch(mgr, *args):
+                    self.leave_part()
+                    self.assertTrue(mgr.cancel("Check-Model"))
+                    raise stopped
+
+                with mock.patch.object(pack_download.Manager, "_fetch_part", fetch):
+                    self.start()
+                    wait_state(self.mgr, "Check-Model", ("cancelled",))
+                self.assertEqual(self.files(), [])
+
+
+class Token(Origin):
+    def told(self, value, name="HF_TOKEN"):
+        """Every text a start and a look-up give with the token `value`."""
+        said = []
+        with mock.patch.dict(os.environ, {"HF_TOKEN": "", "HUGGING_FACE_HUB_TOKEN": "", name: value}):
+            for ask in (self.start, lambda: look_up("x/Check-Basalt", "Check-Model", self.folder)):
+                try:
+                    ask()
+                except DownloadError as e:
+                    said.append(str(e))
+        return said + [json.dumps(self.mgr.snapshot())]
+
+    def test_a_token_no_header_can_carry_is_named_and_not_shown(self):
+        for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+            for value in ("hf_SECRET\nx", "hf_SECRET x", "hf_SECRET\u00e9", "hf_SECRET\x7f"):
+                with self.subTest(name=name, value=value):
+                    said = self.told(value, name)
+                    self.assertEqual(len(said), 3)
+                    for text in said:
+                        self.assertIn(f"{name} holds a character", text)
+                        self.assertNotIn("SECRET", text)
+        self.assertEqual(CheckHF.asked, [])
+
+    def test_a_newline_after_the_token_is_no_part_of_it(self):
+        with mock.patch.dict(os.environ, {"HF_TOKEN": " hf_SECRET\n"}):
+            self.assertEqual(pack_download._headers()["Authorization"], "Bearer hf_SECRET")
+            self.assertEqual(self.finish()["state"], "done")
+
+    def test_an_error_that_quotes_the_request_is_not_passed_on(self):
+        quoting = ValueError("Invalid header value b'Bearer hf_SECRET'")
+        with mock.patch.object(pack_download._OPENER, "open", side_effect=quoting):
+            said = self.told("hf_SECRET")
+            self.assertIn("could not reach Hugging Face: ValueError", said[0])
+        pack = pick_pack("x/Check-Basalt", "Check-Model")
+        with mock.patch.object(pack_download, "pick_pack", return_value=pack), \
+                mock.patch.object(pack_download._OPENER, "open", side_effect=quoting):
+            self.assertEqual(self.finish()["error"], "ValueError")
+        self.assertNotIn("SECRET", "".join(said) + json.dumps(self.mgr.snapshot()))
+
+
+class Parts(Origin):
+    def test_a_pack_with_a_part_missing_is_no_pack(self):
+        for names in (("-01", "-03"), ("-02",), ("-01", "-02", "-04")):
+            with self.subTest(names=names):
+                CheckHF.listing = [listed(f"Check-Model{n}.basalt") for n in names]
+                self.refused(404, "has no whole pack for Check-Model: Check-Model" + names[0])
+        CheckHF.listing.append(listed("Check-Model-FP8.basalt"))
+        self.assertEqual([f.name for f in pick_pack("x/Check-Basalt", "Check-Model").files], ["Check-Model-FP8.basalt"])
+
+
+@unittest.skipIf(os.name == "nt", "flock")
+class Lock(Origin):
+    def flock(self, act):
+        import fcntl
+        real = fcntl.flock
+
+        def flock(f, how):
+            act(f)
+            real(f, how)
+        return mock.patch.object(fcntl, "flock", flock)
+
+    def test_a_folder_without_locks_says_so_and_still_deletes(self):
+        def none(f):
+            raise OSError(errno.ENOLCK, "No locks available")
+
+        with self.flock(none):
+            self.refused(507, "takes no lock file, which a download needs: No locks available")
+            with pack_download.claimed(self.folder, NAME):
+                pass
+        self.assertEqual(self.files(), [])
+
+    def test_a_held_lock_is_a_held_lock(self):
+        for code in (errno.EAGAIN, errno.EACCES):
+            def held(f, code=code):
+                raise OSError(code, "held")
+            with self.flock(held):
+                self.refused(409, "is being downloaded or deleted already")
+
+    def test_a_lock_file_removed_before_it_was_locked_is_opened_again(self):
+        path, opened = self.folder / (NAME + ".lock"), []
+
+        def removed(f):
+            opened.append(f.fileno())
+            if len(opened) == 1:
+                path.unlink()                   # the holder before released it between the open and the lock
+
+        with self.flock(removed):
+            f = file_lock.claim(path)
+        self.assertEqual(len(opened), 2)
+        self.assertTrue(os.path.samestat(os.fstat(f.fileno()), os.stat(path)))
+        with self.assertRaises(BlockingIOError):
+            file_lock.claim(path)
+        file_lock.release(f)
+        self.assertFalse(path.exists())
+
+
 class Folder(Origin):
     def test_a_name_with_a_path_in_it_is_no_pack(self):
         for path in (f"../{NAME}", f"/etc/{NAME}", f"sub/{NAME}", f"..\\{NAME}", f"C:{NAME}", f"{NAME}:x.basalt", "Check-Model\n.basalt",
@@ -232,6 +434,30 @@ class Folder(Origin):
         self.assertEqual(outside.read_bytes(), BODY[:1000])
         self.assertEqual(self.files(), [NAME])
         self.assertFalse((self.folder / NAME).is_symlink())
+
+    @unittest.skipIf(os.name == "nt", "symlinks need a right on Windows")
+    def test_a_link_put_there_after_the_checks_is_not_opened(self):
+        outside = self.root / "outside"
+        outside.write_bytes(b"mine")
+        real = pack_download._save_meta
+
+        def save(part, sha256):
+            real(part, sha256)
+            part.symlink_to(outside)
+
+        with mock.patch.object(pack_download, "_save_meta", save):
+            self.assertEqual(self.finish()["state"], "failed")
+        self.assertEqual(outside.read_bytes(), b"mine")
+        self.assertNotIn(NAME, self.files())
+
+    def test_a_folder_name_that_is_no_utf8_is_refused_and_leaves_nothing(self):
+        name = str(self.root / "x\udcff")
+        with self.assertRaisesRegex(ValueError, "written as UTF-8"):
+            model_catalog.checked_dir(name)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["packs"])
+        with self.assertRaises(ValueError):
+            model_catalog.write_settings(self.folder / "s.json", {"model_dir": name})
+        self.assertEqual(self.files(), [])
 
 
 OTHER = """

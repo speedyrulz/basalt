@@ -575,6 +575,7 @@ window.BASALT_LOCALES.fr = {
   "models.downloadAsk": "Télécharger {file} ?",
   "models.downloadNote": "{size} depuis Hugging Face, enregistré dans {dir}. {free} y sont libres.",
   "models.downloadFailed": "Échec du téléchargement : {why}",
+  "models.dropPart": "Supprimer le fichier partiel ({size})",
   "models.failed": "Impossible de lire la liste des modèles",
   "models.footHint": "Le serveur charge les packs que sa configuration désigne",
   "models.gib": "{n} GiB",

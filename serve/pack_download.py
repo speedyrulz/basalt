@@ -7,10 +7,10 @@ bytes are asked for at that same commit; a file the listing gives no hash for is
 FILE.part beside the other packs, and every part is renamed into place together when all of them are whole and their
 hashes match — the first part last, so a crash mid-promotion never leaves a first part whose rest is missing — and a half
 download never looks like a pack. A download can be paused: its bytes stay in FILE.part beside FILE.part.json, a small
-record of the commit and the hash they belong to. A resume reads them again for the hash and asks the origin for the rest
-with a Range request; a part of another commit is dropped. One download runs at a time in a server, and FILE.lock keeps
-another server on this machine from the same files; a model's record keeps its last state for the page: resolving,
-downloading, verifying, paused, done, failed or cancelled.
+record of the hash they belong to. A resume reads them again for the hash and asks the origin for the rest with a Range
+request; a part of a file with another hash is dropped before the download starts. One download runs at a time in a
+server, and FILE.lock keeps another server on this machine from the same files; a model's record keeps its last state for
+the page: resolving, downloading, verifying, paused, done, failed or cancelled.
 """
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ HF_ORIGIN = "https://huggingface.co"
 _CONTENT_RANGE = re.compile(r"bytes\s+(\d+)-\d+/(\d+|\*)", re.I)
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_TOKEN = re.compile(r"[!-~]+")        # printable ASCII without a space: what a header can carry
 _PACK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.basalt")   # a plain file name: no folder, drive or stream in it
 
 
@@ -76,10 +77,26 @@ class _Paused(Exception):
 
 def _headers() -> dict:
     headers = {"User-Agent": "basalt-serve"}
-    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+        token = os.environ.get(name, "").strip()
+        if token:
+            if not _TOKEN.fullmatch(token):
+                raise DownloadError(f"{name} holds a character that no token has: set it again")
+            headers["Authorization"] = f"Bearer {token}"
+            break
     return headers
+
+
+def _reason(e: Exception) -> str:
+    """What went wrong, for the page. Another library's text can quote the request, and the request holds the token: of
+    those only the type is told."""
+    if isinstance(e, DownloadError):
+        return str(e)
+    if isinstance(e, urllib.error.HTTPError):
+        return f"Hugging Face answered HTTP {e.code}"
+    if isinstance(e, urllib.error.URLError):
+        return str(e.reason)
+    return (e.strerror if isinstance(e, OSError) else None) or type(e).__name__
 
 
 def _origin(url: str) -> tuple[str, str, int | None]:
@@ -159,7 +176,7 @@ _PART_NAME = re.compile(r"^(?P<base>.+)-(?P<index>\d\d)\.basalt$")
 def _listing_packs(files: list[PackFile]) -> list[list[PackFile]]:
     """A repository listing's .basalt files by pack and in part order: one file for a pack in one file, or
     NAME-01.basalt, NAME-02.basalt, ... for a pack in parts. The engine names a pack by its first part (its header
-    holds how many parts follow), so a part whose 01 is not there, and one past a gap, is no pack yet."""
+    holds how many parts follow), so parts without their 01 or with a gap between them are no pack yet."""
     numbered: dict[str, dict[int, PackFile]] = {}
     packs: list[list[PackFile]] = []
     for file in files:
@@ -172,7 +189,7 @@ def _listing_packs(files: list[PackFile]) -> list[list[PackFile]]:
         run: list[PackFile] = []
         while len(run) + 1 in parts:
             run.append(parts[len(run) + 1])
-        if run:
+        if run and len(run) == max(parts):
             packs.append(run)
     return packs
 
@@ -196,13 +213,13 @@ def pick_pack(repo: str, model_id: str, timeout: float = 30.0) -> Pack:
             raise DownloadError(f"Hugging Face has no repository {repo}", 404) from None
         raise DownloadError(f"Hugging Face listed {repo} with HTTP {e.code}", 502) from None
     except Exception as e:  # noqa: BLE001 - a network failure is the answer, whatever its type
-        raise DownloadError(f"could not reach Hugging Face: {e}", 502) from None
+        raise DownloadError(f"could not reach Hugging Face: {_reason(e)}", 502) from None
     files = [file for file in map(_listed, listing if isinstance(listing, list) else []) if file is not None]
     if not files:
         raise DownloadError(f"{repo} has no .basalt file", 404)
     mine = [pack for pack in _listing_packs(files) if belongs(model_id, pack[0].name)]
     if not mine:
-        raise DownloadError(f"{repo} has no pack for {model_id}: {', '.join(file.name for file in files)}", 404)
+        raise DownloadError(f"{repo} has no whole pack for {model_id}: {', '.join(file.name for file in files)}", 404)
     # the docs' own order picks among a model's published quantizations, smallest first, so the default is never a
     # bigger variant's accident; else the closest, largest name
     named = {pack[0].name: pack for pack in mine}
@@ -225,7 +242,7 @@ def _part_path(folder: Path, name: str) -> Path:
 
 
 def _meta_path(part: Path) -> Path:
-    """The sidecar recording which commit and hash a .part file's bytes belong to."""
+    """The sidecar recording which hash a .part file's bytes belong to."""
     return part.with_name(part.name + ".json")
 
 
@@ -238,13 +255,14 @@ def _open_new(path: Path, mode: str):
     return open(path, mode, opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NOFOLLOW", 0), 0o666))
 
 
-def _save_meta(part: Path, source: str, sha256: str) -> None:
-    """Atomically tie the partial file to the file its bytes came from."""
+def _save_meta(part: Path, sha256: str) -> None:
+    """Atomically tie the partial file to the file its bytes came from: by its hash, which a new commit of the
+    repository leaves as it is when the pack did not change."""
     meta = _meta_path(part)
     tmp = meta.with_name(meta.name + ".tmp")
     tmp.unlink(missing_ok=True)
     with _open_new(tmp, "xb") as f:
-        f.write(json.dumps({"source": source, "sha256": sha256}).encode() + b"\n")
+        f.write(json.dumps({"sha256": sha256}).encode() + b"\n")
     os.replace(tmp, meta)
 
 
@@ -268,8 +286,8 @@ def _discard(part: Path) -> None:
         pass
 
 
-def _kept(part: Path, source: str, file: PackFile) -> int:
-    """The bytes of a partial file that can be continued: 0 when it is not one of this source, hash and size."""
+def _kept(part: Path, file: PackFile) -> int:
+    """The bytes of a partial file that can be continued: 0 when it is not one of this hash and size."""
     try:
         if part.is_symlink() or not part.is_file():
             return 0
@@ -277,22 +295,36 @@ def _kept(part: Path, source: str, file: PackFile) -> int:
         meta = json.loads(_meta_path(part).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return 0
-    return size if size <= file.size and meta == {"source": source, "sha256": file.sha256} else 0
+    return size if size <= file.size and meta == {"sha256": file.sha256} else 0
 
 
-def _here(folder: Path, repo: str, pack: Pack) -> int:
+def _here(folder: Path, pack: Pack) -> int:
     """The pack's bytes that are in folder already: its files in place and the partial ones that can be continued."""
-    return sum(file.size if (folder / file.name).is_file()
-               else _kept(_part_path(folder, file.name), _source_url(repo, pack.revision, file.name), file)
+    return sum(file.size if (folder / file.name).is_file() else _kept(_part_path(folder, file.name), file)
                for file in pack.files)
+
+
+def _stale_parts(folder: Path, pack: Pack) -> list[Path]:
+    """The pack's partial files that cannot be continued, or lie beside the whole file: dropped before a download starts."""
+    return [_part_path(folder, file.name) for file in pack.files
+            if (folder / file.name).is_file() or not _kept(_part_path(folder, file.name), file)]
+
+
+def _on_disk(path: Path) -> int:
+    """The bytes a file takes on the disk, a link's own and not its target's; 0 when there is none."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return 0
+    return st.st_blocks * 512 if hasattr(st, "st_blocks") else st.st_size
 
 
 def _free(folder: Path) -> int:
     """The bytes free where folder is, or will be made; DownloadError when nothing can be written there."""
     where = folder
-    while not where.exists() and where != where.parent:
-        where = where.parent
     try:
+        while not where.exists() and where != where.parent:
+            where = where.parent
         if not where.is_dir() or not os.access(where, os.W_OK | os.X_OK):
             raise DownloadError(f"{folder} is not writable: choose another model folder", 507)
         return shutil.disk_usage(where).free
@@ -300,12 +332,15 @@ def _free(folder: Path) -> int:
         raise DownloadError(f"cannot write to {folder}: {e.strerror or e}", 507) from None
 
 
-def _check_space(folder: Path, repo: str, pack: Pack) -> int:
-    """The bytes free in folder; DownloadError when they do not hold the rest of the pack and a 64th more."""
-    free, need = _free(folder), pack.size - _here(folder, repo, pack)
-    if free < need + (need >> 6):
+def _check_space(folder: Path, pack: Pack) -> int:
+    """The bytes free in folder; DownloadError when they, with what the pack's stale parts give back, do not hold the
+    rest of the pack and a 64th more. It names the partial files there: after a restart nothing else does."""
+    free, need, stale = _free(folder), pack.size - _here(folder, pack), _stale_parts(folder, pack)
+    if free + sum(map(_on_disk, stale)) < need + (need >> 6):
+        parts = ", ".join(f"{part.name} ({_size_text(_on_disk(part))})" for part in sorted(folder.glob("*.basalt.part"))
+                          if part not in stale)
         raise DownloadError(f"not enough disk space in {folder}: {pack.files[0].name} needs {_size_text(need)}, "
-                            f"{_size_text(free)} free", 507)
+                            f"{_size_text(free)} free" + (f"; partial downloads there: {parts}" if parts else ""), 507)
     return free
 
 
@@ -314,7 +349,7 @@ def look_up(repo: str, model_id: str, folder: Path) -> dict:
     _free(folder)                                 # a folder that cannot be written is told before the network is asked
     pack = pick_pack(repo, model_id)
     return {"model": model_id, "file": pack.files[0].name, "size": pack.size, "revision": pack.revision,
-            "dir": str(folder), "free": _check_space(folder, repo, pack)}
+            "dir": str(folder), "free": _check_space(folder, pack)}
 
 
 def _claim(folder: Path, name: str):
@@ -349,23 +384,32 @@ class Manager:
         self.records: dict[str, dict] = {}
 
     def snapshot(self) -> dict:
-        """model id -> its last state, what the page needs and nothing of the thread's own bookkeeping."""
+        """model id -> its last state, what the page needs and nothing of the thread's own bookkeeping; `kept` is what a
+        failed download left on the disk."""
         fields = ("state", "file", "done", "total", "speed", "error")
         with self.lock:
-            return {model: {k: rec.get(k) for k in fields} for model, rec in self.records.items()}
+            return {model: {**{k: rec.get(k) for k in fields}, "kept": self._left(rec)} for model, rec in self.records.items()}
+
+    @staticmethod
+    def _left(rec: dict) -> int:
+        """The bytes of the partial files a failed download left: a retry goes on from them and a cancel drops them."""
+        if rec.get("state") != "failed" or rec.get("pack") is None:
+            return 0
+        return sum(_on_disk(_part_path(Path(rec["dir"]), file.name)) for file in rec["pack"].files)
 
     def busy(self) -> list[str]:
-        """The models whose download is running or paused: a folder change would detach them."""
+        """The models whose download is running, paused or failed with its bytes kept: a folder change would detach them."""
         with self.lock:
-            return [model for model, rec in self.records.items() if rec.get("state") in (*RUNNING, "paused")]
+            return [model for model, rec in self.records.items()
+                    if rec.get("state") in (*RUNNING, "paused") or self._left(rec)]
 
     def cancel(self, model_id: str) -> bool:
-        """Stop a running download or drop a paused one, and remove its .part: the bytes are given up."""
+        """Stop a running download, or drop a paused one or what a failed one left: its .part goes, the bytes are given up."""
         with self.lock:
             rec = self.records.get(model_id)
             if rec is None:
                 return False
-            if rec.get("state") == "paused":
+            if rec.get("state") == "paused" or self._left(rec):
                 self._drop(rec)
                 return True
             if rec.get("state") not in RUNNING:
@@ -391,7 +435,7 @@ class Manager:
             if any(other.get("state") in RUNNING for other in self.records.values()):
                 raise DownloadError("another pack download is running", 409)
             folder, pack = Path(rec["dir"]), rec["pack"]
-            _check_space(folder, rec["repo"], pack)
+            _check_space(folder, pack)
             rec["lock"] = self._claim_pack(folder, pack)
             rec.update(state="downloading", paused=False, cancel=False, speed=0, error=None)
             self._launch(model_id, rec["repo"], pack, folder)
@@ -411,29 +455,31 @@ class Manager:
                                       "error": None, "repo": repo, "dir": str(folder), "paused": False, "cancel": False,
                                       "pack": prior.get("pack") if prior.get("dir") == str(folder) else None, "lock": None}
         try:
-            pack = pick_pack(repo, model_id)
-            if pack.revision != revision:
-                raise DownloadError(f"{repo} changed since its size was shown: look again", 409)
-        except DownloadError as e:
-            if self._cancel_started(model_id):
-                return {"model": model_id, "file": None, "size": None, "state": "cancelled"}
-            self._end(model_id, state="failed", error=str(e))
+            return self._begin(model_id, repo, revision, folder)
+        except Exception as e:  # noqa: BLE001 - whatever it was, a record left running would hold up every later download
+            with self.lock:
+                rec = self.records[model_id]
+                if rec["state"] in RUNNING:
+                    if rec["cancel"]:
+                        self._drop(rec)
+                        return {"model": model_id, "file": rec["file"], "size": rec["total"], "state": "cancelled"}
+                    self._settle(rec, state="failed", error=_reason(e))
             raise
+
+    def _begin(self, model_id: str, repo: str, revision: str, folder: Path) -> dict:
+        """The rest of start() once the record is reserved."""
+        pack = pick_pack(repo, model_id)
+        if pack.revision != revision:
+            raise DownloadError(f"{repo} changed since its size was shown: look again", 409)
         name = pack.files[0].name
         started = {"model": model_id, "file": name, "size": pack.size}
-        try:
-            self._update(model_id, file=name, total=pack.size, pack=pack)
-            if self._cancel_started(model_id):
-                return {**started, "state": "cancelled"}
-            _check_space(folder, repo, pack)
-            self._update(model_id, lock=self._claim_pack(folder, pack))
-        except DownloadError as e:
-            self._end(model_id, state="failed", error=str(e))
-            raise
-        self._update(model_id, done=_here(folder, repo, pack))
+        self._update(model_id, file=name, total=pack.size, pack=pack)
+        if self._cancel_started(model_id):
+            return {**started, "state": "cancelled"}
+        _check_space(folder, pack)
+        self._update(model_id, lock=self._claim_pack(folder, pack))
+        self._update(model_id, done=_here(folder, pack))
         if all((folder / file.name).is_file() for file in pack.files):
-            for file in pack.files:
-                _discard(_part_path(folder, file.name))              # what an interrupted promotion left
             self._end(model_id, state="done")
             raise DownloadError(f"{name} is already here", 409)
         with self.lock:
@@ -454,11 +500,18 @@ class Manager:
 
     @staticmethod
     def _claim_pack(folder: Path, pack: Pack):
+        """The pack's lock, its stale parts dropped: their space is counted as free."""
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            return _claim(folder, pack.files[0].name)
         except OSError as e:
             raise DownloadError(f"cannot write to {folder}: {e.strerror or e}", 507) from None
+        try:
+            lock = _claim(folder, pack.files[0].name)
+        except OSError as e:
+            raise DownloadError(f"{folder} takes no lock file, which a download needs: {e.strerror or e}", 507) from None
+        for part in _stale_parts(folder, pack):
+            _discard(part)
+        return lock
 
     def _update(self, model_id: str, **fields) -> None:
         with self.lock:
@@ -521,9 +574,7 @@ class Manager:
         try:
             for file in pack.files:
                 if (folder / file.name).is_file():
-                    # a part already in place (promoted before a stop): nothing to fetch, and a .part or sidecar an
-                    # interrupted promotion left beside it belongs to nobody
-                    _discard(_part_path(folder, file.name))
+                    # a part already in place (promoted before a stop): nothing to fetch
                     if self._hash(model_id, folder / file.name, done).hexdigest() != file.sha256:
                         raise DownloadError(f"{folder / file.name} is not the file Hugging Face publishes: move it away first")
                 else:
@@ -544,13 +595,15 @@ class Manager:
                     _drop_meta(_part_path(folder, name))
                 self._settle(rec, state="done", done=done)
             print(f"[server] {first} downloaded to {folder}, its SHA-256 matches {repo} at {pack.revision[:12]}", flush=True)
-        except _Paused:
-            self._end(model_id, state="paused")
-        except _Cancelled:
-            with self.lock:
-                self._drop(self.records[model_id])
         except Exception as e:  # noqa: BLE001 - any failure is the page's to show; the parts stay for a resume
-            self._end(model_id, state="failed", error=str(e))
+            with self.lock:
+                rec = self.records[model_id]
+                if rec["cancel"]:                 # also one that came after the pause or the failure: it was accepted
+                    self._drop(rec)
+                elif isinstance(e, _Paused):
+                    self._settle(rec, state="paused")
+                else:
+                    self._settle(rec, state="failed", error=_reason(e))
 
     def _hash(self, model_id: str, path: Path, base: int):
         """The SHA-256 so far of a file's bytes, the progress counting the parts before it as `base`."""
@@ -591,7 +644,7 @@ class Manager:
         hash is the one the listing gives; the progress counts the parts before it as `base`."""
         part, url = _part_path(folder, file.name), _source_url(repo, revision, file.name)
         self._check_stop(model_id)
-        done, digest = _kept(part, url, file), hashlib.sha256()
+        done, digest = _kept(part, file), hashlib.sha256()
         if done:
             digest = self._hash(model_id, part, base)
         self._update(model_id, state="downloading", done=base + done)
@@ -601,7 +654,7 @@ class Manager:
                 if start != done or not done:
                     done, digest = 0, hashlib.sha256()
                     _drop_part(part)
-                    _save_meta(part, url, file.sha256)
+                    _save_meta(part, file.sha256)
                 with _open_new(part, "ab") as f:
                     self._stream(model_id, response, f, digest, done, file.size, base)
         if digest.hexdigest() != file.sha256:

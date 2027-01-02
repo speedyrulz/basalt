@@ -174,6 +174,7 @@ window.BASALT_LOCALES.tr = {
   "models.downloadAsk": "{file} indirilsin mi?",
   "models.downloadNote": "Hugging Face üzerinden {size}, {dir} klasörüne kaydedilir. Orada {free} boş.",
   "models.downloadFailed": "İndirme başarısız: {why}",
+  "models.dropPart": "Yarım kalan dosyayı sil ({size})",
   "models.failed": "Model listesi okunamadı",
   "models.footHint": "Sunucu, yapılandırmasının adlandırdığı paketleri yükler",
   "models.gib": "{n} GiB",

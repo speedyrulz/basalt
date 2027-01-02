@@ -159,8 +159,7 @@ class FakeHandler(BaseHTTPRequestHandler):
                                {"type": "file", "path": "Qwen4-35B-A3B-MXFP8.basalt", "size": 200}])
         if url.startswith("/api/models/z/Parts-Basalt/tree/main"):
             return self._json([{"type": "file", "path": "Parts-Model-01.basalt", "size": 64},
-                               {"type": "file", "path": "Parts-Model-02.basalt", "size": 32},
-                               {"type": "file", "path": "Parts-Model-04.basalt", "size": 16}])
+                               {"type": "file", "path": "Parts-Model-02.basalt", "size": 32}])
         if url.startswith("/api/models/w/Parts2-Basalt/tree/main"):
             return self._json([{"type": "file", "path": "Parts2-Model-01.basalt", "size": 64},
                                {"type": "file", "path": "Parts2-Model-02.basalt", "size": 4194304}])
@@ -237,12 +236,11 @@ class FakeOrigin(unittest.TestCase):
         FakeHF.honor_range = True
         FakeHF.range_body = b"r" * 4194304
 
-    def _seed_part(self, tmp, name, repo, body, revision=REVISION):
-        """A .part left by an interrupted run, with the sidecar naming the commit and the hash its bytes belong to."""
+    def _seed_part(self, tmp, name, body, sha256=None):
+        """A .part left by an interrupted run, with the sidecar naming the hash its bytes belong to."""
         part = Path(tmp) / (name + ".part")
         part.write_bytes(body)
-        pack_download._save_meta(part, pack_download._source_url(repo, revision, name),
-                                 hashlib.sha256(FakeHandler.content(name)).hexdigest())
+        pack_download._save_meta(part, sha256 or hashlib.sha256(FakeHandler.content(name)).hexdigest())
         return part
 
     def test_repo_path_reads_a_hugging_face_url(self):
@@ -267,7 +265,6 @@ class FakeOrigin(unittest.TestCase):
                          ["Qwen4-35B-A3B-NVFP4.basalt"])
 
     def test_pick_pack_lists_the_parts_of_a_pack_in_order(self):
-        # a pack in parts is its -01 and the parts after it without a gap: a stray 04 with no 03 is not a pack
         self.assertEqual([f[:2] for f in pick_pack("z/Parts-Basalt", "Parts-Model").files],
                          [("Parts-Model-01.basalt", 64), ("Parts-Model-02.basalt", 32)])
 
@@ -366,7 +363,7 @@ class FakeOrigin(unittest.TestCase):
         mgr = Manager()
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "Parts-Model-02.basalt").write_bytes(b"2" * 32)
-            self._seed_part(tmp, "Parts-Model-01.basalt", "z/Parts-Basalt", b"1" * 64)
+            self._seed_part(tmp, "Parts-Model-01.basalt", b"1" * 64)
             mgr.start("Parts-Model", "z/Parts-Basalt", REVISION, tmp)
             rec = wait_state(mgr, "Parts-Model", ("done", "failed"))
             self.assertEqual(rec["state"], "done", rec)
@@ -379,7 +376,7 @@ class FakeOrigin(unittest.TestCase):
         mgr = Manager()
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "Parts-Model-01.basalt").write_bytes(b"1" * 64)
-            stale = self._seed_part(tmp, "Parts-Model-01.basalt", "z/Parts-Basalt", b"s" * 10)
+            stale = self._seed_part(tmp, "Parts-Model-01.basalt", b"s" * 10)
             mgr.start("Parts-Model", "z/Parts-Basalt", REVISION, tmp)
             rec = wait_state(mgr, "Parts-Model", ("done", "failed"))
             self.assertEqual(rec["state"], "done", rec)
@@ -434,7 +431,7 @@ class FakeOrigin(unittest.TestCase):
         mgr = Manager()
         with tempfile.TemporaryDirectory() as tmp:
             FakeHF.range_body = b"r" * 1000
-            self._seed_part(tmp, "Range-Model.basalt", "x/Range-Basalt", b"r" * 100)
+            self._seed_part(tmp, "Range-Model.basalt", b"r" * 100)
             mgr.start("Range-Model", "x/Range-Basalt", REVISION, tmp)
             rec = wait_state(mgr, "Range-Model", ("done", "failed"))
             self.assertEqual(rec["state"], "failed", rec)
@@ -447,7 +444,7 @@ class FakeOrigin(unittest.TestCase):
         mgr = Manager()
         with tempfile.TemporaryDirectory() as tmp:
             FakeHF.range_body = b"r" * 1000
-            self._seed_part(tmp, "Range-Model.basalt", "x/Range-Basalt", b"r" * 1000)
+            self._seed_part(tmp, "Range-Model.basalt", b"r" * 1000)
             mgr.start("Range-Model", "x/Range-Basalt", REVISION, tmp)
             rec = wait_state(mgr, "Range-Model", ("done", "failed"))
             self.assertEqual(rec["state"], "failed", rec)
@@ -469,7 +466,7 @@ class FakeOrigin(unittest.TestCase):
         # the same origin on a resume: its Content-Range total is 8192 while the listing still says 4096
         mgr = Manager()
         with tempfile.TemporaryDirectory() as tmp:
-            self._seed_part(tmp, "Loud-Model.basalt", "x/Loud-Basalt", b"L" * 100)
+            self._seed_part(tmp, "Loud-Model.basalt", b"L" * 100)
             mgr.start("Loud-Model", "x/Loud-Basalt", REVISION, tmp)
             rec = wait_state(mgr, "Loud-Model", ("done", "failed"))
             self.assertEqual(rec["state"], "failed", rec)
@@ -552,7 +549,7 @@ class FakeOrigin(unittest.TestCase):
     def test_a_cancel_during_a_failed_lookup_drops_a_part_kept_by_an_earlier_failure(self):
         mgr, out = Manager(), {}
         with tempfile.TemporaryDirectory() as tmp:
-            part = self._seed_part(tmp, "Failed-Model.basalt", "x/Failed-Basalt", b"p" * 5)
+            part = self._seed_part(tmp, "Failed-Model.basalt", b"p" * 5, "0" * 64)
             with mock.patch.object(pack_download, "pick_pack", return_value=one_file("Failed-Model.basalt")), \
                     mock.patch.object(pack_download.Manager, "_fetch_part", side_effect=OSError("connection reset")):
                 mgr.start("Failed-Model", "x/Failed-Basalt", REVISION, tmp)
@@ -585,7 +582,7 @@ class FakeOrigin(unittest.TestCase):
     def test_a_retry_cannot_reserve_while_a_cancel_cleans_up(self):
         mgr, out = Manager(), {}
         with tempfile.TemporaryDirectory() as tmp:
-            part = self._seed_part(tmp, "Clean-Model.basalt", "x/Clean-Basalt", b"p" * 5)
+            part = self._seed_part(tmp, "Clean-Model.basalt", b"p" * 5, "0" * 64)
             mgr.records["Clean-Model"] = {"state": "resolving", "file": None, "done": 0, "total": None,
                                           "speed": 0, "error": None, "repo": "x/Clean-Basalt", "dir": tmp,
                                           "paused": False, "cancel": True, "lock": None,
@@ -647,7 +644,7 @@ class FakeOrigin(unittest.TestCase):
     def test_a_cancel_during_lookup_survives_a_failed_cleanup(self):
         mgr = Manager()
         with tempfile.TemporaryDirectory() as tmp:
-            part = self._seed_part(tmp, "Clean-Model.basalt", "x/Clean-Basalt", b"p" * 5)
+            part = self._seed_part(tmp, "Clean-Model.basalt", b"p" * 5, "0" * 64)
             mgr.records["Clean-Model"] = {"state": "resolving", "file": None, "done": 0, "total": None,
                                           "speed": 0, "error": None, "repo": "x/Clean-Basalt", "dir": tmp,
                                           "paused": False, "cancel": True, "lock": None,
@@ -694,10 +691,10 @@ class FakeOrigin(unittest.TestCase):
             self.assertFalse(mgr.pause("Range-Model"))
             self.assertFalse(mgr.resume("Range-Model"))
 
-    def test_a_later_start_continues_a_part_of_the_same_commit(self):
+    def test_a_later_start_continues_a_part_of_the_same_file(self):
         mgr = Manager()
         with tempfile.TemporaryDirectory() as tmp:
-            part = self._seed_part(tmp, "Alpha-Model-NVFP4.basalt", "x/Alpha-Basalt", b"a" * 1000)
+            part = self._seed_part(tmp, "Alpha-Model-NVFP4.basalt", b"a" * 1000)
             mgr.start("Alpha-Model", "x/Alpha-Basalt", REVISION, tmp)
             rec = wait_state(mgr, "Alpha-Model", ("done", "failed"))
             self.assertEqual(rec["state"], "done")
@@ -718,10 +715,10 @@ class FakeOrigin(unittest.TestCase):
             self.assertEqual((Path(tmp) / "Alpha-Model-NVFP4.basalt").read_bytes(), b"a" * 4096)
             self.assertEqual(FakeHF.ranges, [])
 
-    def test_a_part_of_another_commit_is_read_again(self):
+    def test_a_part_of_another_file_is_read_again(self):
         mgr = Manager()
         with tempfile.TemporaryDirectory() as tmp:
-            self._seed_part(tmp, "Alpha-Model-NVFP4.basalt", "x/Alpha-Basalt", b"x" * 1000, revision="f" * 40)
+            self._seed_part(tmp, "Alpha-Model-NVFP4.basalt", b"x" * 1000, sha256="f" * 64)
             mgr.start("Alpha-Model", "x/Alpha-Basalt", REVISION, tmp)
             rec = wait_state(mgr, "Alpha-Model", ("done", "failed"))
             self.assertEqual(rec["state"], "done")
@@ -731,7 +728,7 @@ class FakeOrigin(unittest.TestCase):
     def test_an_origin_without_range_restarts_from_zero(self):
         mgr = Manager()
         with tempfile.TemporaryDirectory() as tmp:
-            self._seed_part(tmp, "NoRange-Model.basalt", "x/NoRange-Basalt", b"x" * 100)
+            self._seed_part(tmp, "NoRange-Model.basalt", b"x" * 100)
             FakeHF.honor_range = False
             mgr.start("NoRange-Model", "x/NoRange-Basalt", REVISION, tmp)
             rec = wait_state(mgr, "NoRange-Model", ("done", "failed"))

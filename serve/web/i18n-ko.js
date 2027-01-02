@@ -32,6 +32,7 @@ window.BASALT_LOCALES.ko = {
   "models.downloadAsk": "{file} 파일을 다운로드할까요?",
   "models.downloadNote": "Hugging Face에서 {size}를 받아 {dir}에 저장합니다. 남은 공간은 {free}입니다.",
   "models.downloadFailed": "다운로드 실패: {why}",
+  "models.dropPart": "부분 파일 삭제({size})",
   "models.failed": "모델 목록을 읽을 수 없습니다",
   "models.footHint": "서버는 설정에 지정된 팩을 로드합니다",
   "models.gib": "{n} GiB",

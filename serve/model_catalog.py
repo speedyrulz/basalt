@@ -240,17 +240,16 @@ def read_settings(path) -> dict:
 def write_settings(path, data: dict) -> None:
     """Replace the settings file atomically through a temp name of its own; ValueError when it cannot be written."""
     path = Path(path)
-    tmp = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = create_temp_file(path.parent, prefix=f".{path.name}-", suffix=".tmp")
-        tmp = Path(name)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-        os.replace(tmp, path)
+        fd, tmp = create_temp_file(path.parent, prefix=f".{path.name}-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            os.replace(tmp, path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)   # gone already once it took the file's place
     except OSError as e:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
         raise ValueError(f"cannot save the model folder: {e.strerror or e}") from None
 
 
@@ -327,16 +326,20 @@ def checked_dir(value) -> Path:
     """The absolute, existing, writable folder value names; created when it is missing. ValueError otherwise."""
     if not isinstance(value, str) or not value.strip():
         raise ValueError("dir: a folder path")
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        raise ValueError("dir: a folder name that can be written as UTF-8") from None
     path = Path(os.path.expanduser(value.strip()))
     if not path.is_absolute():
         raise ValueError("dir: an absolute path")
-    if path.exists() and not path.is_dir():
-        raise ValueError(f"dir: {path} is not a folder")
     try:
+        if path.exists() and not path.is_dir():
+            raise ValueError(f"dir: {path} is not a folder")
         path.mkdir(parents=True, exist_ok=True)
+        path = path.resolve()
     except OSError as e:
         raise ValueError(f"dir: cannot create {path}: {e.strerror or e}") from None
-    path = path.resolve()
     if not os.access(path, os.W_OK | os.X_OK):
         raise ValueError(f"dir: {path} is not writable")
     return path

@@ -575,6 +575,7 @@ window.BASALT_LOCALES.ar = {
   "models.downloadAsk": "تنزيل {file}؟",
   "models.downloadNote": "{size} من Hugging Face، تُحفظ في {dir}. المساحة الحرة هناك {free}.",
   "models.downloadFailed": "فشل التنزيل: {why}",
+  "models.dropPart": "حذف الملف الجزئي (\u2066{size}\u2069)",
   "models.failed": "تعذّر قراءة قائمة النماذج",
   "models.footHint": "يحمّل الخادم الحزم التي تحدّدها إعداداته",
   "models.gib": "{n} GiB",
