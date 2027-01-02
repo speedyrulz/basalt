@@ -1,11 +1,13 @@
 /* ---------- auto-tune (tune.js): the memory check's dialog (fit.css) with a list of what got faster and a row for every run ---------- */
+.tune { min-width: 0; }
 .tune form { grid-template-columns: minmax(0, 1fr) auto; }
 .tune select:disabled { color: var(--fg-3); }
 .tune p.bad { color: var(--err); }
 .tune ul { margin: 8px 0 0; padding: 0; list-style: none; }
 .tune li { padding-block: 2px; color: var(--fg-2); }
 .tune li.up { font-weight: 500; color: var(--fg); }
-.tune table.mini { width: 100%; margin-top: 18px; }
+.tune .tw { margin-top: 18px; overflow-x: auto; }     /* on a phone the table with the experts is wider than the dialog */
+.tune table.mini { width: 100%; }
 .tune table.mini caption { padding-bottom: 6px; font: 500 var(--fs-body)/1.4 var(--font-sans); text-align: start; color: var(--fg); }
 .tune table.mini tbody th { white-space: nowrap; }
 .tune table.mini thead th { vertical-align: bottom; }
