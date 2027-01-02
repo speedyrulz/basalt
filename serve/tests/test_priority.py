@@ -927,9 +927,9 @@ class Endpoints(unittest.TestCase):
             with self.subTest(slots=slots, kept=kept):
                 self.engine.batch, self.engine.priority_slots = slots, kept
                 self.assertEqual([row["id"] for row in self.svc.slot_table()[0] if row["reserved"]], reserved)
-        for more in ({}, {"priority": -1}, {"priority": "high"}):
+        for more in ({}, {"priority": -1}, {"priority": -1.0}, {"priority": 1.5}, {"priority": "high"}):
             self.post(self.PATHS[0], self.body(self.PATHS[0], "hi", **more))
-        self.assertEqual([r["priority"] for r in self.svc.monitor.snapshot()["requests"]], [0, -1, 0])   # newest first
+        self.assertEqual([r["priority"] for r in self.svc.monitor.snapshot()["requests"]], [0, 0, -1, -1, 0])    # newest first
 
     def test_a_running_slot_has_its_requests_priority(self):
         self.engine.batch, self.engine.delay = 2, 0.2

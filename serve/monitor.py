@@ -12,6 +12,8 @@ import time
 import uuid
 from collections import deque
 
+from serve.config_sampling import _whole
+
 RECORDS = 100                  # requests kept in memory, per model
 CHARS = 131072                 # per field (input, output, reasoning, response, each tool call's arguments)
 TOOLS = 128                    # offered tools kept per request
@@ -238,7 +240,7 @@ class Monitor:
         record = {"id": uuid.uuid4().hex[:12], "path": path, "model": req.get("model") or self.svc.model,
                   "started_at": time.time(), "finished_at": None, "state": "queued",
                   "stream": bool(req.get("stream")),
-                  "priority": priority if type(priority) is int else 0,       # not checked yet when the record begins
+                  "priority": int(priority) if _whole(priority) else 0,      # not checked yet when the record begins
                   "response_format": fmt.get("type") if isinstance(fmt, dict) else None,
                   "input": text, "input_truncated": cut,
                   "output": "", "output_truncated": False,
