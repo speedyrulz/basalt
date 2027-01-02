@@ -68,6 +68,8 @@ class Text(unittest.TestCase):
         self.assertEqual(self.problems('"fp8"', '"fp8'), [(5, "this text has no closing quote")])
         self.assertEqual(self.problems("8080", '"x"')[0][0], 3)
         self.assertEqual([line for line, _ in self.problems('"kv": "fp8"', '"port": 1,\n"nonsense-key": 1')], [5, 6])
+        self.assertEqual(self.problems("8080", '8080, "max-payload-mib": 0'), [(3, "--max-payload-mib 0 must be at least 1")])
+        self.assertEqual(self.problems('"fp8"', "[" * 100000 + "]" * 100000), [(0, "nested too deep")])
         self.assertEqual(self.problems('"kv": "fp8"', '"kv": "fp8",\n"kv": "int8"'), [(6, "kv: already set in this block")])
 
     def test_repeated_top_level_keys_cannot_silently_replace_a_section(self):

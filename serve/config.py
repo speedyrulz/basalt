@@ -218,6 +218,8 @@ def read_config(path: str, text: str | None = None) -> dict:
         raise ValueError(f"cannot read: {e.strerror or e}") from None
     except json.JSONDecodeError as e:
         raise ValueError(f"not valid JSON: {e}") from None
+    except RecursionError:
+        raise ValueError("not valid JSON: nested too deep") from None
     if not isinstance(raw, dict):
         raise ValueError('expected {"version": ' + str(CONFIG_VERSION) + ', "server": {...}, "engine": {...}, "models": [...]}')
     version = raw.get("version", CONFIG_VERSION)

@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from serve import adapters
-from serve.config import MODEL_OPTIONS, SERVER_FLAGS, engine_groups
+from serve.config import ENGINE_FLAGS, MODEL_OPTIONS, engine_groups
 from serve.config_edit import SERVER_KEYS
 
 
@@ -39,7 +39,7 @@ def _model(a, words: list[str]) -> ModelSettings:
         name = flag[2:]
         if name == "adapter":                   # summed, not replaced; an adapter entry's has a name and is compared below
             own += [x for x in given if ",name=" not in x]
-        elif name not in SERVER_FLAGS:          # max-running and kv-pool are among the options
+        elif name in ENGINE_FLAGS:              # max-running and kv-pool are among the options; no model has any other
             values[name] = given                # a later word wins, as in the engine
     return ModelSettings(a.alias, a.model, {**values, "adapter": own}, {
         e.alias: {"adapter": e.words, "auto-route": e.auto_route, **_options(m, adapters.OPTIONS)} for e, m in a.adapters})

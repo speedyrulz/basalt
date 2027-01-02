@@ -148,7 +148,7 @@ file gives, and which ones, by name. `Whole server` holds the settings no single
 
 - **Not listed:** comments, the order of keys, and a setting the command line or the model's own entry wins over.
 - **A new `engine` flag** is listed for every model, also for one that does not have it: the engine says so at the next start only.
-- **A file with an error**, one the next start would refuse, is reported as that, with no list.
+- **A file with an error**, one the next start would refuse, is reported as that, with no list. A model file that is not there counts.
 
 The arrow and the yellow line show only in a browser that may edit the config; [`GET /v1/status`](configuration/models.md#settings-changed-since-the-start)
 gives the same names to every client that may call it.

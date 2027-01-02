@@ -114,15 +114,42 @@ class Changes(unittest.TestCase):
         for new in ("", "{", "[]", '{"version": 1}', config(models=[]), config(models=[5]), config(engine={"kv": {"x": [1]}}),
                     config(server={"prot": 1}), config(server={"port": "x"}), self.models(a, {**b, "alias": "A"}),
                     self.models(a, {"alias": "T", "base": "nobody", "adapter": "t"}), self.models({**a, "gpu": "x"}),
-                    self.models({"model": "a\0b", "alias": ["A"]}), config(engine={"adapter-routes": None})):
+                    self.models({"model": "a\0b", "alias": ["A"]}), config(engine={"adapter-routes": None}),
+                    self.models({**a, "kvv": 1}, b), config(engine={"kvv": 1}), config(engine={"kv": "--hunter2"}), config(engine={"max-context": "abc"}), self.models({**a, "spec": "x"}, b),
+                    config(server={"max-payload-mib": 0}), '{"version": 2, "models": ' + "[" * 100000 + "]" * 100000 + "}"):
             with self.subTest(new=new):
                 self.assertEqual(self.changes(old, new), "invalid")
+
+    def test_a_mistyped_name_the_start_left_out(self):
+        """The server runs with it under "engine": no model takes it, so the file has no error that keeps it from starting."""
+        old, typo = config(), config(engine={**config()["engine"], "kvv": 1})
+        lacks = lambda path, group: group[0] == "--kvv"
+        self.assertEqual(self.changes(typo, {**typo, "server": {"port": 1}}, refused=lacks), ({}, ["port"]))
+        self.assertEqual(self.changes(typo, old, refused=lacks), ({}, []))
+
+    def test_a_model_file_that_goes_and_comes_back(self):
+        """The config file stays as it is, so only the model files can tell."""
+        model = self.path.with_name("a.basalt")
+        model.touch()
+        self.path.write_text(json.dumps(self.models({"model": "a.basalt", "alias": "A"})))
+        words = ["--engine-bin", "/no/basalt", "--config", str(self.path)]
+        tab = ConfigText(ConfigEditor(str(self.path), words, served=lambda: [("A", "a.basalt")]))
+        tab.runs(model_settings(raising_parser(), words))
+        self.assertIsNone(tab.pending())
+        model.unlink()
+        self.assertEqual(tab.pending(), {"reload": {}, "restart": [], "invalid": True})
+        model.touch()
+        self.assertIsNone(tab.pending())
+        self.path.write_text(json.dumps(self.models({"model": "gone.basalt", "alias": "A"})))
+        self.assertTrue(tab.pending()["invalid"])
 
     def test_names_only(self):
         """No value of the file reaches the answer, neither a setting's nor a refused one's."""
         old = config()
         for new in (config(server={"port": 8080, "cors-origin": "https://s3cret.example"}), config(server={"api-key": "s3cret"}),
-                    config(engine={"kv": "s3cret"}), config(server={"port": "s3cret"})):
+                    config(engine={"kv": "s3cret"}), config(server={"port": "s3cret"}),
+                    config(engine={"conversation-cache-dir": "--s3cret"}), config(engine={"--s3cret": 1}),
+                    self.models({**old["models"][0], "conversation-cache-dir": "--s3cret"})):
             self.assertNotIn("s3cret", json.dumps(self.changes(old, new)))
 
 

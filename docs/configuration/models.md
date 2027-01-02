@@ -63,7 +63,7 @@ The config file is read at start only. `GET /v1/status` compares it, as it is on
 | --- | --- |
 | `reload` | each model that runs with other settings than the file gives, loaded or not, with their names: what its own entry, its adapter entries (`ALIAS.KEY`) and `engine` set for it. A model that is not named runs with the file's settings |
 | `restart` | the settings of the whole server that differ, and `models` or `alias` when an entry was added, removed or renamed |
-| `invalid` | the next start would refuse the file; the other two are then empty |
+| `invalid` | the next start would refuse the file or one of its models, by every check that needs no engine: a name or value that is wrong, a model file that is not there; the other two are then empty |
 
 Names only, never a value. A setting the command line wins over is not listed. Both kinds are used at the server's next start: unloading and loading a
 model keeps the settings it was started with. Without a config file, and until the models are checked, there is no `config`.
