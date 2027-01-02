@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from serve.config import model_settings
+from serve.config_check import raising_parser
 from serve.config_edit import BY_HAND, ConfigEditor, Conflict
 from serve.config_text import DOTS, ConfigText, bare, commas, hide, merge, unhide
 from serve.tests import test_salty_api
@@ -26,13 +28,21 @@ TEXT = """{
 """
 
 
+def running(editor):
+    """The config text of a server whose start read the file as it is now."""
+    editor.served = lambda: [("a", "m.basalt")]
+    tab = ConfigText(editor)
+    tab.runs(model_settings(raising_parser(), editor.cli))
+    return tab
+
+
 class Text(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         self.path = Path(d.name) / "basalt_config.json"
         self.path.write_text(TEXT)
-        self.tab = ConfigText(ConfigEditor(str(self.path), ["--mock-engine", "--config", str(self.path)]))
+        self.tab = running(ConfigEditor(str(self.path), ["--mock-engine", "--config", str(self.path)]))
 
     def read(self, local=True, revision=None):
         return self.tab.read(revision, local)
@@ -58,7 +68,15 @@ class Text(unittest.TestCase):
         self.assertEqual(self.problems('"fp8"', '"fp8'), [(5, "this text has no closing quote")])
         self.assertEqual(self.problems("8080", '"x"')[0][0], 3)
         self.assertEqual([line for line, _ in self.problems('"kv": "fp8"', '"port": 1,\n"nonsense-key": 1')], [5, 6])
+        self.assertEqual(self.problems("8080", '8080, "max-payload-mib": 0'), [(3, "--max-payload-mib 0 must be at least 1")])
+        self.assertEqual(self.problems('"fp8"', "[" * 100000 + "]" * 100000), [(0, "nested too deep")])
         self.assertEqual(self.problems('"kv": "fp8"', '"kv": "fp8",\n"kv": "int8"'), [(6, "kv: already set in this block")])
+
+    def test_an_adapter_entry(self):
+        entry = ',\n    { "alias": "t", "base": "a", "adapter": "t.gguf", "auto-route": true }'
+        self.assertEqual(self.problems('"alias": "a" }', '"alias": "a" }' + entry), [])
+        self.assertEqual(self.problems('"alias": "a" }', '"alias": "a" }' + entry.replace("auto-route", "auto-rout")),
+                         [(10, "auto-rout: not a setting; did you mean auto-route?")])
 
     def test_repeated_top_level_keys_cannot_silently_replace_a_section(self):
         for key, first, line in (("version", "2", 3), ("server", '{"port": 9000}', 4), ("engine", '{"spec": 3}', 5),
@@ -176,29 +194,33 @@ class Text(unittest.TestCase):
         new = TEXT.replace("fp8", "int8")
         with self.assertRaises(ValueError):
             self.tab.save(TEXT.replace('"port"', '"prot"'), first, True)
-        self.assertFalse(self.read(revision=first)["restart"])
+        self.assertIsNone(self.read(revision=first)["changes"])
         done = self.tab.save(new, first, True)
         self.assertEqual((self.path.read_text(), (self.path.parent / done["backup"]).read_text()), (new, TEXT))
         with self.assertRaises(Conflict):
             self.tab.save(TEXT, first, True)
         self.assertEqual(self.path.read_text(), new)
-        self.assertTrue(self.read(revision=first)["restart"])
+        self.assertEqual(self.read(revision=first)["changes"], {"reload": {"a": ["kv"]}, "restart": [], "invalid": False})
         self.path.write_text("// new\n" + TEXT)
-        self.assertFalse(self.read()["restart"], "a comment needs no restart")
+        self.assertIsNone(self.read()["changes"], "a comment needs no restart")
 
-    def test_a_restart_is_pending_while_the_file_sets_other_things(self):
-        reads = []
-        real = self.tab._settings
-        self.tab._settings = lambda: reads.append(1) or real()
-        self.assertEqual([self.tab.pending() for _ in range(5)], [False] * 5)
-        self.assertEqual(len(reads), 1, "read once for one state of the file")
-        for text, want in ((TEXT.replace("8080", "80801"), True), ("// a comment\n" + TEXT, False), (TEXT + "x", True), (TEXT, False)):
-            self.path.write_text(text)
-            self.assertEqual((self.tab.pending(), self.tab.pending()), (want, want))
-        self.assertEqual(len(reads), 5)
+    def test_changes_are_pending_while_the_file_sets_other_things(self):
+        same, bad = {"reload": {}, "restart": [], "invalid": False}, {"reload": {}, "restart": [], "invalid": True}
+        with mock.patch.object(self.tab, "_compared", side_effect=self.tab._compared) as reads:
+            self.assertEqual([self.tab.changes() for _ in range(5)], [same] * 5)
+            self.assertEqual(reads.call_count, 1, "read once for one state of the file")
+            for text, want in ((TEXT.replace("8080", "80801"), {**same, "restart": ["port"]}), ("// a comment\n" + TEXT, same),
+                               (TEXT + "x", bad), (TEXT, same)):
+                self.path.write_text(text)
+                self.assertEqual((self.tab.changes(), self.tab.pending()), (want, want if want != same else None))
+            self.assertEqual(reads.call_count, 5)
         self.path.unlink()
-        self.assertTrue(self.tab.pending())
-        self.assertFalse(ConfigText(ConfigEditor(None, [])).pending())
+        self.assertEqual(self.tab.pending(), bad)
+
+    def test_nothing_is_compared_before_the_models_are_registered_or_without_a_file(self):
+        self.path.write_text(TEXT.replace("fp8", "int8"))
+        self.assertIsNone(ConfigText(self.tab.editor).changes())
+        self.assertIsNone(running(ConfigEditor(None, ["--mock-engine"])).changes())
 
     def test_windows_line_ends_stay(self):
         self.path.write_bytes(TEXT.replace("\n", "\r\n").encode())
@@ -236,7 +258,7 @@ class Text(unittest.TestCase):
 
 
 class Frames(unittest.TestCase):
-    """The state stream says that a restart is pending, to a client that may edit the config only."""
+    """The state stream says what the config file changes, to a client that may edit the config only."""
     start = test_salty_api.Changes.start
 
     def frames(self, peer):
@@ -252,16 +274,16 @@ class Frames(unittest.TestCase):
         test_salty_api.Changes.setUp(self)
         self.start()
         shared = self.httpd.router.shared
-        shared.config_text = ConfigText(shared.config_editor)
+        shared.config_text = running(shared.config_editor)
         here, near, far = (self.frames(p) for p in ("127.0.0.1", "192.168.1.20", "8.8.8.8"))
         for client in (here, near, far):
-            self.assertNotIn("config_restart", next(client))
+            self.assertNotIn("config_changes", next(client))
         self.path.write_text(self.path.read_text().replace("fp8", "int8"))
         for client in (here, near):
-            self.assertTrue(any(f.get("config_restart") for f in itertools.islice(client, 5)))
-        self.assertFalse(any("config_restart" in f for f in itertools.islice(far, 4)))
+            self.assertTrue(any(f.get("config_changes", {}).get("reload") == {"a": ["kv"]} for f in itertools.islice(client, 5)))
+        self.assertFalse(any("config_changes" in f for f in itertools.islice(far, 4)))
         self.path.write_text(self.path.read_text().replace("int8", "fp8"))
-        self.assertTrue(any("config_restart" not in f for f in itertools.islice(here, 8)))
+        self.assertTrue(any("config_changes" not in f for f in itertools.islice(here, 8)))
 
 
 class Routes(unittest.TestCase):

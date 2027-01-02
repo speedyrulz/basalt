@@ -457,8 +457,6 @@ def main() -> int:
         # an empty key would silently disable authentication
         print("[server] error: --api-key is empty (give a key, or leave it out)", file=sys.stderr)
         return 2
-    if a.max_payload_mib < 1:
-        fail(f"--max-payload-mib {a.max_payload_mib} must be at least 1")
     shared.max_payload = a.max_payload_mib << 20
     shared.health_loading_503 = a.health_loading == "503"
     if a.api_key_file:
@@ -583,6 +581,7 @@ def main() -> int:
             checked = model_settings(ap, sys.argv[1:], refused)
         except ValueError as e:
             return give_up(f"--config: {e}")
+        shared.config_text.runs(checked)
         try:
             known = engine_flags_of(engine_bin) if engine_bin else None
         except ValueError as e:

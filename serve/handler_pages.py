@@ -94,8 +94,11 @@ def page_routes(router, shared):
             status = router.shown().v1_status() if router.services else {"service": "basalt"}
             startup = {"startup": router.registry.status()} if router.registry is not None else {}
             build = router.build()
+            editor = getattr(shared, "config_text", None)
+            changes = editor.changes() if editor is not None else None
+            config = {"config": changes} if changes is not None else {}
             self._json(200, {**status, "engine": build["version"] if build else None, "models": router.models(), "swap": router.swap_status(), **startup,
-                             **router.extra_fields()})
+                             **config, **router.extra_fields()})
 
         def _props(self):
             name = parse_qs(urlsplit(self.path).query).get("model", [None])[0]

@@ -16,6 +16,7 @@ OPTIONS = frozenset({
     "temperature", "top-p", "top-k", "min-p", "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n",
     "seed", "reasoning-effort", "reasoning-budget-tokens", "reasoning-wrap-up", "thinking-loop-tokens", "thinking-max-codeblocks",
     "answer-room", "max-output-tokens", "fit-max-tokens"})
+ENTRY_KEYS = ("base", "auto-route", "adapter-routes")       # the keys of a model entry that are no flag
 KEYS = ("file", "scale", "layers", "mode", "decode-only")
 MODES = ("add", "project")
 
