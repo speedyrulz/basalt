@@ -460,7 +460,7 @@ window.BASALT_LOCALES.hu = {
   "fit.close": "Bezárás",
   "tune.title": "Automatikus hangolás",
   "tune.about": "Ezen a gépen lemér néhány vázlatolási beállítást egy modellhez, és a leggyorsabbat javasolja. Semmit sem ment.",
-  "tune.warn": "Ehhez minden betöltött modell kikerül a memóriából, utána újra betöltődik. Az új kérések várnak: általában nagyjából 5 percig, nagy modellnél tovább.",
+  "tune.warn": "Ehhez minden betöltött modell kikerül a memóriából, utána újra betöltődik. Az új kérések várnak: általában 5–10 percig, nagy modellnél tovább.",
   "tune.start": "Indítás",
   "tune.stop": "Leállítás",
   "tune.starting": "A betöltött modellek kiürítése",

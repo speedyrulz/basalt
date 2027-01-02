@@ -520,7 +520,7 @@ window.BASALT_LOCALES.en = {
   "fit.close": "Close",
   "tune.title": "Auto-tune",
   "tune.about": "Benchmarks a few drafting settings of one model on this machine and suggests the fastest. Nothing is saved.",
-  "tune.warn": "Everything that is loaded is unloaded for this and loaded again afterwards. New requests wait: usually about 5 minutes, longer for a big model.",
+  "tune.warn": "Everything that is loaded is unloaded for this and loaded again afterwards. New requests wait: usually 5 to 10 minutes, longer for a big model.",
   "tune.start": "Start",
   "tune.stop": "Stop",
   "tune.starting": "Unloading what is loaded",

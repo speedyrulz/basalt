@@ -520,7 +520,7 @@ window.BASALT_LOCALES.tr = {
   "fit.close": "Kapat",
   "tune.title": "Otomatik ayar",
   "tune.about": "Bir modelin birkaç taslak ayarını bu makinede ölçer ve en hızlısını önerir. Hiçbir şey kaydedilmez.",
-  "tune.warn": "Bunun için yüklü olan her şey bellekten çıkarılır, sonra yeniden yüklenir. Yeni istekler bekler: genellikle yaklaşık 5 dakika, büyük modelde daha uzun.",
+  "tune.warn": "Bunun için yüklü olan her şey bellekten çıkarılır, sonra yeniden yüklenir. Yeni istekler bekler: genellikle 5 ila 10 dakika, büyük modelde daha uzun.",
   "tune.start": "Başlat",
   "tune.stop": "Durdur",
   "tune.starting": "Yüklü olanlar bellekten çıkarılıyor",
