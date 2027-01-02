@@ -37,7 +37,7 @@ the pack's header, metadata and small sections (`dense.index`, `experts.layout`,
 would place there with the same sizes the start uses. No weight is read, so the plan works on a pack that holds only those
 ranges. Pass the flags you would start with (`--max-context`, `--kv`, `--gpu`, `--gpu-mode`, `--ple-io`, `--vram-reserve-mib`,
 `--expert-cache`); the plan answers for them, and for every `--kv` value gives the largest context that starts and the largest that
-keeps all routed experts on the cards with the whole context in use.
+keeps all routed experts on the cards with the whole context in use. The console asks the same under [Will it fit?](../console.md#will-it-fit).
 
 To plan the dynamic image reader, add the bare engine switch `--vision`. The server launcher spells it `--vision dynamic`.
 

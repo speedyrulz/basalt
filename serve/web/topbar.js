@@ -269,7 +269,7 @@ const BTBar = (function () {
         + `<button type="button" class="tx${cp ? " ok" : ""}" data-k="rcopy:${esc(m.id)}" data-act="rcopy" data-id="${esc(m.id)}" title="${copyLabel}" aria-label="${copyLabel}">`
         + `<span class="nm"><span>${esc(m.id)}</span><i class="ci">${cp ? ICO.check : ICO.copy}</i></span>${line}${runs ? `<span class="old">${esc(t("reload.row")).replace("{names}", () => old.map(k => `<code>${esc(k)}</code>`).join(", "))}</span>` : ""}</button>${tail}</div>`;
     }).join("");
-    return pp(" mdl r", rows, t("topbar.models"), "dialog");
+    return pp(" mdl r", `${rows}<div class="hr"></div><button type="button" class="mi" data-k="fit" data-act="fit" aria-haspopup="dialog"><span class="tx">${esc(t("fit.title"))}</span></button>`, t("topbar.models"), "dialog");
   }
   function morePop(v) {
     const langs = Object.keys(BTI18N.names).map(c => `<button type="button" class="mi lng" role="menuitemradio" aria-checked="${c === BTI18N.lang}" data-k="l:${c}" data-lang="${c}">`
@@ -358,6 +358,7 @@ const BTBar = (function () {
     else if (a === "buddy") { BTBuddy.hide(!BTBuddy.hidden()); shut(); }
     else if (a === "chat") { open = null; render(); BTChat.toggle(); }
     else if (a === "config") { open = null; render(); BTConfig.open(); }
+    else if (a === "fit") { shut(); BTFit.open(); }
     else if (a === "best") { const d = shareData(); if (d) { shut(); BTShare.open(d); } }
     else if (a === "bench") { shut(); BTBench.open(rig); }
   }
