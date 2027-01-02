@@ -21,7 +21,7 @@ from serve.engine import lifeline
 from serve.engine.errors import EngineDied, EngineStuck, ModelBusy
 from serve.engine.flags import flag_value
 from serve.engine.modelfile import ModelFile
-from serve.fit import Fit
+from serve.fit import LIMIT_S, Fit
 from serve.start_models import plan_words
 from serve.tune_pick import CANDIDATES, MARGINS, candidates, compare, gain, leader, mixed, order
 
@@ -91,9 +91,12 @@ class Tuner:
         with self.lock:
             if self.job is not None and self.job.running:
                 raise ModelBusy(f"{self.job.model} is being tuned already")
-            self.router.may_hold()                      # before the engine is asked about the flags
-            job = self._job(req)
-            hold = self.fit._hold(OWNER, REASON)
+            hold = self.fit._hold(OWNER, REASON)        # before the engine is asked about the flags
+            try:
+                job = self._job(req)
+            except BaseException:
+                self.router.release(hold)
+                raise
             self.job = job
             self.thread = threading.Thread(target=self._run, args=(job, hold), daemon=True, name="tune")
             try:
@@ -137,7 +140,8 @@ class Tuner:
 
     def _job(self, req: dict) -> Tune:
         """The checked run: its benchmark command and the settings it tries."""
-        a, words = self.fit._start(req)
+        end, gone = time.monotonic() + LIMIT_S, threading.Event()
+        _, a, words = self.fit._start(req, lambda cmd, **kw: self.fit._run(cmd, gone, end, **kw))
         bench = Path(a.engine_bin).resolve()
         bench = bench.with_name("basalt-bench" + bench.suffix)
         if not bench.is_file():
