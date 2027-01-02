@@ -93,6 +93,12 @@ def plan_of(a, file_engine: list[str], cli_engine: list[str]):
         return e
 
 
+def plan_words(a, words: list[str]) -> list[str]:
+    """The engine words that make a dry run (model_plan) count what the server's own start of the model takes."""
+    encoder = [] if a.vision == "off" else ["--vision" if a.vision == "dynamic" else "--vision-external"]
+    return ["--serve", *words, *encoder]
+
+
 def print_gpu_plan(settings) -> int:
     """Print the native engine's plan for an explicit one-model serving command before opening the API listener."""
     a, _, file_engine, cli_engine = settings[0]
@@ -108,11 +114,8 @@ def print_gpu_plan(settings) -> int:
         check_settings(a, file_engine, words)
     except ValueError as e:
         fail(str(e))
-    words = ["--serve", *words]
-    if a.vision != "off":
-        words.append("--vision" if a.vision == "dynamic" else "--vision-external")
     try:
-        answer = model_plan(a.engine_bin, a.model, a.gpu, words, a.gpu_mode, a.gpu_share)
+        answer = model_plan(a.engine_bin, a.model, a.gpu, plan_words(a, words), a.gpu_mode, a.gpu_share)
     except ValueError as e:
         fail(str(e))
     print(json.dumps(answer))

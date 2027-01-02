@@ -212,6 +212,32 @@ Reload, on a model's row in that list, gives it its settings from the file witho
 Closing the editor or the page does not stop a reload. Whoever may save the file may reload, also on a phone.
 [The steps and the limits](configuration/models.md#reloading-a-model).
 
+## Will it fit?
+
+At the foot of the model menu: the engine's estimate of a start before anything is loaded. Pick a model of the config file, or a
+pack in the same folders that the file does not use, a context and a KV type, and press Check. The answer says whether the model
+fits on the GPU, starts there and moves experts to RAM as the context fills, starts with part of it in RAM, or does not start, and
+why; what goes on each card and in RAM; and for every KV type the largest context that starts and the largest that stays on the GPU. A click on a context fills the fields.
+
+- **What is estimated** is the start the file and the command line ask for, with your context and KV type in the place of theirs.
+  It is the engine's [`--gpu-plan`](configuration/gpus.md#what-fits-the-plans-memory-section): no weight is read.
+  The KV type field starts on the one that is set, if any; a shared one that the model does not have is left out, as at a start.
+- **System RAM** is the most the start can take: experts that are on the GPU may need no copy in RAM.
+- **What the start would end** counts as free: the model itself, if it is loaded, and the models the server ends to load it, which with
+  the default `max-loaded-models` of `1` is every other one. With more, a model on other cards
+  [stays loaded](configuration/models.md#several-models-loaded-at-once); with a [model cache](configuration/models.md#parking-models-in-ram)
+  one that ends may be parked, which frees its VRAM but not its RAM. The page names both, and that memory is not counted as free.
+  Where the system does not tell how much VRAM or RAM they hold (a container, Windows, card names in `CUDA_VISIBLE_DEVICES`), the page says
+  that it is not counted: unload the model for a better estimate.
+- **The server is held meanwhile,** as the engine opens every chosen card. New requests wait until the answer is there, a minute for
+  all of it at most, and closing the window ends it. While a request runs, or a model loads, sleeps, reloads or unloads, the check is refused.
+- **Use these settings** opens the change in the [config editor](#the-config-editor); nothing is written until you press Save. It
+  is off where the command line sets another value, which would win over the file.
+- **Can't be checked:** a model or GPU mode the engine has no dry run for, with its reason. `gpu-mode pool` is refused.
+
+Whoever can save the config can run it. The page calls `POST /api/fit`: `{}` lists the choices, `{"model": NAME}` or `{"pack": FILE}` with
+`context` and `kv` gives the engine's answer.
+
 ## Benchmark
 
 Share, then Benchmark, measures the loaded model's decode and prefill speed: fixed prompts, run once, with thinking off.

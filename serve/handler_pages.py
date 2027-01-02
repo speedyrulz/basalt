@@ -351,6 +351,19 @@ def page_routes(router, shared):
                   "(used after a reload of the model or a restart)", flush=True)
             self._json(200, done)
 
+        def _fit(self, req: dict) -> None:
+            """POST /api/fit: what the engine says about a start before it is made (serve/fit.py). It runs the engine and its
+            answer names files, so it takes who may save the config."""
+            fit = getattr(shared, "fit", None)
+            if fit is None:
+                return self._json(409, {"error": {"message": "this server's settings are not known"}})
+            if not may_save(self.client_address, self.headers, shared.api_key, shared.host_names):
+                return self._json(403, {"error": {"message": "without an API key a start can be planned only from a "
+                                                             "browser on the server's own machine or its private network"}})
+            if router.registering:                       # the start asks the engine about its own models
+                return self._json(503, {"error": {"message": "the server is still starting: try again in a moment"}})
+            self._json(200, fit.answer(req, self._client_cancel()))
+
         def _config_text(self, what: str, req: dict) -> None:
             """The console's config editor, all POSTs of the server's own page: read {revision?} gives the file as text, {previous: true} the version before; check {text}
             its problems by line, or {target, changes or remove} the text a change of Salty's makes; merge {base, text, picks?} an
