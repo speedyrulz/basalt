@@ -69,15 +69,15 @@ def model_plan(engine_bin: str, path: str, value, words: list[str], mode=None, s
     return plan
 
 
-def flag_refused(engine_bin: str, path: str, group: list[str]) -> bool:
-    """Whether the model refuses the flag. Trailing help exits after parsing the group, before GPU planning."""
+def flag_refused(engine_bin: str, path: str, group: list[str], run=None) -> bool:
+    """Whether the model refuses the flag. Trailing help exits after parsing the group, before GPU planning. `run`: as in model_plan."""
     # Keep dry-run mode even if an incomplete group consumes the help argument as its value.
     try:
-        run = subprocess.run([engine_bin, "--model", path, "--gpu-plan", *group, "--help"], capture_output=True, text=True,
-                             encoding="utf-8", errors="replace", timeout=60)
+        done = (run or subprocess.run)([engine_bin, "--model", path, "--gpu-plan", *group, "--help"], capture_output=True, text=True,
+                                       encoding="utf-8", errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError):
         return False
-    return f"unknown argument: {group[0]}" in run.stderr
+    return f"unknown argument: {group[0]}" in done.stderr
 
 
 def _labeled_dir() -> Path | None:
