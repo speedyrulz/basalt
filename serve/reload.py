@@ -152,7 +152,7 @@ class Reloader:
         def check():
             if job.cancelled:
                 raise Cancelled
-            if time.monotonic() >= end and not router.drained(hold):
+            if time.monotonic() >= end and not router.drained(hold.svc):
                 raise Cancelled(f"its replies did not end within {job.wait_s:g} s")
         job.phase = WAITING
         router.claim(hold, check)

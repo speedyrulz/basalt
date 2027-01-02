@@ -1,12 +1,14 @@
-"""A hold on one model: its new requests wait while an owner has work that needs the model idle, and its Service can be
-exchanged for another one meanwhile.
+"""A hold on one model, or on every model at once: new requests wait while an owner has work that needs the engines idle, and a
+held model's Service can be exchanged for another one meanwhile.
 
   * `hold_model` starts it, with an owner and a reason that everyone refused meanwhile is told. One hold at a time.
   * A request counts itself in (`enter`) before anything of it is read with the model's settings and out (`exit`) at its end, so
     what came before the hold ends on the model it was read for; what comes later waits with a turn and is resolved again.
   * `claim` waits for the model to be idle and bars every swap, unload and sleep until `unclaim`: the time to end its engine
     and `replace` its Service. A load goes through the router's queue, where the claim would bar it too, so it comes after.
-  * `release` lets the waiting requests go on.
+  * `hold_server` holds every model for work that needs the cards themselves. It is claimed from the start or refused: it takes
+    each engine's own turn too, which an idle sleep, an unload, a resize and the load at start take past the router.
+  * `release` lets the waiting requests go on, and ends a claim that is left.
 """
 from __future__ import annotations
 
@@ -23,20 +25,21 @@ HOLD_POLL_S = 0.25          # a load that the router's queue did not start ends 
 class Hold:
     def __init__(self, svc, owner: str, reason: str):
         self.svc, self.owner, self.reason = svc, owner, reason
-        self.svcs = {svc}                               # the service and the ones it was exchanged for
+        self.svcs = {svc}                               # the service and the ones it was exchanged for; {None}: every model
+        self.turns: list = []                           # the engine turns (Service.fifo) a hold on every model has taken
         self.kept: deque[Turn] = deque()                # the requests that came since
         self.claiming = self.claimed = False
 
     @property
     def why(self) -> str:
-        return f"{self.svc.model} is held by {self.owner}: {self.reason}"
+        return f"{self.svc.model if self.svc is not None else 'the server'} is held by {self.owner}: {self.reason}"
 
 
 class RouterHold:
     """Router's holds; Router supplies the lock, the queue and the services."""
 
-    def may_hold(self, svc) -> None:
-        """Raise why `svc` cannot be held now."""
+    def may_hold(self, svc=None) -> None:
+        """Raise why `svc`, or any model for None, cannot be held now."""
         if self.stopping:
             raise EngineDied("the server is stopping")
         if self.paused:
@@ -45,7 +48,7 @@ class RouterHold:
             raise GpuBusy("GPU control is held; POST /wake first")
         if self.hold is not None:
             raise ModelBusy(self.hold.why)
-        if base_of(svc) in self._deleting | self._deleted:
+        if svc is not None and base_of(svc) in self._deleting | self._deleted:
             raise ModelBusy(f"{svc.model}'s pack was deleted, or is being deleted")
 
     def hold_model(self, svc, owner: str, reason: str) -> Hold:
@@ -54,9 +57,25 @@ class RouterHold:
             self.hold = Hold(base_of(svc), owner, reason)
             return self.hold
 
+    def hold_server(self, owner: str, reason: str) -> Hold:
+        """Hold and claim every model at once; ModelBusy when anything runs, waits, loads, sleeps or unloads, with nothing held."""
+        with self.cv:
+            self.may_hold()
+            hold, free = Hold(None, owner, reason), self.drained(None) and self.swap is None and self._unloading is None
+            for r in self.engines if free else ():
+                if not (free := r.fifo.acquire(blocking=False)):
+                    break
+                hold.turns.append(r.fifo)
+            if not free:
+                self._end_turns(hold)
+                raise ModelBusy("a model is loading, unloading or serving a request; try again once the server is idle")
+            self.hold, hold.claimed, self._unloading = hold, True, hold
+            return hold
+
     def held(self, svc) -> Hold | None:
         """The hold on `svc`'s model. Caller holds the lock."""
-        return self.hold if self.hold is not None and base_of(svc) in self.hold.svcs else None
+        hold = self.hold
+        return hold if hold is not None and (hold.svc is None or base_of(svc) in hold.svcs) else None
 
     def enter(self, svc, after: Turn | None = None) -> Turn | None:
         """Count a request in on its model. Instead a turn to wait with while the model is held, or when `svc` was exchanged
@@ -96,11 +115,14 @@ class RouterHold:
     def waiting(self, svc=None) -> list[Turn]:
         """The turns of waiting requests, for `svc` or for every model. Caller holds the lock."""
         queued = [t for t in self.queue if t.holds and (svc is None or t.svc is svc)]
-        return queued + list(self.hold.kept) if self.hold is not None and (svc is None or self.held(svc)) else queued
+        if self.hold is None or svc is not None and not self.held(svc):
+            return queued
+        return queued + [t for t in self.hold.kept if svc is None or self.hold.svc is not None or t.svc is svc]
 
-    def drained(self, hold: Hold) -> bool:
-        """Whether nothing runs, waits or loads on the held model. Caller holds the lock."""
-        svc = hold.svc
+    def drained(self, svc) -> bool:
+        """Whether nothing runs, waits or loads on `svc`, or on any model for None. Caller holds the lock."""
+        if svc is None:
+            return not (self.inside or self.running or self.queue or any(r.loading for r in self.engines))
         return not (self.inside[svc] or self.busy[svc] or any(t.svc is svc for t in self.queue)
                     or any(r.loading for r in self.replicas_for(svc)))
 
@@ -114,7 +136,7 @@ class RouterHold:
                     if self.stopping:
                         raise EngineDied("the server is stopping")
                     check()
-                    if self.drained(hold) and self.swap is None and self._unloading is None:
+                    if self.drained(hold.svc) and self.swap is None and self._unloading is None:
                         break
                     self.cv.wait(HOLD_POLL_S)
             finally:
@@ -125,10 +147,18 @@ class RouterHold:
     def unclaim(self, hold: Hold) -> None:
         with self.cv:
             hold.claimed, self._unloading = False, None
+            self._end_turns(hold)
             self.cv.notify_all()
+
+    @staticmethod
+    def _end_turns(hold: Hold) -> None:
+        while hold.turns:
+            hold.turns.pop().release()
 
     def release(self, hold: Hold) -> None:
         with self.cv:
+            if hold.claimed:
+                self.unclaim(hold)
             self.hold = None
             self._end_kept(hold, GRANTED)
             self.cv.notify_all()

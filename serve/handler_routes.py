@@ -77,6 +77,7 @@ OWN_PAGE_ROUTES = {
     "/v1/cache/clear": "the conversation cache can be emptied",
     "/api/salty/propose": "a config change can be proposed",
     "/api/salty/save": "the config can be changed",
+    "/api/fit": "a start can be planned",
     **PAGE_ROUTES, **KEY_ROUTES,
 }
 _CORS_HEADER_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z, ]+")
@@ -104,7 +105,7 @@ WEB_PATHS = frozenset({
     "", "/api-monitor", "/status",
     "/api/state/stream", "/api/logs", "/api/logs/stream", "/api/monitor", "/api/monitor/clear",
     "/api/pricing", "/api/totals-reset", "/api/bench", "/api/speeds", "/api/docs/search", "/api/docs/read", "/api/salty/config",
-    "/api/salty/propose", "/api/salty/save", *PAGE_ROUTES, "/api/keys", *KEY_ROUTES,
+    "/api/salty/propose", "/api/salty/save", "/api/fit", *PAGE_ROUTES, "/api/keys", *KEY_ROUTES,
     "/model-catalog", "/api/model-catalog", "/api/model-catalog/downloads",
     "/load", "/unload", "/sleep", "/wake", "/pause", "/models/load", "/models/unload",
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear",

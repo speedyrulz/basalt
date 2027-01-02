@@ -70,6 +70,7 @@ html[dir="rtl"] #chat .svo { padding: 10px 0 10px 6px; }
 html[dir="rtl"] #chat .svw > span { unicode-bidi: normal; }
 html[dir="rtl"] #chat .cfb { padding: 0 12px 0 8px; }
 html[dir="rtl"] #chat .cfs { padding: 0 0 0 4px; }
+html[dir="rtl"] .fit input { text-align: right; }
 /* the config file reads left to right, its bar and its problems right to left */
 html[dir="rtl"] #p-cfg .cec { direction: ltr; }
 html[dir="rtl"] #p-cfg .cl span { unicode-bidi: normal; text-align: left; }

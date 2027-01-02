@@ -668,6 +668,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._page_post(path, req)
                 if path == "/api/bench":
                     return self._bench_store(req)
+                if path == "/api/fit":
+                    return self._fit(req)
                 if path in KEY_ROUTES:
                     return self._keys_change(path, req)
                 if path in ("/sleep", "/wake"):

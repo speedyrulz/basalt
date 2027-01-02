@@ -47,39 +47,39 @@ PILLOW_FORMATS = ("JPEG", "PNG", "BMP", "GIF", "WEBP", "TIFF", "AVIF", "HEIF", "
 _decodes = threading.Semaphore(4)               # reads run outside the request turn: this bounds Pillow's memory
 
 
-def model_plan(engine_bin: str, path: str, value, words: list[str], mode=None, share=None) -> dict:
+def model_plan(engine_bin: str, path: str, value, words: list[str], mode=None, share=None, run=None) -> dict:
     """The engine's choice for the gpu, gpu-mode and gpu-share settings (`basalt --gpu-plan`) for a model with its flags: the
     cards, main first, as "devices" (their CUDA_VISIBLE_DEVICES spelling) and "cards", the "mode" and the "shares", plus the
     lines to print once. The engine parses the flags by the model's own rules first and loads nothing. ValueError with the
-    engine's reason."""
+    engine's reason. `run`: a caller's own subprocess.run, which may end the engine early."""
     text, mode_text, share_text = gpu_text(value), gpu_text(mode), gpu_text(share)
     cmd = [engine_bin, "--model", path, *words, "--gpu-plan"] + (["--gpu", text] if text else []) + \
         (["--gpu-mode", mode_text] if mode_text else []) + (["--gpu-share", share_text] if share_text else [])
     try:
-        run = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        done = (run or subprocess.run)(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError):
         raise ValueError(f"{engine_bin} could not check this model's flags") from None
-    errors = [ln.split("error: ", 1)[1].strip() for ln in run.stderr.splitlines() if "error: " in ln]
+    errors = [ln.split("error: ", 1)[1].strip() for ln in done.stderr.splitlines() if "error: " in ln]
     try:
-        plan = json.loads(run.stdout.strip().splitlines()[-1])
+        plan = json.loads(done.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         plan = {}
     if plan.get("error"):
         raise ValueError(plan["error"])
-    if run.returncode != 0 or not plan:
-        raise ValueError("; ".join(errors) or f"{engine_bin} could not check this model's flags (exit code {run.returncode})")
+    if done.returncode != 0 or not plan:
+        raise ValueError("; ".join(errors) or f"{engine_bin} could not check this model's flags (exit code {done.returncode})")
     return plan
 
 
-def flag_refused(engine_bin: str, path: str, group: list[str]) -> bool:
-    """Whether the model refuses the flag. Trailing help exits after parsing the group, before GPU planning."""
+def flag_refused(engine_bin: str, path: str, group: list[str], run=None) -> bool:
+    """Whether the model refuses the flag. Trailing help exits after parsing the group, before GPU planning. `run`: as in model_plan."""
     # Keep dry-run mode even if an incomplete group consumes the help argument as its value.
     try:
-        run = subprocess.run([engine_bin, "--model", path, "--gpu-plan", *group, "--help"], capture_output=True, text=True,
-                             encoding="utf-8", errors="replace", timeout=60)
+        done = (run or subprocess.run)([engine_bin, "--model", path, "--gpu-plan", *group, "--help"], capture_output=True, text=True,
+                                       encoding="utf-8", errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError):
         return False
-    return f"unknown argument: {group[0]}" in run.stderr
+    return f"unknown argument: {group[0]}" in done.stderr
 
 
 def _labeled_dir() -> Path | None:

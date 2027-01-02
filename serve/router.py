@@ -104,7 +104,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
         self._unloading = None                          # active service being unloaded; holds its new turns and swaps
         self._deleting: set = set()                     # services whose pack file is being deleted: no turn may start
         self._deleted: set = set()                      # services whose pack file is gone: shut until the next start
-        self.hold = None                                # the one model kept from new requests (serve/router_hold.py)
+        self.hold = None                                # the model, or all of them, kept from new requests (serve/router_hold.py)
         self.inside = collections.Counter()             # each model's requests from their first look at it to their end
         self._sleep_control = False                     # reject arrivals during an external ownership transition
         self.paused = False                             # POST /pause: new requests are refused until POST /wake
@@ -152,9 +152,12 @@ class Router(RouterQueue, RouterHold, RouterStatus):
                                    *([r.vision_card] if getattr(r, "vision_card", None) is not None else [])])
 
     def _victims(self, svc) -> list:
-        """The loaded models that end before `svc` loads: every one on a card it needs, then while the count is full
-        the least recently used idle ones (a busy one when none is idle, which then drains). Caller holds the lock."""
-        need = self.cards(svc)
+        return self.victims_on(self.cards(svc), svc)
+
+    def victims_on(self, need: frozenset, svc=None) -> list:
+        """The loaded models that end before a model on the cards `need` loads, `svc` or one the router does not have: every
+        one on those cards, then while the count is full the least recently used idle ones (a busy one when none is idle,
+        which then drains). Caller holds the lock."""
         out = [s for s in self.active if s is not svc and self.cards(s) & need]
         rest = [s for s in self.active if s is not svc and s not in out]
         over = len(rest) + 1 - self.max_loaded

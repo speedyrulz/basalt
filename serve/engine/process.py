@@ -135,6 +135,18 @@ QUIT_DISK_S = 300.0      # ... with a disk tier: it writes the conversations it 
 REQUEST_LINES = False    # --request-lines: echo each request's DONE figures on stdout
 PENALTY_LAST_N_DEFAULT = 64  # the penalty window of a request that sets a penalty but no penalty_last_n
 
+def process_ram_mib(pid: int) -> int | None:
+    """The RAM a process holds besides file-backed pages: anonymous and shared memory from /proc/PID/status; None where
+    that is unreadable."""
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii") as f:
+            kb = {k: int(v.split()[0]) for k, _, v in (line.partition(":") for line in f)
+                  if k in ("RssAnon", "RssShmem")}
+    except (OSError, ValueError, IndexError):
+        return None
+    return sum(kb.values()) >> 10 if len(kb) == 2 else None
+
+
 def _number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
@@ -550,15 +562,8 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
             self.unload()
 
     def held_mib(self) -> int | None:
-        """The RAM this engine's process holds besides file-backed pages: anonymous and shared memory from
-        /proc/PID/status; None where that is unreadable."""
-        try:
-            with open(f"/proc/{self.proc.pid}/status", encoding="ascii") as f:
-                kb = {k: int(v.split()[0]) for k, _, v in (line.partition(":") for line in f)
-                      if k in ("RssAnon", "RssShmem")}
-        except (OSError, AttributeError, ValueError, IndexError):
-            return None
-        return sum(kb.values()) >> 10 if len(kb) == 2 else None
+        """The RAM this engine's process holds (process_ram_mib)."""
+        return process_ram_mib(self.proc.pid) if self.proc is not None else None
 
     stopping = False         # the server is stopping: see stop_loading
 

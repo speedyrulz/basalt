@@ -1,0 +1,46 @@
+/* ---------- the memory check (fit.js): the fields, the verdict, a block for each card and the RAM, then the largest contexts ---------- */
+.fits { overflow: auto; }
+.fit { width: min(640px, 100%); margin: auto; padding: 18px 22px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; outline: none; box-shadow: 0 24px 60px rgba(0, 0, 0, .5); font: 400 var(--fs-body)/1.5 var(--font-sans); color: var(--fg-2); }
+.fit .fh { display: flex; align-items: center; justify-content: space-between; }
+.fit h2 { margin: 0; font: 600 18px/1.2 var(--font-sans); color: var(--fg); }
+.fit .xb { display: grid; place-items: center; width: 32px; height: 32px; margin-inline-end: -8px; border-radius: 8px; color: var(--fg-3); }
+.fit .xb:hover { color: var(--fg); }
+.fit p { margin: 6px 0 0; overflow-wrap: anywhere; }
+.fit .fn { color: var(--fg-3); }
+.fit .fn.hot { color: var(--warn); }
+.fit form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 12px; margin-top: 16px; }
+.fit .wide { grid-column: 1 / -1; }
+.fit label > span { display: block; margin-bottom: 6px; font: 500 12px/1.2 var(--font-sans); color: var(--fg-2); }
+.fit select, .fit input { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--basalt-500); border-radius: 8px; background: var(--bg); font: 400 13px/1 var(--font-mono); color: var(--fg); }
+.fit input::placeholder { color: var(--fg-3); opacity: 1; }
+.fit form .btn { height: 36px; }
+.fit .fs { margin-top: 14px; color: var(--fg); }
+.fit .fs.bad { color: var(--err); }
+.fit h3 { margin: 0; font: 500 var(--fs-body)/1.4 var(--font-sans); color: var(--fg); overflow-wrap: anywhere; }
+.fit .fv { display: flex; align-items: center; gap: 9px; margin-top: 18px; font-size: 15px; }
+.fit .fv svg { flex: none; width: 12px; height: 13px; fill: var(--basalt-500); }
+.fit .fv.ok svg { fill: var(--ok); }
+.fit .fv.warn svg { fill: var(--warn); }
+.fit .fv.bad svg { fill: var(--err); }
+.fit .fg { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 20px 28px; margin-top: 18px; }
+.fit .fq { margin: 2px 0 8px; font: 400 var(--fs-meta)/1.4 var(--font-sans); color: var(--fg-2); }
+.fit .sbar { margin-bottom: 8px; }
+.fit .sbar i { background: var(--accent); }
+.fit table.mini th, .fit table.mini td { height: 26px; padding-block: 4px; border-top: 1px solid var(--line-soft); font-size: var(--fs-meta); line-height: 1.3; color: var(--fg-2); white-space: normal; text-align: start; }
+.fit table.mini td.r, .fit table.mini th.r { padding-inline: 12px 0; text-align: end; font-family: var(--font-mono); white-space: nowrap; color: var(--fg); }
+.fit table.mini th.r { font-family: var(--font-sans); white-space: normal; color: var(--fg-3); }
+.fit table.mini .sum > * { font-weight: 500; color: var(--fg); }
+.fit .fl { margin-top: 20px; }
+.fit .fl caption { padding-bottom: 6px; font: 500 var(--fs-body)/1.4 var(--font-sans); text-align: start; color: var(--fg); }
+.fit .fl small { font-size: inherit; color: var(--fg-3); }
+.fit .fl td button { min-height: 24px; font: inherit; color: var(--accent); }
+.fit .fl td button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.fit .ff:not(:empty) { display: flex; flex-direction: column; align-items: flex-end; margin-top: 18px; }
+.fit .ff > :is(p, pre) { align-self: stretch; margin: 0 0 8px; }
+.fit .ff pre { padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font: 400 12.5px/1.5 var(--font-mono); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .fits { padding: 8px; }
+  .fit { padding: 14px; }
+  .fit form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .fit form .btn { grid-column: 1 / -1; justify-content: center; }
+}

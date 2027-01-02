@@ -46,6 +46,7 @@ from serve.engine.flags import flag_int, flag_value  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.config_edit import ConfigEditor  # noqa: E402
 from serve.config_text import ConfigText
+from serve.fit import Fit  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.engine.slots import held_slots  # noqa: E402
 from serve.engine.vision import (EngineVision, Vision, child_env, engine_args, flag_refused,  # noqa: E402
@@ -682,6 +683,7 @@ def main() -> int:
             shared.settings_view = settings_view(a.config, sys.argv[1:])
     shared.reloader = Reloader(router, shared.config_text, settled=settled, retire=retire_model,
                                build=lambda old, new: rebuild_model(router, old, new, engine_bin, logs, known_cards))
+    shared.fit = Fit(router, shared.config_editor, shared.reloader)
 
     def register() -> None:
         """Check each model with the engine and put its Service on the router, in the config's order. A model that fails
