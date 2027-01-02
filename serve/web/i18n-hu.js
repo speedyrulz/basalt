@@ -277,6 +277,8 @@ window.BASALT_LOCALES.hu = {
   "chat.imgBig": "Nagyobb, mint {n} MiB: {names}",
   "chat.imgLimit": "Egy üzenetben legfeljebb {n} kép lehet. Kimaradt: {names}",
   "chat.imgGone": "Újratöltés után nem maradt meg: {names}",
+  "chat.imgRemoved": "Eltávolítva a csevegésből: {names}",
+  "chat.imgFailed": "Minden üzenet újra elküldi a csevegés képeit. Ha a szerver elutasít egyet, távolítsd el a fenti üzenetéből.",
   "chat.imgOmitted": "Ez a modell nem olvas képeket: minden kép helyett egy rövid megjegyzést kap.",
   "chat.failed": "A kérés sikertelen: {error}",
   "chat.tvConfig": "Módosítás javaslata",

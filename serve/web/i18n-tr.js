@@ -277,6 +277,8 @@ window.BASALT_LOCALES.tr = {
   "chat.imgBig": "{n} MiB'den büyük: {names}",
   "chat.imgLimit": "Bir mesajda en fazla {n} görsel olabilir. Eklenmeyenler: {names}",
   "chat.imgGone": "Sayfa yenilenince saklanmadı: {names}",
+  "chat.imgRemoved": "Sohbetten kaldırıldı: {names}",
+  "chat.imgFailed": "Her mesaj sohbetteki görselleri yeniden gönderir. Sunucu birini reddederse onu yukarıdaki mesajından kaldırın.",
   "chat.imgOmitted": "Bu model görselleri okumuyor: her görselin yerine kısa bir not alır.",
   "chat.failed": "İstek başarısız: {error}",
   "chat.tvConfig": "Değişiklik öner",

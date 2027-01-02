@@ -277,6 +277,8 @@ window.BASALT_LOCALES.es = {
   "chat.imgBig": "Más de {n} MiB: {names}",
   "chat.imgLimit": "Como máximo {n} imágenes por mensaje. Sin añadir: {names}",
   "chat.imgGone": "No se conservan tras recargar: {names}",
+  "chat.imgRemoved": "Quitadas del chat: {names}",
+  "chat.imgFailed": "Cada mensaje vuelve a enviar las imágenes del chat. Si el servidor rechaza una, quítala de su mensaje más arriba.",
   "chat.imgOmitted": "Este modelo no lee imágenes: recibe una nota breve en lugar de cada una.",
   "chat.failed": "La petición falló: {error}",
   "chat.tvConfig": "Sugerir un cambio",

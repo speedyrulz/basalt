@@ -327,7 +327,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   const makeI18n = (lang = "en", tag = "en-US", suffix = "") => ({
     lang,
     tag,
-    onChange() {}, apply() {},
+    onChange(f) { this.changed = f; }, apply() {},
     t: (k, p) => {
       let s = (enDict.strings[k] || k) + suffix;
       if (p) s = s.replace(/\{(\w+)\}/g, (m, x) => (p[x] != null ? p[x] : m));

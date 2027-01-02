@@ -277,6 +277,8 @@ window.BASALT_LOCALES.en = {
   "chat.imgBig": "Over {n} MiB: {names}",
   "chat.imgLimit": "At most {n} pictures in a message. Not added: {names}",
   "chat.imgGone": "Not kept after a reload: {names}",
+  "chat.imgRemoved": "Removed from the chat: {names}",
+  "chat.imgFailed": "Every message sends the chat's pictures again. If the server refuses one, remove it from its message above.",
   "chat.imgOmitted": "This model reads no images: it gets a short note in place of each picture.",
   "chat.failed": "Request failed: {error}",
   "chat.tvConfig": "Suggest a change",

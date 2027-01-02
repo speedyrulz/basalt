@@ -277,6 +277,8 @@ window.BASALT_LOCALES.ar = {
   "chat.imgBig": "أكبر من {n} ميغابايت: {names}",
   "chat.imgLimit": "الحد الأقصى للصور في الرسالة: {n}. لم تُضف: {names}",
   "chat.imgGone": "لم تُحفظ بعد إعادة التحميل: {names}",
+  "chat.imgRemoved": "أُزيلت من المحادثة: {names}",
+  "chat.imgFailed": "كل رسالة تعيد إرسال صور المحادثة. إن رفض الخادم إحداها فأزِلها من رسالتها أعلاه.",
   "chat.imgOmitted": "هذا النموذج لا يقرأ الصور: تصله ملاحظة قصيرة بدل كل صورة.",
   "chat.failed": "فشل الطلب: {error}",
   "chat.tvConfig": "اقتراح تغيير",

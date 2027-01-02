@@ -277,6 +277,8 @@ window.BASALT_LOCALES.zh = {
   "chat.imgBig": "超过 {n} MiB：{names}",
   "chat.imgLimit": "每条消息最多 {n} 张图片。未添加：{names}",
   "chat.imgGone": "刷新后未保留：{names}",
+  "chat.imgRemoved": "已从对话中移除：{names}",
+  "chat.imgFailed": "每条消息都会重新发送对话中的图片。如果服务器拒绝其中一张，请在上方的消息中将它移除。",
   "chat.imgOmitted": "此模型不能读取图片：每张图片会换成一条简短说明。",
   "chat.failed": "请求失败：{error}",
   "chat.tvConfig": "建议更改",

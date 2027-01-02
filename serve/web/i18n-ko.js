@@ -277,6 +277,8 @@ window.BASALT_LOCALES.ko = {
   "chat.imgBig": "{n} MiB 초과: {names}",
   "chat.imgLimit": "메시지 하나에 사진은 최대 {n}장입니다. 추가되지 않음: {names}",
   "chat.imgGone": "새로 고친 뒤 보관되지 않음: {names}",
+  "chat.imgRemoved": "채팅에서 제거됨: {names}",
+  "chat.imgFailed": "메시지를 보낼 때마다 채팅의 사진이 모두 다시 전송됩니다. 서버가 거부한 사진은 위 메시지에서 제거하세요.",
   "chat.imgOmitted": "이 모델은 이미지를 읽지 못합니다. 사진 대신 짧은 메모가 전달됩니다.",
   "chat.failed": "요청 실패: {error}",
   "chat.tvConfig": "변경 제안",
