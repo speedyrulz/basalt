@@ -99,7 +99,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
         self.running = 0                                # granted requests that have not left
         self.swap = None                                # the swap under way: {"svc", "from", "victims", "phase", "since"}
         self._unloading = None                          # active service being unloaded; holds its new turns and swaps
-        self.hold = None                                # the one model kept from new requests (serve/router_hold.py)
+        self.hold = None                                # the model, or all of them, kept from new requests (serve/router_hold.py)
         self.inside = collections.Counter()             # each model's requests from their first look at it to their end
         self._sleep_control = False                     # reject arrivals during an external ownership transition
         self.paused = False                             # POST /pause: new requests are refused until POST /wake

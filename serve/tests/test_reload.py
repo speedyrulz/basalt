@@ -215,7 +215,7 @@ class Reloads(ReloadBase):
         claimed = threading.Event()
 
         def claim():
-            r.claim(hold, lambda: seen.append((r.drained(hold), r.swap or r._next_swap())))
+            r.claim(hold, lambda: seen.append((r.drained(hold.svc), r.swap or r._next_swap())))
             claimed.set()
         threading.Thread(target=claim, daemon=True).start()
         self.wait_until(lambda: seen)

@@ -72,7 +72,7 @@ class Reloader:
         with self.lock:
             if self.job is not None and self.job.running:
                 raise ModelBusy(f"{self.job.model} is being reloaded already")
-            self.router.may_hold(svc)
+            self.router.may_hold()
             index = next(i for i, slot in enumerate(self.router.registry.slots) if slot.svc is svc)
             change = self.text.reload_of(index, revision)
             if not change.names:
@@ -152,7 +152,7 @@ class Reloader:
         def check():
             if job.cancelled:
                 raise Cancelled
-            if time.monotonic() >= end and not router.drained(hold):
+            if time.monotonic() >= end and not router.drained(hold.svc):
                 raise Cancelled(f"its replies did not end within {job.wait_s:g} s")
         job.phase = WAITING
         router.claim(hold, check)

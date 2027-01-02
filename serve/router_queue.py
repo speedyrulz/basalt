@@ -171,7 +171,7 @@ class RouterQueue:
             if not self._held_back(svc):
                 self._grant_batch(svc)
         head = next((t.svc for t in self.queue if t.svc not in self.active), None)
-        if head is None or self._unloading or self.hold is not None and self.hold.claiming and self.drained(self.hold):
+        if head is None or self._unloading or self.hold is not None and self.hold.claiming and self.drained(self.hold.svc):
             return None
         victims = self._victims(head)
         return None if any(self.busy[v] for v in victims) else (head, victims)
