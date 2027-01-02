@@ -19,7 +19,7 @@ from pathlib import Path
 
 from serve.config import engine_groups
 from serve.engine.vision_env import gpu_text
-from serve.util.atomic_file import create_temp_file
+from serve.util.history_file import as_lines, fields, flag, keep_damaged, listing, number, read_lines, replace_file, text, warn_damaged
 
 KEEP = 200                      # runs kept for each model, the newest
 DECODE = ("conv", "struct", "prose")
@@ -27,15 +27,7 @@ ROWS = (*DECODE, "prefill")
 MAX_TOK_S = 1_000_000           # no machine is this fast: a figure above it is a mistake
 MAX_TOKENS = 1_000_000_000
 MAX_TOOK_S = 86_400
-TEXT_MAX = 200                  # characters of a stored name
-CARDS_MAX = 64
 EDGE_S = 0.5                    # a request that ended this close to the run's start ran before it
-
-
-def bench_path_of(totals_path: str | None) -> str | None:
-    """The runs' file beside a model's totals file ('c.totals.json' -> 'c.totals.bench.jsonl', another name whole: 'run.a' ->
-    'run.a.bench.jsonl'); None where none is kept."""
-    return totals_path.removesuffix(".json") + ".bench.jsonl" if totals_path else None
 
 
 def setup_of(a, words: list[str]) -> list:
@@ -58,56 +50,26 @@ def setup_hash(setup: list, cards: list[str], reserve_mib: int | None) -> str:
     return hashlib.sha256(json.dumps([setup, cards, reserve_mib]).encode()).hexdigest()[:16]
 
 
-# ---- one run's fields, from the page or from the file: known types only, else ValueError. The page's names must match too
-# (`exact`); in the file a name this build does not know is left out, so a run a later build stored still reads
-def _number(value, what: str, low, high, whole=False):
-    if type(value) is not int and (whole or type(value) is not float) or not low <= value <= high:
-        raise ValueError(f"{what}: a {'whole ' if whole else ''}number from {low} to {high}")
-    return value
-
-
-def _text(value, what: str) -> str | None:
-    if value is not None and not (isinstance(value, str) and len(value) <= TEXT_MAX):
-        raise ValueError(f"{what}: a text of at most {TEXT_MAX} characters, or null")
-    return value
-
-
-def _flag(value, what: str) -> bool:
-    if not isinstance(value, bool):
-        raise ValueError(f"{what}: true or false")
-    return value
-
-
-def _list(value, what: str) -> list:
-    if not isinstance(value, list) or len(value) > CARDS_MAX:
-        raise ValueError(f"{what}: a list of at most {CARDS_MAX}")
-    return value
-
-
-def _object(value, what: str, keys, exact: bool) -> dict:
-    if not isinstance(value, dict) or not set(keys) <= set(value) or exact and len(value) > len(keys):
-        raise ValueError(f"{what}: an object with {', '.join(keys)}")
-    return {k: value[k] for k in keys}
-
-
+# ---- one run's fields, from the page or from the file. The page's names must match (`exact`); in the file a name this build
+# does not know is left out, so a run a later build stored still reads
 def _row(name: str, row, exact: bool) -> dict:
     what = f"rows.{name}"
-    row = _object(row, what, ("tps", "n", "est") if name == "prefill" else ("tps", "n", "acc", "len", "est"), exact)
-    out = {"tps": _number(row["tps"], f"{what}.tps", 0, MAX_TOK_S), "n": _number(row["n"], f"{what}.n", 1, MAX_TOKENS, True),
-           "est": _flag(row["est"], f"{what}.est")}
+    row = fields(row, what, ("tps", "n", "est") if name == "prefill" else ("tps", "n", "acc", "len", "est"), exact)
+    out = {"tps": number(row["tps"], f"{what}.tps", 0, MAX_TOK_S), "n": number(row["n"], f"{what}.n", 1, MAX_TOKENS, True),
+           "est": flag(row["est"], f"{what}.est")}
     if not out["tps"]:
         raise ValueError(f"{what}.tps: a rate above 0")
     if name != "prefill":                       # the drafter's acceptance and tokens per pass, null without one
-        out["acc"] = None if row["acc"] is None else _number(row["acc"], f"{what}.acc", 0, 100)
-        out["len"] = None if row["len"] is None else _number(row["len"], f"{what}.len", 1, MAX_TOKENS)
+        out["acc"] = None if row["acc"] is None else number(row["acc"], f"{what}.acc", 0, 100)
+        out["len"] = None if row["len"] is None else number(row["len"], f"{what}.len", 1, MAX_TOKENS)
     return out
 
 
 def measured(req: dict, exact: bool = True) -> dict:
     """What the page measured, from the body of its POST (`model` aside)."""
-    req = _object({k: v for k, v in req.items() if k != "model"}, "a benchmark result", ("rev", "took_s", "rows"), exact)
-    rows = _object(req["rows"], "rows", ROWS, exact)
-    return {"rev": _number(req["rev"], "rev", 1, MAX_TOKENS, True), "took_s": _number(req["took_s"], "took_s", 0, MAX_TOOK_S),
+    req = fields({k: v for k, v in req.items() if k != "model"}, "a benchmark result", ("rev", "took_s", "rows"), exact)
+    rows = fields(req["rows"], "rows", ROWS, exact)
+    return {"rev": number(req["rev"], "rev", 1, MAX_TOKENS, True), "took_s": number(req["took_s"], "took_s", 0, MAX_TOOK_S),
             "rows": {name: _row(name, rows[name], exact) for name in ROWS}}
 
 
@@ -117,19 +79,19 @@ FACTS = ("cards", "power_limits", "driver", "kv", "slots", "context")
 
 def stored(run) -> dict:
     """A run as the file keeps it."""
-    run = _object(run, "a run", STORED, exact=False)
-    facts, build = _object(run["facts"], "facts", FACTS, exact=False), run["build"]
+    run = fields(run, "a run", STORED, exact=False)
+    facts, build = fields(run["facts"], "facts", FACTS, exact=False), run["build"]
     if build is not None:
-        build = {k: _text(v, f"build.{k}") for k, v in _object(build, "build", ("version", "commit"), exact=False).items()}
+        build = {k: text(v, f"build.{k}") for k, v in fields(build, "build", ("version", "commit"), exact=False).items()}
     if not isinstance(run["setup"], str):
         raise ValueError("setup: a text")
-    return {"at": _number(run["at"], "at", 0, 1 << 40, True), "build": build, "setup": _text(run["setup"], "setup"),
-            "shared": _flag(run["shared"], "shared"),
-            "facts": {"cards": [_text(c, "cards") for c in _list(facts["cards"], "cards")],
-                      "power_limits": [None if p is None else _number(p, "power_limits", 0, 1e6)
-                                       for p in _list(facts["power_limits"], "power_limits")],
-                      "driver": _text(facts["driver"], "driver"), "kv": _text(facts["kv"], "kv"),
-                      **{k: None if facts[k] is None else _number(facts[k], k, 0, MAX_TOKENS, True) for k in ("slots", "context")}},
+    return {"at": number(run["at"], "at", 0, 1 << 40, True), "build": build, "setup": text(run["setup"], "setup"),
+            "shared": flag(run["shared"], "shared"),
+            "facts": {"cards": [text(c, "cards") for c in listing(facts["cards"], "cards")],
+                      "power_limits": [None if p is None else number(p, "power_limits", 0, 1e6)
+                                       for p in listing(facts["power_limits"], "power_limits")],
+                      "driver": text(facts["driver"], "driver"), "kv": text(facts["kv"], "kv"),
+                      **{k: None if facts[k] is None else number(facts[k], k, 0, MAX_TOKENS, True) for k in ("slots", "context")}},
             **measured({k: run[k] for k in ("rev", "took_s", "rows")}, exact=False)}
 
 
@@ -222,58 +184,21 @@ class BenchHistory:
 
     def _load(self) -> None:
         try:
-            raw = self.path.read_bytes()
-        except FileNotFoundError:
-            return
+            self._runs, raw, bad = read_lines(self.path, stored)
+            del self._runs[:-KEEP]
+            if bad:
+                kept = keep_damaged(self.path, raw)
+                replace_file(self.path, as_lines(self._runs))
         except OSError as e:
             return self._give_up(e)
-        bad = 0
-        for line in raw.split(b"\n"):
-            if not line.strip():
-                continue
-            try:
-                self._runs.append(stored(json.loads(line)))
-            except (ValueError, RecursionError):
-                bad += 1
-        del self._runs[:-KEEP]
-        if not bad:
-            return
-        try:
-            kept, n = self.path.with_suffix(".bad.jsonl"), 1
-            while kept.exists() and kept.read_bytes() != raw:       # an earlier damage keeps its copy
-                n += 1
-                kept = self.path.with_suffix(f".bad{n}.jsonl")
-            self._replace(kept, raw)
-            self._replace(self.path, self._text())
-        except OSError as e:
-            return self._give_up(e)
-        print(f"[server] warning: {self.path}: {bad} damaged line{'s' if bad > 1 else ''} left out, "
-              f"the file before is {kept}", flush=True)
+        if bad:
+            warn_damaged(self.path, bad, kept)
 
     def _give_up(self, e: OSError) -> None:
         """Leave the file as it is for as long as this server runs."""
         print(f"[server] warning: the benchmark history {self.path} is left alone, new runs are not saved: "
               f"{e.strerror or e}", flush=True)
         self.path, self.saved = None, False
-
-    def _text(self) -> bytes:
-        return "".join(json.dumps(r) + "\n" for r in self._runs).encode()
-
-    @staticmethod
-    def _replace(path: Path, data: bytes) -> None:
-        fd, tmp = create_temp_file(path.parent, prefix=".basalt-bench-")
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
 
     def add(self, run: dict) -> dict:
         """Keep a run and write the file; what the page shows of it (view). A file that cannot be written warns once and
@@ -283,7 +208,7 @@ class BenchHistory:
             del self._runs[:-KEEP]
             if self.path is not None:
                 try:
-                    self._replace(self.path, self._text())
+                    replace_file(self.path, as_lines(self._runs))
                     self.saved, self._warned = True, False
                 except OSError as e:
                     self.saved = False

@@ -212,13 +212,13 @@ def page_routes(router, shared):
                 self._json(404, {"error": {"message": "model not found"}})
             return svc
 
-        def _bench_runs(self) -> None:
-            """GET /api/bench?model=NAME: the model's stored benchmark runs, newest first, and how the newest compares."""
+        def _history(self, view) -> None:
+            """GET ?model=NAME: what `view` shows of the configured model, or of the one the page shows."""
             name = parse_qs(urlsplit(self.path).query).get("model", [None])[0]
             svc = router.shown() if name is None else next((s for s in list(router.services) if s.model == name), None)
             if svc is None:
                 return self._json(404, {"error": {"message": "model not found"}})
-            self._json(200, {"model": svc.model, **svc.bench.view()})
+            self._json(200, {"model": svc.model, **view(svc)})
 
         def _bench_store(self, req: dict) -> None:
             """POST /api/bench {model?, rev, took_s, rows}: keep a run the page has just finished. The server adds the time,

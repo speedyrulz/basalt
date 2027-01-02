@@ -256,6 +256,37 @@ run to run, so run it again before you trust a difference.
 
 The page calls `GET /api/bench?model=` and `POST /api/bench` (`model`, `rev`, `took_s`, `rows`); the POST only from the server's own page.
 
+### Speeds by day
+
+Speeds by day, under the totals in the Stats tab, shows how fast this server's finished requests were on each day: two charts,
+decode and prefill, and the same figures as a list. Each day has its average (all tokens over all their time), the range from its
+slowest to its fastest request and how many requests there were. The charts cover the 30 days up to the newest one, and the list
+every day kept, so a day counted while the clock was wrong does not squeeze the others together.
+
+**How much these figures vary from day to day by themselves has not been measured on real hardware.** They also depend on what was
+asked, such as how well the drafter guesses the text. So the page gives no percentage, warning or verdict; to check an
+update, run the [Benchmark](#benchmark) before and after it.
+
+- **Which requests count:** the ones that ended by themselves or at their token limit, with at least 256 output tokens for decode and
+  4,096 newly read prompt tokens for prefill. The Benchmark's own requests count too, and an adapter's count with its base model.
+- **What is kept apart:** the build, the setup (as the Benchmark history defines it), the prompt size (under 8,192 tokens, 8,192 to
+  32,767, more) and whether another request ran on this server at any time meanwhile, of any model. The two menus pick the size and
+  that; the chart draws one line per setup and a dashed line on the first day of another build. Another server or program on the
+  machine is not noticed, and a changed power limit or driver is not recorded.
+- **The day** is the one the request ended on, by the server's local clock. The times are the engine's own durations, so a clock change or
+  correction never changes a speed.
+- **What is kept:** the day, the build, a hash of the setup, the two groups and the sums: requests, tokens, time, slowest and fastest.
+  No prompt, answer, key or client. The newest 400 days with requests stay, and at most 24 rows of a day, the last ones used.
+- **Where:** beside the totals file as `<config>.totals.speeds.jsonl`, or `<config>.totals.<model>.speeds.jsonl` with several models,
+  with an empty `.speeds.lock`. Without a totals file the days last until the server stops. To clear them, stop the server and delete the file.
+- **The cards' names** are part of the setup. While the driver does not give them, requests are kept under a setup of their own.
+- **When it is written:** every 10 minutes while there is something new, when the page opens it, and at shutdown, never by a request; a crash
+  loses at most the last 10 minutes. Servers that share the file each add to what is there. A failed write warns once and
+  is tried again with the next one; meanwhile the page shows the stored days with the new figures, and says that these are not saved.
+  Damaged lines are left out, with the file as it was kept as `.speeds.bad.jsonl`.
+
+The page calls `GET /api/speeds?model=`.
+
 ## Share card
 
 Share in the top bar draws a share card, a PNG to post, of two kinds:

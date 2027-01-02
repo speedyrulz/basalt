@@ -7,6 +7,7 @@ import time
 
 from serve.bench_history import BenchHistory
 from serve.api_keys import NamedKeys
+from serve.daily_speeds import DailySpeeds
 from serve.engine.mock import Engine
 from serve.engine.slots import AdmissionQueue
 from serve.frontend import ChatTemplate
@@ -55,6 +56,20 @@ BEST_MIN_OUT = 256          # output tokens, for the best decode rate
 BEST_MIN_READ = 4096        # newly read prompt tokens, for the best prefill rate
 BEST_MAX_READ_TOK_S = 200000  # a prompt read faster than this pairs the wrong token count with the wrong time
 RATE_MIN_SPAN_S = 0.25      # below this span there is no rate yet: use the mean with the span floored
+
+
+def big_enough(r: dict) -> dict:
+    """The speeds of finished request `r` that fixed costs do not decide, as (tokens, tok/s): "decode", "prefill", or neither."""
+    out, read = {}, (r["prompt_tokens"] or 0) - (r["reused"] or 0)
+    if (r["output_tokens"] or 0) >= BEST_MIN_OUT and r["decode_tok_s"]:
+        out["decode"] = (r["output_tokens"], r["decode_tok_s"])
+    if read >= BEST_MIN_READ and r["prompt_ms"]:
+        rate = round(read / (r["prompt_ms"] / 1000), 1)
+        # a multi-run request can carry the whole prompt's read count beside one run's read time; no card reads
+        # this fast, so the pair is not a speed
+        if rate <= BEST_MAX_READ_TOK_S:
+            out["prefill"] = (read, rate)
+    return out
 
 
 class Outcome(str):
@@ -382,6 +397,8 @@ class ServiceCore:
         self.prom = PromStats()                          # latency histograms & finish/draft totals for /metrics
         self.totals_path = None                          # persistent counters file (None: this start only)
         self.bench = BenchHistory()                      # the console's benchmark runs (server.py gives it its file)
+        self.setup, self.facts = [], lambda: (None, [])  # what its speeds are filed under (server.py: speed_identity)
+        self.daily = DailySpeeds()                       # finished requests' speeds by day (server.py gives it its file)
         self.cost_input_per_million = 0.0                # what a million input tokens costs (US dollars)
         self.cost_output_per_million = 0.0               # what a million output tokens costs
         self.cost_cache_write_per_million = None          # cache write rate (None: use input rate)

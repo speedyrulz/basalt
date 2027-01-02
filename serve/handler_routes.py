@@ -103,7 +103,7 @@ V1_V1_ALIASES = {"/v1/v1/messages": "/v1/messages", "/v1/v1/messages/count_token
 WEB_PATHS = frozenset({
     "", "/api-monitor", "/status",
     "/api/state/stream", "/api/logs", "/api/logs/stream", "/api/monitor", "/api/monitor/clear",
-    "/api/pricing", "/api/totals-reset", "/api/bench", "/api/docs/search", "/api/docs/read", "/api/salty/config",
+    "/api/pricing", "/api/totals-reset", "/api/bench", "/api/speeds", "/api/docs/search", "/api/docs/read", "/api/salty/config",
     "/api/salty/propose", "/api/salty/save", *PAGE_ROUTES, "/api/keys", *KEY_ROUTES,
     "/model-catalog", "/api/model-catalog", "/api/model-catalog/downloads",
     "/load", "/unload", "/sleep", "/wake", "/pause", "/models/load", "/models/unload",

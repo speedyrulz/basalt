@@ -177,8 +177,9 @@ function sessionList(t) {
 // Stats: the tokens of the recent requests, the last request with the best since the server started, and the totals
 function drawStats(live, reqs) {
   html($("#p-stats"), `<div class="stats-tab"><div class="rq-side chart">${ctxHistory(reqs)}</div><div class="rq-side fixed">${lastList(reqs, M.best || {})}${cacheList(M.conversation, live)}</div>`
-    + `<div class="rq-side fixed">${sessionList(M.totals)}</div></div>`);
+    + `<div class="rq-side fixed">${sessionList(M.totals)}<button type="button" class="btn q sm dso" data-k="speeds">${esc(BTI18N.t('dailySpeeds.title'))}</button></div></div>`);
 }
+$("#p-stats").addEventListener("click", e => { if (e.target.closest('[data-k="speeds"]')) BTDailySpeeds.open((M && M.engine && M.engine.model) || ""); });
 
 /* ---- Hardware: 1-2 cards get the rich columns, 3-4 the compact ones, 5+ a table; the System column at the right ---- */
 const sbRow = (k, v, u, st) => `<div class="sb-row"><span class="k">${k}</span>${st ? `<span class="st">${st}</span>` : ""}<span class="num">${v}${u ? `<span class="u">${u}</span>` : ""}</span></div>`;

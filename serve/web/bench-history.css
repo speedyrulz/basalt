@@ -1,4 +1,4 @@
-/* ---------- the Benchmark history (bench-history.js): one sentence on the newest run, then the runs, in the Bench panel's frame ---------- */
+/* ---------- the histories (bench-history.js, daily-speeds.js): what the newest says, then the rows, in the Bench panel's frame ---------- */
 .bnh { display: flex; flex-direction: column; width: min(680px, calc(calc(100 * var(--vw)) - 40px)); max-height: calc(calc(100 * var(--vh)) - 40px); }
 .bnh .bhm { margin: -8px 0 14px; font: 400 12.5px/1.4 var(--font-mono); color: var(--fg-3); overflow-wrap: anywhere; }
 .bnh #bh-say p { margin: 0 0 8px; font: 400 12.5px/1.5 var(--font-sans); color: var(--fg-2); }

@@ -208,6 +208,7 @@ class ServiceRaw:
                                 reused0=reused0, prompt_ms0=prompt_ms0, arrived=arrived,
                                 admitted=stamps.get("admitted"), kv_refused=kv_refused,
                             )
+                        self.accounting.daily.running.end(id(st))
                         st["busy"] = False
                         st.pop("tail", None)
                         if par:
