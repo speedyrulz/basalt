@@ -147,7 +147,7 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
   let want = null;          // the card whose Apply was pressed; `seen`: cards that do not come up here by themselves
   const seen = new WeakSet();
   let adding = null, carried = null;       // the card whose change goes on an unsaved edit, and the one that is in it: { m, rows, text }
-  let from = null;          // the card the dialog was opened from: focus goes back there; `fit` on one of the memory check (fit.js)
+  let from = null;          // the card the dialog was opened from: focus goes back there; `says`: another page's words for its change (fit.js, tune.js)
   let follow = false;       // a reload was seen under way: how it ends is said once
   let asking = false, busy = false, lost = false, note = "", bad = false, checking = 0, fade = 0, done = new Set();
   let rows = [], past = [], ahead = [], lastTyped = 0, column = 0;
@@ -440,7 +440,7 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
   function status() {
     if (over) return ["warn", t("cfg.against")];
     if (note) return [bad ? "bad" : "ok", note];
-    if (drawn()) return ["ok", t(salty.m.fit ? "fit.suggests" : "cfg.suggests")];
+    if (drawn()) return ["ok", t(salty.m.says || "cfg.suggests")];
     const p = wrong() ? check.problems[0] : null;
     if (p) return ["bad", p.by_hand ? t("cfg.byHand", { key: p.by_hand }) : p.message, p.line];
     if (moved) return ["warn", t("cfg.moved")];
@@ -520,7 +520,7 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
     clearInterval(timer); clearTimeout(watch); clearTimeout(checking);
     shown = false; host.hidden = true;
     document.body.classList.remove("cfg-on"); page().forEach(el => { el.inert = false; });
-    if (reopen) BTChat.toggle(); else if (from && !from.fit) BTChat.focus(from); else document.querySelector(`#top [data-k="${from ? "model" : "config"}"]`)?.focus();
+    if (reopen) BTChat.toggle(); else if (from && !from.says) BTChat.focus(from); else document.querySelector(`#top [data-k="${from ? "model" : "config"}"]`)?.focus();
   }
   return { cards, open };
 })();

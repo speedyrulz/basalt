@@ -238,6 +238,33 @@ why; what goes on each card and in RAM; and for every KV type the largest contex
 Whoever can save the config can run it. The page calls `POST /api/fit`: `{}` lists the choices, `{"model": NAME}` or `{"pack": FILE}` with
 `context` and `kv` gives the engine's answer.
 
+## Auto-tune
+
+Also at the foot of the model menu: `basalt-bench` measures a few drafting settings of one model of the config file on this machine,
+`spec` 0, 4 and 12 and `suffix-draft` 0 and 6, as far as the model has them and the command line does not set them. The fastest is
+suggested, and Review change opens it in the [config editor](#the-config-editor): nothing is written until you press Save, and Reload then applies it.
+
+- **How it is measured:** each setting runs twice, in mirrored order, the current settings first and last, every time with a fresh
+  engine and the entry's other settings. The fastest and the current settings run a third time. The table shows every run. If the
+  runs so far show that all of them would not fit in the hour, it ends at once and says so.
+- **When a setting counts as faster:** conversation has to gain 12%, structured JSON 5% or prose 10%, with no test slower by as much.
+  Ten equal runs on an RTX 5090 (Qwen4-35B-A3B, 400 W) differed by up to 11%, 3% and 6%, and one lost a quarter of its prose speed
+  to a stall, so one slow run never decides. A gain on one kind of text is named as that: on that card `spec` 12 made structured
+  JSON a third faster and left the other two alone. A setting that gains on one and loses on another is named, not suggested.
+- **Experts:** those ten runs had every expert pinned in VRAM. An auto-tune runs your entry as it is, and `spec` changes how much VRAM is
+  left for experts, so a model with experts in RAM may vary by more than these limits, and a gain may come from the placement. The
+  table shows the experts in VRAM and on the SSD where they differ between the runs.
+- **The server is held meanwhile,** about 5 minutes with a model that loads in seconds, an hour at most. Everything loaded is ended, parked
+  models too, and what was loaded is loaded again before the waiting requests go on. It does not start while a request runs or the
+  server is paused. Closing the page does not stop it; Stop does, and so does the end of the server.
+- **Not touched:** the learned expert profile (`expert-profile-save`), conversations on disk, totals and the results of Benchmark.
+- **Not tuned:** `gpu-mode pool`, and a server without `basalt-bench` beside its engine. Without a `max-context` in the config the
+  benchmark takes a small one, so more experts may fit in VRAM than when serving.
+
+Whoever can save the config can start, stop and read it. The page calls `POST /api/tune`: `{"model": NAME}` starts, `{"stop": true}` stops, and
+`{}` lists the models and the run under way or the last one, which stays until the server ends. Once the model's entry in the config has
+changed, the page says so and no longer offers the change.
+
 ## Benchmark
 
 Share, then Benchmark, measures the loaded model's decode and prefill speed: fixed prompts, run once, with thinking off.

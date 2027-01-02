@@ -407,10 +407,17 @@ class ServiceLoad:
         """End the engine for another model's turn: no request runs (the router drained them). A sleeping engine gets
         its GPU state back for its exit, without refilling its caches."""
         with self.fifo:
-            if hasattr(self.engine, "unload"):
-                self.engine.unload()
-            if self.vision is not None and hasattr(self.vision, "unload"):
-                self.vision.unload()
+            self.end()
+
+    def end(self, parked: bool = False):
+        """End the engine and the encoder; the caller holds the engine's turn. A `parked` engine is not woken for it: its VRAM
+        may be another model's now."""
+        if parked:
+            self.engine.discard()
+        elif hasattr(self.engine, "unload"):
+            self.engine.unload()
+        if self.vision is not None and hasattr(self.vision, "unload"):
+            self.vision.unload()
 
     def park(self, fits) -> str:
         """End this model's turn by sleeping its engine, state kept in RAM, its sidecar encoder (if any) ended; see
@@ -436,11 +443,9 @@ class ServiceLoad:
         return self.engine.held_mib()
 
     def evict(self):
-        """End a parked engine without waking it: its VRAM is another model's now."""
+        """End a parked engine without waking it."""
         with self.fifo:
-            self.engine.discard()
-            if self.vision is not None and hasattr(self.vision, "unload"):
-                self.vision.unload()
+            self.end(parked=True)
 
     def _wake(self) -> bool:
         """Wake a sleeping engine (caller holds fifo). False: the wake failed and the engine was ended, so the caller
