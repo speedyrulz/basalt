@@ -77,6 +77,15 @@ const compared = { status: "compared", build: OLD, at: 1, decode: -12.4, prefill
     t.redraw();                                       // a language switch with the dialog closed draws nothing
   }
 
+  // a half is rounded the same way in the sentence and in the newest run's rows
+  for (const [v, words, row] of [[-12.5, "13% slower", "\u221213%"], [-.5, "1% slower", "\u22121%"], [-.4, "about the same", "0%"], [.5, "1% faster", "+1%"], [12.5, "13% faster", "+13%"]]) {
+    const compare = { ...compared, decode: v, rows: { conv: v, struct: v, prose: v, prefill: v } };
+    const t = boot(() => ({ ok: true, json: async () => ({ model: "M", saved: true, compare, runs: [run(NEW), run(OLD)] }) }));
+    await t.H.open("m");
+    assert.ok(t.part("#bh-say").innerHTML.includes(`Decode: ${words}.`), `${v}`);
+    assert.equal(t.part("#bh-runs").innerHTML.split(`<small>${row}</small>`).length, 5, `${v}`);
+  }
+
   // no run yet, and a history that is not on disk; no model loaded asks for the server's own
   {
     const t = boot(() => ({ ok: true, json: async () => ({ model: "M", saved: false, compare: null, runs: [] }) }));

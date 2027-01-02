@@ -8,9 +8,12 @@ const BENCH_ROWS = { conv: "bench.conv", struct: "bench.struct", prose: "bench.p
 const BENCH_WHY = { setup: "benchHistory.setup", prompts: "benchHistory.prompts", first: "benchHistory.first",
   unknown_build: "benchHistory.unknownBuild", shared: "benchHistory.shared", estimated: "benchHistory.estimated", not_kept: "benchHistory.notKept" };
 
-// a difference in whole percent, in words; under half a percent is none
-const benchDiff = (v, t, num) => Math.abs(v) < .5 ? t("benchHistory.equal")
-  : t(v < 0 ? "benchHistory.slower" : "benchHistory.faster", { pct: num(Math.abs(v)) });
+// a difference in whole percent, a half rounded away from 0 on both sides: the sentence and the rows show one figure
+const benchWhole = v => Math.sign(v) * Math.round(Math.abs(v));
+function benchDiff(v, t, num) {
+  const d = benchWhole(v);
+  return d ? t(d < 0 ? "benchHistory.slower" : "benchHistory.faster", { pct: num(Math.abs(d)) }) : t("benchHistory.equal");
+}
 // a name or figure put into a sentence keeps its own direction
 const benchIso = s => `\u2068${s}\u2069`;
 function benchSentence(c, t, num) {
@@ -42,7 +45,7 @@ const BTBenchHistory = (typeof document === "undefined") ? null : (function () {
       Object.values(r.rows).some(x => x.est) && t("benchHistory.tagEst")];
     const spans = (list, cls) => list.filter(Boolean).map(x => `<span${cls}>${esc(x)}</span>`).join("");
     const figure = id => {
-      const d = diffs[id], diff = d == null ? "" : `<small>${Math.round(d) > 0 ? "+" : Math.round(d) < 0 ? "\u2212" : ""}${num(Math.abs(Math.round(d)))}%</small>`;
+      const d = id in diffs ? benchWhole(diffs[id]) : null, diff = d == null ? "" : `<small>${d > 0 ? "+" : d < 0 ? "\u2212" : ""}${num(Math.abs(d))}%</small>`;
       return `<div><dt>${esc(t(BENCH_ROWS[id]))}</dt><dd><bdi>${num(r.rows[id].tps, id === "prefill" ? 0 : 1)} <i>tok/s</i>${diff && " " + diff}</bdi></dd></div>`;
     };
     return `<li><div class="bhw"><b>${esc(buildOf(r.build) || "-")}</b><time datetime="${new Date(r.at * 1000).toISOString()}">${esc(new Date(r.at * 1000).toLocaleString(BTI18N.tag, { dateStyle: "medium", timeStyle: "short" }))}</time>${spans(tags, ' class="bht"')}</div>`
