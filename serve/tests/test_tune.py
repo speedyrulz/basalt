@@ -25,7 +25,7 @@ from serve.tests import test_salty_api
 from serve.tests.test_fit import CONFIG, Engine
 from serve.tests.test_router import Base
 from serve.tune import Tuner
-from serve.tune_pick import candidates, compare, gain, leader, order
+from serve.tune_pick import candidates, compare, gain, leader, mixed, order
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -72,8 +72,9 @@ class Decision(unittest.TestCase):
         self.assertEqual(gain(compare([slow(base[0]), *base[1:]], base)), 0)
 
     def test_a_gain_with_a_loss_is_no_win(self):
-        mixed = rates((590, 1900, 400), (590, 1900, 400))
-        self.assertEqual(gain(compare(DEFAULT[-2:], mixed)), 0)
+        both = compare(DEFAULT[-2:], rates((590, 1900, 400), (590, 1900, 400)))
+        self.assertEqual((gain(both), mixed(both)), (0, True))
+        self.assertEqual([s for s, runs in TRIED.items() if mixed(compare(DEFAULT[-2:], runs))], [])
         self.assertIsNone(leader(DEFAULT[-2:], {("spec", 4): TRIED["spec", 4]}))
         self.assertIsNone(leader(DEFAULT[-2:], {}))
 
@@ -91,6 +92,7 @@ class Decision(unittest.TestCase):
         self.assertEqual(order([1, 2, 3]), [None, 1, 2, 3, 3, 2, 1, None])
 
 
+EXPERTS = {"expert_slots": "10240", "spill_experts": "0"}      # of every run above, and pinned
 # basalt-bench: notes its words, starts an engine that ignores TERM, waits while `wait` is there and prints the next measured run
 BENCH = """#!{python}
 import json, os, pathlib, signal, subprocess, sys, time
@@ -107,9 +109,10 @@ key = " ".join(words[-2:])
 got = runs[key if key in runs else "base"].pop(0)
 (here / "runs").write_text(json.dumps(runs))
 if isinstance(got, str):
-    print("basalt-bench: error: " + got, file=sys.stderr)
+    print("basalt-bench: error: " + got + " (engine log: " + os.environ["TMPDIR"] + "/basalt-bench-1/engine.log)", file=sys.stderr)
     os._exit(1)
-print(json.dumps({{"power_limit": "400 W", "lossy": got[3:], "results": [{{"test": "tg " + t, "tok_s": v}} for t, v in zip(("conv", "struct", "prose"), got)]}}))
+info = runs["experts"].get(key, runs["experts"]["base"])
+print(json.dumps({{"power_limit": "400 W", "lossy": got[3:], "engine_info": info, "results": [{{"test": "tg " + t, "tok_s": v}} for t, v in zip(("conv", "struct", "prose"), got)]}}))
 """
 
 
@@ -140,7 +143,7 @@ class Bench(Engine):
         self.addCleanup(lambda: self.wait.unlink(missing_ok=True))
 
     def measured(self, runs):
-        (self.dir / "runs").write_text(json.dumps(runs))
+        (self.dir / "runs").write_text(json.dumps({"experts": {"base": EXPERTS}, **runs}))
 
     def cli(self, *more, config=True):
         editor = self.editor(*more, config=config)
@@ -186,6 +189,8 @@ class Asked(Bench, unittest.TestCase):
         self.assertEqual(tried, [*one_way, *one_way[::-1], ("spec", 12), (None, None)])
         self.assertEqual((job["verdict"]["key"], job["verdict"]["value"]), ("spec", 12))
         self.assertEqual({t: c["clear"] for t, c in job["verdict"]["changes"].items()}, {"conv": False, "struct": True, "prose": False})
+        self.assertEqual({(r["experts"]["vram"], r["experts"]["ssd"]) for r in job["runs"]}, {(10240, 0)})
+        self.assertEqual((job["compared"], job["mixed"]), (True, []))
         self.assertEqual((job["power"], job["now"]), (["400 W"], {"spec": None, "suffix-draft": None}))
         self.assertEqual(self.path.read_bytes(), before)
         runs = self.ran()
@@ -231,6 +236,43 @@ class Asked(Bench, unittest.TestCase):
         job = self.tune()
         self.assertEqual([r.get("error") for r in job["runs"]][1:4], ["spec 0: refused", "it changes the model's output, so its speed does not compare", None])
         self.assertEqual((job["verdict"]["value"], len(job["runs"]), job["total"]), (12, 12, 12))
+
+    def test_the_experts_of_each_run_are_told(self):
+        runs = json.loads((self.dir / "runs").read_text())
+        self.measured({**runs, "experts": {"base": {"expert_slots": "798", "spill_experts": "20"}, "--spec 12": {"expert_slots": "672", "spill_experts": "146"}, "--spec 0": {}}})
+        got = {(r["key"], r["value"]): r["experts"] for r in self.tune()["runs"]}
+        self.assertEqual([got[None, None], got["spec", 12], got["spec", 0]], [{"vram": 798, "ssd": 20}, {"vram": 672, "ssd": 146}, {}])
+
+    def test_no_verdict_says_what_it_was(self):
+        flat, slow = [[556, 1442, 476]] * 3, [[344, 383, 337]] * 3
+        others = ("--spec 0", "--spec 4", "--suffix-draft 0", "--suffix-draft 6")
+        self.measured({"base": flat, **{k: slow for k in others}, "--spec 12": [[590, 1948, 420]] * 3})
+        job = self.tune()
+        self.assertEqual((job["phase"], job["verdict"], job["compared"], job["total"]), ("done", None, True, 12))
+        self.assertEqual([(m["key"], m["value"]) for m in job["mixed"]], [("spec", 12)])
+        self.assertEqual({t: (c["clear"], c["change"] > 0) for t, c in job["mixed"][0]["changes"].items()}, {"conv": (False, True), "struct": (True, True), "prose": (True, False)})
+        self.measured({"base": flat, **{k: ["refused"] for k in (*others, "--spec 12")}})
+        job = self.tune()
+        self.assertEqual((job["phase"], job["verdict"], job["compared"], job["mixed"], len(job["runs"])), ("done", None, False, [], 7))
+
+    def test_a_result_of_other_settings_is_told(self):
+        tuner = Tuner(self.router, Fit(self.router, self.cli()))
+        tuner.answer({"model": "one"})
+        self.end(tuner)
+        self.assertEqual((tuner.answer({})["job"]["changed"], tuner.job.verdict["value"]), (False, 12))
+        kept = self.path.read_text()
+        config = json.loads(kept)
+        config["models"][1]["spec"] = 3                 # another model's
+        self.path.write_text(json.dumps(config))
+        self.assertFalse(tuner.answer({})["job"]["changed"])
+        config["models"][0]["spec"] = 12
+        self.path.write_text(json.dumps(config))
+        self.assertTrue(tuner.answer({})["job"]["changed"])
+        del config["models"][0]
+        self.path.write_text(json.dumps(config))
+        self.assertTrue(tuner.answer({})["job"]["changed"])
+        self.path.write_text(kept)
+        self.assertFalse(tuner.answer({})["job"]["changed"])
 
     def test_the_present_settings_have_to_run(self):
         self.measured({"base": ["not enough VRAM"]})
@@ -333,6 +375,17 @@ class Held(Bench, Base):
             job = self.end(self.tuner)
         self.assertEqual(job["phase"], "failed")
         self.assertIn("time limit", job["error"])
+        self.assert_free(["A"])
+
+    def test_runs_too_slow_for_the_hour_end_after_the_first(self):
+        self.chat("A")
+        with mock.patch("serve.tune.TOTAL_S", 10):
+            self.start()
+            time.sleep(1)                               # 14 runs of it are more than 10 s
+            self.wait.unlink()
+            job = self.end(self.tuner)
+        self.assertEqual((job["phase"], len(self.ran()), len(job["runs"])), ("failed", 1, 1))
+        self.assertIn("its 14 runs would take longer than the hour they may", job["error"])
         self.assert_free(["A"])
 
     def test_a_pause_before_and_one_during(self):
@@ -498,8 +551,24 @@ class Routes(Bench, unittest.TestCase):
         self.end(self.tuner)
         self.assertEqual(self.post("/api/tune", {})[1]["job"]["phase"], "stopped")
         self.assertEqual(self.post("/api/tune", {"stop": True})[0], 409)
+        self.assertFalse(self.post("/api/tune", {})[1]["job"]["changed"])
         for bad in ({"model": "one", "spec": 12}, {"model": "/etc/passwd"}, {"model": ["one"]}):
             self.assertEqual(self.post("/api/tune", bad)[0], 400)
+
+    def test_a_config_broken_meanwhile_hides_neither_the_run_nor_its_stop(self):
+        self.start()
+        self.wait.touch()
+        self.post("/api/tune", {"model": "one"})
+        text = self.path.read_text()
+        self.path.write_text(text[:-3])
+        code, out = self.post("/api/tune", {})
+        self.assertEqual((code, out["models"], out["job"]["model"], out["job"]["phase"] in ("starting", "measuring")), (200, [], "one", True))
+        self.assertIn("not valid JSON", out["error"])
+        self.assertTrue(self.post("/api/tune", {"stop": True})[1]["job"]["stopping"])
+        self.assertEqual(self.end(self.tuner)["phase"], "stopped")
+        self.path.write_text(text)
+        out = self.post("/api/tune", {})[1]
+        self.assertEqual((out["models"], "error" in out, out["job"]["changed"]), (["one", "two.basalt"], False, False))
 
     def test_others_do_not(self):
         self.start(allowed_hosts=["*"])

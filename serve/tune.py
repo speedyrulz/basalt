@@ -23,11 +23,12 @@ from serve.engine.flags import flag_value
 from serve.engine.modelfile import ModelFile
 from serve.fit import Fit
 from serve.start_models import plan_words
-from serve.tune_pick import CANDIDATES, MARGINS, candidates, compare, gain, leader, order
+from serve.tune_pick import CANDIDATES, MARGINS, candidates, compare, gain, leader, mixed, order
 
 OWNER, REASON = "an auto-tune", "it measures drafting settings, which takes about 5 minutes and longer for a big model"
 RUN_S, TOTAL_S = 900, 3600              # what one run with its load, and all of them, may take
 POLL_S = 0.25                           # how soon a run ends after Stop or with the server
+EXPERTS = {"vram": "expert_slots", "ssd": "spill_experts"}      # where the engine put a model's experts: its words for the counts
 STARTING, MEASURING, RESTORING = "starting", "measuring", "restoring"
 DONE, FAILED, STOPPED = "done", "failed", "stopped"
 # what would write over the server's own files: the learned experts, the conversations on disk, its traces and dumps
@@ -42,11 +43,14 @@ class Stopped(Exception):
 
 
 class Tune:
-    def __init__(self, model: str, cmd: list[str], now: dict, tried: list[tuple]):
+    def __init__(self, model: str, cmd: list[str], now: dict, tried: list[tuple], entry: list[str] | None):
         self.model, self.cmd, self.now, self.tried = model, cmd, now, tried
+        self.entry = entry                              # what the config gave the model, to tell a later change of it
         self.phase, self.error, self.restore_error, self.verdict = STARTING, None, None, None
         self.since, self.running_now, self.power = time.time(), None, []
         self.lossy: list = []                           # the present settings' flags that change the output: every run has the same
+        self.compared = False                           # whether a setting other than the present one ran twice
+        self.mixed: list[dict] = []                     # without a verdict: the settings that won on one test and lost on another
         self.runs: list[dict] = []                      # in the order they ran; a failed one has an "error" and no rates
         self.total = len(order(tried)) + 2
         self.stop = threading.Event()
@@ -73,7 +77,10 @@ class Tuner:
     def answer(self, req: dict) -> dict:
         """{} tells the models that can be tuned and how the run goes, {"model": NAME} starts one, {"stop": true} ends it."""
         if req == {}:
-            return {"models": self.fit._listed()[1], "job": self.status()}
+            try:
+                return {"models": self.fit._listed()[1], "job": self.status(changed=True)}
+            except ValueError as e:                     # a config file with an error hides no run, nor its Stop
+                return {"models": [], "error": str(e), "job": self.status()}
         if set(req) == {"model"}:
             return self.start(req)
         if set(req) == {"stop"} and req["stop"] is True:
@@ -109,14 +116,24 @@ class Tuner:
         if self.thread is not None:
             self.thread.join(timeout=60)
 
-    def status(self) -> dict | None:
+    def status(self, changed: bool = False) -> dict | None:
+        """The job for the page; with `changed` also whether the model's entry is no longer the one that was measured."""
         job = self.job
         if job is None:
             return None
-        return {"model": job.model, "phase": job.phase, "since": int(job.since), "total": job.total, "current": job.running_now,
+        return {**({"changed": self._entry(job.model) != job.entry} if changed else {}),
+                "model": job.model, "phase": job.phase, "since": int(job.since), "total": job.total, "current": job.running_now,
                 "left_s": job.left_s() if job.phase == MEASURING else None, "stopping": job.stop.is_set() and job.running,
-                "now": job.now, "power": job.power, "runs": list(job.runs), "verdict": job.verdict, "error": job.error,
-                "restore_error": job.restore_error}
+                "now": job.now, "power": job.power, "runs": list(job.runs), "verdict": job.verdict,
+                "compared": job.compared, "mixed": job.mixed, "error": job.error, "restore_error": job.restore_error}
+
+    def _entry(self, name: str) -> list[str] | None:
+        """What the config and the command line give the model `name`, as the benchmark takes it; None when there is no such entry."""
+        text, names, _ = self.fit._listed()
+        if name not in names:
+            return None
+        a, _, file, cli = self.fit._settings(text)[names.index(name)]
+        return bench_words(a, plan_words(a, file + cli))
 
     def _job(self, req: dict) -> Tune:
         """The checked run: its benchmark command and the settings it tries."""
@@ -140,7 +157,7 @@ class Tuner:
         where = bench_words(a, [])                      # what follows "--" is the engine's, also where basalt-bench has an option of the name
         cmd = [str(bench), *where, "--engine", str(Path(a.engine_bin).resolve()), "-t", ",".join(MARGINS), "-o", "json", "--seed", "1",
                "--no-windows", "--", *bench_words(a, kept)[len(where):]]
-        return Tune(req["model"], cmd, now, tried)
+        return Tune(req["model"], cmd, now, tried, self._entry(req["model"]))
 
     def _run(self, job: Tune, hold) -> None:
         print(f"[server] auto-tune of {job.model}: {len(job.tried)} drafting settings, {job.total} runs at most", flush=True)
@@ -177,18 +194,25 @@ class Tuner:
                     continue
                 self._one(job, hold, setting, env, limit)
             tried = {s: job.rates(s) for s in job.tried if len(job.rates(s)) == 2}
+            job.compared = bool(tried)
             best = leader(job.rates(None), tried)
             if best is None:
                 job.total = len(job.runs)
-                return
-            for setting in (best, None):                # a third run of both decides
-                self._one(job, hold, setting, env, limit)
-        if len(job.rates(best)) == 3 and gain(changes := compare(job.rates(None), job.rates(best))):
-            job.verdict = {"key": best[0], "value": best[1], "changes": changes}
+            else:
+                for setting in (best, None):            # a third run of both decides
+                    self._one(job, hold, setting, env, limit)
+        changes = {s: compare(job.rates(None), job.rates(s)) for s in tried}
+        if best is not None and len(job.rates(best)) == 3 and gain(changes[best]):
+            job.verdict = {"key": best[0], "value": best[1], "changes": changes[best]}
+        else:
+            job.mixed = [{"key": s[0], "value": s[1], "changes": c} for s, c in changes.items() if mixed(c)]
 
     def _one(self, job: Tune, hold, setting, env: dict, limit: float) -> None:
         """One run of basalt-bench with `setting` (None: the present settings), which have to work; another setting that fails is noted."""
         key, value = setting or (None, None)
+        if job.runs and job.left_s() > limit - time.monotonic():        # else the server would be held for nothing
+            raise RuntimeError(f"its {job.total} runs would take longer than the hour they may: one takes about "
+                               f"{sum(r['seconds'] for r in job.runs) / len(job.runs) / 60:.0f} minutes")
         job.running_now = {"key": key, "value": value}
         row, began = {"key": key, "value": value}, time.monotonic()
         try:
@@ -201,6 +225,7 @@ class Tuner:
             if setting is None:
                 job.lossy = got["lossy"]
             row.update(got["rates"] if got["lossy"] == job.lossy else {"error": "it changes the model's output, so its speed does not compare"})
+            row["experts"] = got["experts"]
             if got["power"] and got["power"] not in job.power:
                 job.power.append(got["power"])
         row["seconds"] = round(time.monotonic() - began, 1)
@@ -210,7 +235,7 @@ class Tuner:
             hold.reason = f"it measures drafting settings, about {left} more minute{'s' if left > 1 else ''}"
 
     def _bench(self, job: Tune, cmd: list[str], env: dict, limit: float) -> dict:
-        """{"rates", "power", "lossy"} of a run; ValueError with the benchmark's reason when it fails."""
+        """{"rates", "experts", "power", "lossy"} of a run; ValueError with the benchmark's reason when it fails."""
         proc = lifeline.popen_tree(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env)
         try:
             while True:
@@ -236,5 +261,8 @@ class Tuner:
         if proc.returncode != 0 or not rates or min(rates.values()) <= 0:
             lines = [ln.strip() for ln in err.splitlines() if ln.strip()]
             why = next((ln.split("error: ", 1)[1] for ln in reversed(lines) if "error: " in ln), lines[-1] if lines else "")
+            why = why.partition(" (engine log: ")[0]    # the log goes with this run's folder
             raise ValueError(why or f"basalt-bench ended with exit code {proc.returncode} and no result")
-        return {"rates": rates, "power": report.get("power_limit"), "lossy": report.get("lossy")}
+        info = report.get("engine_info") or {}
+        experts = {place: int(info[word]) for place, word in EXPERTS.items() if word in info}
+        return {"rates": rates, "experts": experts, "power": report.get("power_limit"), "lossy": report.get("lossy")}

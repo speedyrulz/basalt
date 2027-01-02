@@ -4,6 +4,10 @@ The margins come from repeated runs of one configuration on an RTX 5090 (Qwen4-3
 conversation moved by 11%, structured output by 3% and prose by 6%; a smaller difference than the margin is noise. One run in ten
 also lost a quarter of its prose speed to a stall of the host. So one slow run never decides: the best of two runs counts, and
 with three the middle one.
+
+Those runs had every expert in VRAM and pinned there (--expert-cache 10240 --adapt-swaps 0). An auto-tune runs the entry's own
+settings, where each start places the experts anew and spec changes the room for them: a model with experts in RAM may vary by more
+than the margins, so the experts of every run are shown beside its speeds.
 """
 from __future__ import annotations
 
@@ -50,6 +54,12 @@ def gain(changes: dict[str, dict]) -> float:
     """The product of the clear gains; 0 when there is none or a test got clearly slower."""
     clear = [c["change"] for c in changes.values() if c["clear"]]
     return prod(1 + c for c in clear) if clear and min(clear) > 0 else 0
+
+
+def mixed(changes: dict[str, dict]) -> bool:
+    """Whether one test got clearly faster and another clearly slower."""
+    clear = [c["change"] for c in changes.values() if c["clear"]]
+    return bool(clear) and min(clear) < 0 < max(clear)
 
 
 def leader(base: list[dict], tried: dict[tuple, list[dict]]) -> tuple | None:
