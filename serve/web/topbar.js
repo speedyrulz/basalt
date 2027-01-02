@@ -44,7 +44,7 @@ const OWN_KEYS = 'input, textarea, select, [contenteditable], .top, #chat, .chat
 
 /* ---- a redraw that replaces elements: the focused control's successor, the one with the same key, takes the focus over. `scroll`:
    it may be scrolled into view ---- */
-const FOCUS_KEYS = ["k", "t", "id", "open", "th", "tl", "wk"];
+const FOCUS_KEYS = ["k", "t", "id", "open", "th", "tl", "wk", "sp"];
 function keepFocus(el, write, scroll = false) {
   const f = document.activeElement, key = f && el.contains(f) ? FOCUS_KEYS.find(k => f.dataset[k] != null) : null;
   write();
