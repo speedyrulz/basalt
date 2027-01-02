@@ -359,7 +359,7 @@ class Held(Bench, Base):
             self.tuner.answer({"model": "one"})
         for what in (r.unload(a), r.sleep_model(a), r.sleep_control()):
             self.assertEqual(str(what), "busy")
-            self.assertIn("held by an auto-tune: it measures drafting settings, which takes about 5 minutes", what.reason)
+            self.assertIn("held by an auto-tune: it measures drafting settings, which takes 5 to 10 minutes", what.reason)
         with self.assertRaisesRegex(ModelBusy, "held by an auto-tune"):
             r.hold_model(a, "x", "y")
         self.assertEqual([p for p in pids if gone(p)], [])

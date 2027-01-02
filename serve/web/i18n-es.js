@@ -387,7 +387,7 @@ window.BASALT_LOCALES.es = {
   "fit.close": "Cerrar",
   "tune.title": "Ajuste automático",
   "tune.about": "Mide en este equipo algunos ajustes de borradores de un modelo y sugiere el más rápido. No se guarda nada.",
-  "tune.warn": "Para ello se descarga de la memoria todo lo cargado y después se vuelve a cargar. Las solicitudes nuevas esperan: normalmente unos 5 minutos, más con un modelo grande.",
+  "tune.warn": "Para ello se descarga de la memoria todo lo cargado y después se vuelve a cargar. Las solicitudes nuevas esperan: normalmente entre 5 y 10 minutos, más con un modelo grande.",
   "tune.start": "Iniciar",
   "tune.stop": "Detener",
   "tune.starting": "Descargando lo que está cargado",

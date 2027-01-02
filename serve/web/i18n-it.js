@@ -387,7 +387,7 @@ window.BASALT_LOCALES.it = {
   "fit.close": "Chiudi",
   "tune.title": "Regolazione automatica",
   "tune.about": "Misura su questa macchina alcune impostazioni di bozza di un modello e suggerisce la più veloce. Non viene salvato nulla.",
-  "tune.warn": "Per farlo, tutto ciò che è caricato viene scaricato dalla memoria e poi ricaricato. Le nuove richieste aspettano: di solito circa 5 minuti, di più con un modello grande.",
+  "tune.warn": "Per farlo, tutto ciò che è caricato viene scaricato dalla memoria e poi ricaricato. Le nuove richieste aspettano: di solito da 5 a 10 minuti, di più con un modello grande.",
   "tune.start": "Avvia",
   "tune.stop": "Ferma",
   "tune.starting": "Scaricamento di ciò che è caricato",

@@ -387,7 +387,7 @@ window.BASALT_LOCALES.fr = {
   "fit.close": "Fermer",
   "tune.title": "Réglage automatique",
   "tune.about": "Mesure sur cette machine quelques réglages d'ébauche d'un modèle et suggère le plus rapide. Rien n'est enregistré.",
-  "tune.warn": "Tout ce qui est chargé est déchargé pour cela, puis rechargé. Les nouvelles requêtes attendent : environ 5 minutes d'habitude, plus longtemps pour un grand modèle.",
+  "tune.warn": "Tout ce qui est chargé est déchargé pour cela, puis rechargé. Les nouvelles requêtes attendent : 5 à 10 minutes d'habitude, plus longtemps pour un grand modèle.",
   "tune.start": "Démarrer",
   "tune.stop": "Arrêter",
   "tune.starting": "Déchargement de ce qui est chargé",

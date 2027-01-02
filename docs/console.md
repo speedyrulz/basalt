@@ -209,7 +209,7 @@ suggested, and Review change opens it in the [config editor](#the-config-editor)
 - **Experts:** those ten runs had every expert pinned in VRAM. An auto-tune runs your entry as it is, and `spec` changes how much VRAM is
   left for experts, so a model with experts in RAM may vary by more than these limits, and a gain may come from the placement. The
   table shows the experts in VRAM and on the SSD where they differ between the runs.
-- **The server is held meanwhile,** about 5 minutes with a model that loads in seconds, an hour at most. Everything loaded is ended, parked
+- **The server is held meanwhile,** 5 to 10 minutes with a model that loads in seconds, an hour at most. Everything loaded is ended, parked
   models too, and what was loaded is loaded again before the waiting requests go on. It does not start while a request runs or the
   server is paused. Closing the page does not stop it; Stop does, and so does the end of the server.
 - **Not touched:** the learned expert profile (`expert-profile-save`), conversations on disk, totals and the results of Benchmark.

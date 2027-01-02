@@ -25,7 +25,7 @@ from serve.fit import LIMIT_S, Fit
 from serve.start_models import plan_words
 from serve.tune_pick import CANDIDATES, MARGINS, candidates, compare, gain, leader, mixed, order
 
-OWNER, REASON = "an auto-tune", "it measures drafting settings, which takes about 5 minutes and longer for a big model"
+OWNER, REASON = "an auto-tune", "it measures drafting settings, which takes 5 to 10 minutes and longer for a big model"
 RUN_S, TOTAL_S = 900, 3600              # what one run with its load, and all of them, may take
 POLL_S = 0.25                           # how soon a run ends after Stop or with the server
 EXPERTS = {"vram": "expert_slots", "ssd": "spill_experts"}      # where the engine put a model's experts: its words for the counts
