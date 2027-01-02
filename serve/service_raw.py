@@ -9,10 +9,11 @@ from pathlib import Path
 from typing import Iterator
 
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
+from serve.engine.slots import priority_of
 from serve.prompt import PromptText
 from serve.util.text import Detokenizer, StopMatcher, stop_strings
-from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, QUEUE_BEAT_S, RATE_SAMPLES, done_line, pass_effective,
-                                prompt_tokens_seen, request_timings)
+from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, RATE_SAMPLES, done_line, pass_effective, prompt_tokens_seen,
+                                request_timings)
 
 
 class ServiceRaw:
@@ -20,14 +21,18 @@ class ServiceRaw:
 
 
     def run_raw(self, text, max_new, sampling, cancel, session=None, live=None,
-                pin_session=False, generated=None) -> Iterator[tuple[str, object]]:
+                pin_session=False, generated=None, keep_embeddings=False) -> Iterator[tuple[str, object]]:
         """The raw-completion path (/v1/completions, /api/v1/generate): `text` is the model's prompt as sent -
         no template, no thinking, no tool parsing; what the model writes is what the client gets.  Yields
         ("piece", str) per decoded piece, ("ping", None) as heartbeat, ("done", {...}) last (finish,
         completion_tokens, prompt_tokens, reused, timings).  `text` may be a PromptText (the engine tokenizes)
         or a list of ids.  The server's sampling defaults fill the fields the request leaves out, as on the chat path.
         `generated`, when a list, collects the reply's token ids (the stop token excluded) as they are generated -
-        the streaming session continues its context with them."""
+        the streaming session continues its context with them. `keep_embeddings` leaves the embeddings file in
+        place for a streaming session that will reuse it; the session owner removes it when the session ends."""
+        max_new = self.output_cap(max_new)
+        if isinstance(text, PromptText):
+            text.max_new = max_new
         sampling = self.with_defaults(sampling)
         par = bool(getattr(self.engine, "batch", 0))
         st = {} if par else self.status
@@ -50,52 +55,19 @@ class ServiceRaw:
             self.status["queued"] += 1
             if not par:
                 self.waiting[id(wait_key)] = {"api": "completions", "model": self.model,
-                                              "prompt_tokens": len(ids), "started": time.time()}
+                                              "prompt_tokens": len(ids), "started": time.time(),
+                                              "priority": priority_of(sampling)}
         try:
-            try:
-                open_gate = yield from self._vram_gate(cancel)
-            except BaseException:
-                with self.status_lock:
-                    self.status["queued"] -= 1
-                    self.waiting.pop(id(wait_key), None)
-                raise
-            if not open_gate:
-                with self.status_lock:
-                    self.status["queued"] -= 1
-                    self.waiting.pop(id(wait_key), None)
+            turn = contextlib.ExitStack()
+            if not (yield from self._wait_turn(cancel, wait_key, turn, priority_of(sampling))):    # cancelled while queued
                 yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
                                "prompt_tokens": len(ids)}
                 return
-            turn = contextlib.ExitStack()
-            if not par:
-                got = False
-                try:
-                    while not got and not cancel.is_set():
-                        got = self.fifo.acquire(timeout=QUEUE_BEAT_S)
-                        if got:
-                            turn.callback(self.fifo.release)
-                        elif cancel.is_set():
-                            break
-                        else:
-                            yield "ping", None
-                except BaseException:
-                    with self.status_lock:
-                        self.status["queued"] -= 1
-                        self.waiting.pop(id(wait_key), None)
-                    raise
-                if not got or cancel.is_set():
-                    turn.close()                        # cancellation may win while the FIFO is acquired
-                    with self.status_lock:
-                        self.status["queued"] -= 1
-                        self.waiting.pop(id(wait_key), None)
-                    yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
-                                   "prompt_tokens": len(ids)}
-                    return
             with turn:
                 if hasattr(self.engine, "request_lines"):
                     turn.enter_context(self.engine.request_lines())
                 try:
-                    self._start_request(st, rate, par, wait_key, path, ids, max_new, api="completions")
+                    self._start_request(st, rate, par, wait_key, path, ids, max_new, priority_of(sampling), api="completions")
                     try:
                         with (self.fifo if par else contextlib.nullcontext()):
                             self.ensure_loaded()
@@ -236,6 +208,7 @@ class ServiceRaw:
                                 reused0=reused0, prompt_ms0=prompt_ms0, arrived=arrived,
                                 admitted=stamps.get("admitted"), kv_refused=kv_refused,
                             )
+                        self.accounting.daily.running.end(id(st))
                         st["busy"] = False
                         st.pop("tail", None)
                         if par:
@@ -246,7 +219,7 @@ class ServiceRaw:
                                 self.status.update(busy=False)
                                 self.status.pop("tail", None)
         finally:
-            if emb:
+            if emb and not keep_embeddings:
                 Path(emb).unlink(missing_ok=True)
         if stops is not None and stops.hit is None and stops.held:
             yield "piece", stops.flush()                # the held tail was not a stop string

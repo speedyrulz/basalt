@@ -69,7 +69,7 @@ setups use (never above `maxContext`; a card that holds less takes less). An ent
 | Model | `--kv` | Parallel slots | Cards by default | `gpu-mode peer` | `gpu-mode split` | `gpu-mode tensor` |
 | --- | --- | --- | --- | --- | --- | --- |
 | [Qwen3.8-Flash-Next](qwen38-flash-next.md) | fp16 (default), int8, nvfp4, k8v4, k8v5 | yes; each slot drafts | the main card alone | up to 4 cards: experts and prompt layers | up to 8 cards | refused |
-| [DeepSeek-V4.1-Flash](deepseek41.md) | fp8 (default: FP8 window, FP4 compressed rows), fp16 | yes; each slot drafts | the main card alone | up to 5 cards: experts | 2 cards | refused |
+| [DeepSeek-V4.1-Flash](deepseek41.md) | fp8 (default: FP8 window, FP4 compressed rows), fp16 | yes; each slot drafts | the main card alone | up to 9 cards: experts | 2 cards | refused |
 | [Qwen3.8-27B](qwen38-27b.md) | fp16 (default), int8, nvfp4, k8v5 | yes; each slot drafts | the main card alone | 2 cards: the last layers of long prompts | up to 8 cards | refused |
 | [Qwen4-35B-A3B](qwen4-35b-a3b.md) | fp16 (default), int8 (recommended), nvfp4; k8v4 and k8v5 are accepted and not measured | yes; each slot drafts; up to 64 (`--max-running`, default 1) | the main card alone; on a 16 GB card the experts it cannot hold in RAM | as Flash-Next (up to 4 cards) | as Flash-Next (up to 8 cards) | 2 cards |
 | [Qwen3.6-35B-A3B](qwen36-35b-a3b.md) | fp16 (default), int8, nvfp4, k8v5 | yes; each slot drafts | the main card alone | refused (one card) | refused (one card) | refused (one card) |

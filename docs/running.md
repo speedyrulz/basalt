@@ -24,7 +24,7 @@ page's port, not the API's.
 ## Concurrent requests
 
 A model of several slots runs one request at a time unless `--max-running N` (config `"max-running"`) asks for more, up to its most slots (64): vLLM's `max_num_seqs`.
-A request waits, in arrival order, until the KV pool backs its prompt. `--kv-pool` (config `"kv-pool"`) sets how much of that pool is held from start:
+A request waits, by [priority](#request-priority), then in arrival order, until the KV pool backs its prompt. `--kv-pool` (config `"kv-pool"`) sets how much of that pool is held from start:
 
 | Setting | Held from start | VRAM cost | Choose it for |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@ A request waits, in arrival order, until the KV pool backs its prompt. `--kv-poo
 
 <details><summary>How the KV pool is sized</summary>
 
-- **Slots:** `--max-running 1` is the same as leaving it out. It makes the N slots from its KV pool while the pool still holds one conversation of the whole `--max-context`, on one card or several alike, and admits a request when the pool backs its prompt; further requests wait in arrival order. A start pays for the N it is given: the batch windows and the slots' shared buffers are sized for N slots' rows, so 8 slots reserve less than 64 and one slot reserves least (the start log's expert cache or KV pool line is larger by what that leaves).
+- **Slots:** `--max-running 1` is the same as leaving it out. It makes the N slots from its KV pool while the pool still holds one conversation of the whole `--max-context`, on one card or several alike, and admits a request when the pool backs its prompt; further requests wait by [priority](#request-priority), then in arrival order. A start pays for the N it is given: the batch windows and the slots' shared buffers are sized for N slots' rows, so 8 slots reserve less than 64 and one slot reserves least (the start log's expert cache or KV pool line is larger by what that leaves).
 - **Long and short requests:** One long agent session can hold most of the pool while short requests run beside it, and a lone request reaches the whole context as a single slot does; the start log's `KV pool` line states the pool's size and the positions it holds.
 - **What is held from start:** `--kv-pool` (config `"kv-pool"`) sets how much of the pool is held from start. `on` (the default) grows and shrinks the pool with its conversations. `--kv-pool N` (a count of tokens: `300000`, `300k` or `1M`; k is x1000, M is x1000000) allocates the KV of N tokens at start and holds it until exit, a floor: above N the pool grows and shrinks as with `on`, never below N. `--kv-pool full` holds everything the pool could need, `--max-running` x `--max-context`, all allocated at start and never trimmed: no slot waits for room or parks, at N times the KV, and the process's VRAM stays flat.
 - **What a floor costs:** A floor held from start is VRAM the expert tier does not get: a small one fits the room the tier leaves for prompts and caches and changes nothing else, a larger one makes the tier smaller (the start log says by how much). Qwen4 and Qwen3.8-Flash-Next hold the floor at the end of the start, once the expert cache is placed: a floor that fits the VRAM left free beside the cache changes nothing else, a larger one takes the cache's last slots, as the conversations it stands for would (the start log says how many), and one that does not fit is refused there.
@@ -74,7 +74,8 @@ moves the conversation it displaces to RAM, one at a time, if free RAM stays abo
 (default 2560) and `--ram-reserve-mib`. The conversation's
 next turn resumes from it.
 
-A park the RAM tier has no room for sheds parked conversations first, the ones the eviction policy picks, until its own physical-RAM
+A park short of physical RAM first gives back the pages of the mapped experts view, which Windows does not count as free.
+A park the RAM tier still has no room for sheds parked conversations, the ones the eviction policy picks, until its own physical-RAM
 check passes; it is refused only when even an empty tier leaves too little free. The same shed serves an idle slot's conversation
 leaving VRAM. A conversation written to the disk tier is preferred over shedding a park in RAM.
 
@@ -97,6 +98,7 @@ the client sends back unchanged continues them even when the model wrote it in o
 With several slots, a request that names its session goes to the slot that session's conversation sits in, so the next turn continues the K/V already there.
 With `--max-running` above 1, agents cycling through more conversations than slots may have to read most of a displaced conversation again.
 If RAM permits, give displaced conversations a [RAM budget](configuration/index.md#conversation-cache) with `--conversation-cache-mib` (default 0, off).
+The server warns at startup when more than one conversation runs and the cache is off.
 
 The session is the first of these that is set:
 
@@ -110,13 +112,16 @@ The session is the first of these that is set:
 8. `x-grok-conv-id`
 9. `x-grok-session-id`
 10. the request body's `session_id`
+11. the Codex header `thread-id`
+12. the Codex header `session-id`
 
 <details><summary>How a slot is picked</summary>
 
-- **No session:** A request with none picks a slot by the longest shared prefix, then the least recently used; a conversation more than twice as long as that prefix keeps its slot while another one the request may take, the session's own included, is empty, or holds next to nothing beyond the prefix and taking it costs far less. A request without a session that takes an owned slot clears its previous session binding.
+- **No session:** A request with none picks a slot by the longest shared prefix, then the least recently used; a conversation more than twice as long as that prefix keeps its slot while another one the request may take, the session's own included, is empty, or holds next to nothing beyond the prefix and taking it costs far less. A request without a session that takes an owned slot clears its previous session binding. Rather than replace a much longer unowned conversation, a sessionless request can reclaim a slot holding fewer than 1,024 tokens from an older session that is entirely idle.
 - **Text turns:** A text turn that omits the previous reply's thinking still prefers its session's slot when it keeps the latest turn checkpoint. Sharing only the system prompt does not suffice.
 - **Several slots:** A session may hold several slots: a client may send one session id for a session and its parallel subagents (Claude Code's `x-claude-code-session-id`, OpenCode's `X-Session-Id` and `x-session-affinity`, which name the parent session), and each conversation keeps the slot its K/V is in. A request that continues none of the session's own slots takes an unowned one first (but see the rule for a much longer conversation above), then an empty idle slot before displacing one of its own conversations.
 - **Parallel agents:** If a parallel agent shares only a short prefix with a long conversation, it can take a shorter slot from an older session that is entirely idle and has another slot left.
+- **All slots owned:** When all slots are idle and owned, a new session may take an older session's slot if its shared start covers less than half of both its prompt and the matching conversation. The older slot may hold up to the length of the shared start more tokens than the matching conversation.
 
 </details>
 
@@ -127,6 +132,42 @@ while the slots keep decoding. A short request that arrives meanwhile goes first
 When the card has free memory for the read's buffers, the read keeps them outside the expert cache, which leaves the
 decoding slots' experts where they are, so it does not change their replies. On a card without that room the read
 borrows the cache's last slots, and a reply decoding beside it can then differ by near-ties.
+
+### Request priority
+
+`priority` in the request body decides who goes first when requests wait. It is an integer, 0 by default. The lower number goes
+first, as in vLLM, and requests with the same number go in arrival order. Every generating endpoint takes it, and a
+[named API key](configuration/api-keys.md#priority) limits how urgent its requests can be. The order holds in the server's queue,
+for a slot, for KV room and for the turn to read a prompt. A much shorter prompt can still be read before a longer one with the
+same number. The next engine pass of a reply that has already started goes before new requests with the same number.
+
+- Priority does not stop a request that generates. When the KV pool is full, the engine can still pause the newest running
+  requests, whatever their priority.
+- Pictures and videos are encoded as if `priority` were 0.
+- A long prompt read gives way to a request with a lower number once that request has a free slot. The model and its placement
+  must [read in chunks](architecture/continuous.md#reading-beside-decode-windows): some models with part of the experts in RAM
+  read a prompt to its end when no slot generates. It gives way at the end of a chunk, and a model can read large ones while no
+  slot generates: Qwen4-35B-A3B up to 65,536 tokens, so a shorter prompt is read whole.
+  When other conversations leave too little free VRAM for that, it reads the whole prompt without giving way.
+- A reply can take several engine passes, for example when its thinking budget ends the first one. Between two passes, no new
+  request takes its slot unless that request has a lower number. If the client stops reading the stream there, the slot is free
+  again after 10 seconds.
+- Under a constant stream of requests with a lower number, the others can wait without limit. `--queue-timeout` (off by default)
+  can limit the wait.
+
+`--priority-slots N` (config `"priority-slots"`, 0 by default) keeps the last N slots for requests with a priority below 0. N must
+be smaller than `--max-running`.
+
+- A request with a priority below 0 takes a free kept slot first. When all of those are busy, it takes one of the others.
+- Every other request uses only the remaining slots, even when a kept slot is free or holds its conversation. So at most
+  `--max-running` minus N of them run at once.
+- If the start gets fewer slots than asked, at least one slot still takes every request.
+- With a replica on each card, both numbers count per card. N must be smaller than the smallest `--max-running`.
+
+For a chat beside background agents, start with `--max-running 2 --priority-slots 1`. The agents send no priority and share one
+slot; the other is free for the chat, as the [console's](console.md#the-chat) requests have priority -1. Without a kept slot, a chat
+message goes ahead of the waiting requests but still waits for a running one to end. Any client can send a negative number: a
+[named key](configuration/api-keys.md#priority) keeps an agent from it.
 
 ## The console log
 
@@ -218,13 +259,16 @@ the page always shows:
 
 Under it, the tabs (the number keys in order, `L` for the logs, or `#tab=req|stats|slots|hw|logs` in the address):
 
-- Requests: the queue (each waiting request's API, prompt tokens and wait) and the recent requests, one row each: time, id,
+- Requests: the queue (each waiting request's API, its [priority](#request-priority) when not 0, prompt tokens and wait; each
+  engine's most urgent first) and the recent requests. When requests wait only because the free slots are kept by
+  `--priority-slots`, the queue says how many are free. A recent request has one row: time, id,
   the model (several loaded) and slot (several slots), endpoint, duration, prompt tokens, the share from cache, prefill rate,
   time to first token, output tokens and rate, and with a drafter or routed experts, drafting and where the experts were served.
 - Stats: tokens per request, the last request, the best since the server started, the conversation cache (`conversation`:
   `parked`, `bytes`, `evictions`, `refused`, `restored`, `restored_ms`) and the totals (`totals`), including when counting began. Saved totals can span previous runs.
-- Slots: a card per slot with its current request, or for an idle slot its last one, its context and its drafting; past four
-  slots, compact rows. In `gpu-mode pool` a row per replica above them gives its GPU, live state, slots busy and decode rate.
+- Slots: a card per slot with its current request and its priority when not 0, or for an idle slot its last one, its context and
+  its drafting; past four slots, compact rows with the priority in the tooltip. A free slot kept by `--priority-slots` reads
+  `Reserved`. In `gpu-mode pool` a row per replica above them gives its GPU, live state, slots busy and decode rate.
   With no model loaded the cards stay, empty.
 - Hardware: each card's load, power, temperature, VRAM and PCIe traffic, and the CPU, RAM, disk reads, experts in VRAM, driver and
   uptime.
@@ -235,9 +279,9 @@ The engine's own figures, which the server asks for with `STATS` once the engine
 
 - `/metrics` `experts_map`: `total` experts, and for each sampled one `tier` (0 VRAM, 1 peer card, 2 RAM, 3 file),
   `routed` (decode lookups a second, 0 once nothing runs) and `recent` (its lookups, fading by 0.85 a second).
-- `/slots` per slot: `started` (epoch seconds), `path` (the endpoint) and `prompt_ms` (the read time) of the running request;
-  for its current or last request `accept_pos` (drafts accepted over offered by draft position) and `accept_hist` (tokens per
-  decode window, a sample a second over 60 s); for a model with routed experts `hit`: its windows' lookups split `vram`, `peer`
+- `/slots` per slot: `reserved` (kept by `--priority-slots`); `priority`, `started` (epoch seconds), `path` (the endpoint) and `prompt_ms`
+  (the read time) of the running request; for its current or last request `accept_pos` (drafts accepted over offered by draft
+  position) and `accept_hist` (tokens per decode window, a sample a second over 60 s); for a model with routed experts `hit`: its windows' lookups split `vram`, `peer`
   (experts a second card holds), `bus` (experts copied over a bus into a card) and `cpu`, with `lookups_s`, `peer_s`, `bus_s` and
   `ram_s` a second. `/metrics` counts the same split as `basalt_expert_lookups_total{tier=}` (`vram`, `peer`, `bus`, `ram`, `ssd`). A batch window several slots share
   counts its lookups for each of them; a model whose slots run through the stages of `gpu-mode split` counts none per slot.
@@ -265,7 +309,7 @@ can be published (a tunnel, `--host 0.0.0.0`) while the page stays on this PC. E
 
 | Answers on | Routes |
 | --- | --- |
-| the page's port only | the page, `/web/*`, the fonts, `/api-monitor`, `/status`; the page's data (`/api/state/stream`, `/api/logs`, `/api/logs/stream`, `/api/monitor`, `/api/monitor/clear`, `/api/pricing`, `/api/totals-reset`); the chat's routes (`/api/docs/*`, `/api/salty/*`) and the config editor's (`/api/config/*`); the model controls (`/load`, `/unload`, `/sleep`, `/wake`, `/pause`, `/v1/load`, `/v1/unload`, `/models/load`, `/models/unload`, `/v1/vram`, `/v1/trace`, `/v1/cache/clear`) |
+| the page's port only | the page, `/web/*`, the fonts, `/api-monitor`, `/model-catalog`, `/status`; the page's data (`/api/state/stream`, `/api/logs`, `/api/logs/stream`, `/api/monitor`, `/api/monitor/clear`, `/api/pricing`, `/api/totals-reset`, `/api/bench`, `/api/speeds`); the [named API keys](configuration/api-keys.md) (`/api/keys`, `/api/keys/create`, `/api/keys/revoke`); the chat's routes (`/api/docs/*`, `/api/salty/*`), the config editor's (`/api/config/*`), the memory check's (`/api/fit`), the auto-tune's (`/api/tune`) and the Models page's (`/api/model-catalog*`); the model controls (`/load`, `/unload`, `/sleep`, `/wake`, `/pause`, `/v1/load`, `/v1/unload`, `/models/load`, `/models/unload`, `/v1/vram`, `/v1/trace`, `/v1/cache/clear`) |
 | `--port` only | everything else: the rest of `/v1/*`, the Anthropic paths, Kobold, the tokenizer routes, `/metrics`, `/props`, `/slots` |
 | both | `/health`, `/api/health`, `/openapi.json`, `/docs`, `/redoc` |
 
@@ -297,13 +341,15 @@ on, the one kept is logged when a newer one replaces it. Its next turn may read 
 Off at 0. With a budget, conversations of at least 8,192 tokens are written to `conversations` in the model's cache folder when they leave
 RAM, a session, or at exit. All checkpoints in each saved conversation stay on disk until eviction. Files are bound to the model and settings
 they were made with, and checked by hash; a bad file is deleted, one that cannot be opened is kept. The folder is capped by the budget
-(least recently used first), and a write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
+(least recently used first by default, or by reuse value under `--conversation-cache-eviction value`), and a write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
 A model that goes to sleep writes its conversations first. At exit the conversations in RAM are written from there, whatever
-`conversation-cache-disk-queue-mib` is; when the budget cannot hold them all, the latest are kept.
+`conversation-cache-disk-queue-mib` is (under `conversation-cache-park-mode` `image`, only those that fit in that queue); when the
+budget cannot hold them all, the latest are kept, or under `--conversation-cache-eviction value` the highest scores.
 
 The disk budget and the write queue have separate limits. `--conversation-cache-disk-queue-mib` (default 4096)
 caps the RAM held by all queued snapshots, including the one being written. A whole snapshot must fit in the
-queue and in free RAM above the guard. The writer releases that RAM after the write. For example, a million
+queue. The part it does not share with the session must also fit in free RAM above the guard. The writer releases that
+RAM after the write. For example, a million
 Qwen4-35B-A3B tokens with int8 KV take about 12 GiB. A queue of 16384 MiB can hold one such snapshot if enough
 RAM and disk space are available. The limit reserves no memory.
 
@@ -336,6 +382,14 @@ RAM copy of the experts stay (a dense model has no cache to give back first: the
 free RAM with 8 GiB to spare. `--idle-unload` ends the process instead. With several models loaded at once, each sleeps or
 unloads after its own idle time.
 
+If a wake reports `CUresult 100`, the driver could not see a device during restore. Basalt ends
+that engine and starts a fresh process. If the new starts still see zero GPUs, requests to that engine
+fail promptly for 15 seconds. The next request after that interval can trigger another start.
+Compare GPU access inside the container with the host. If only the container has lost access,
+[NVIDIA's troubleshooting guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/troubleshooting.html)
+describes why recreating it may be necessary. To avoid checkpoint restore while still releasing
+VRAM, set `--idle-sleep 0` and use `--idle-unload`. The next request pays the cold load time.
+
 For a desktop that must release VRAM even when RAM is full, set both timers.
 For example, `--idle-sleep 300 --idle-unload 600` tries to sleep at five minutes
 and unloads at ten minutes of uninterrupted inactivity, even if sleep succeeded.
@@ -350,6 +404,12 @@ Send an empty JSON object (`{}`) to hold every loaded model (a model name sleeps
 same-origin/trusted-origin checks as `/load`. `/sleep` checkpoints the current model through the same Linux driver
 suspend path as idle sleep and stops its vision sidecar. `200 {"status": "asleep"}` confirms that both have released
 their VRAM. Its process, RAM and conversations remain. Repeated sleep/wake calls are idempotent.
+
+By default `/sleep` returns `409 busy` as soon as it finds work in progress. To let running and queued requests
+finish first, send `{"wait_s": 30}`. The server refuses new inference and load requests with `503` while it waits.
+If the wait expires, `/sleep` returns `409 busy` and drops that hold without a `/wake`. The limit (0 to 3600 seconds,
+fractions allowed) covers the wait for work to finish, excluding the checkpoint itself. Only `/sleep` of all models
+takes `wait_s`.
 
 A refused control keeps its status and code (`409 busy`, `501 unsupported`, `503 no ram` or `503 not loaded`) and adds a `reason`. `no ram` also returns `ram_free_mib` (free host RAM), `state_mib` (the GPU state to hold) and `keep_mib` (the RAM to keep free). `/wake` gives a reason only when the router is busy; `not loaded` has none.
 
@@ -455,7 +515,10 @@ Basalt refuses settings that would leave the machine without memory, and never s
 - Experts on the SSD give one warning, the same for every model: `N experts on SSD (X GiB) · free X GiB RAM`. The console
   repeats it and the stats page adds an SSD tier and turns its Experts heading amber.
 - The disk tier keeps its floor a GiB above the reserve.
-- `--resident-budget-gib` is an upper limit. Qwen4-35B-A3B caps the page-locked copy at the room above the floor.
+- `--resident-budget-gib` is an upper limit, capped at the free RAM above the floor; when that cap leaves off-card experts on the SSD (or trims Qwen4's pinned prompt-lend arena), the start log warns with the requested budget and available room.
+- With an explicit `--resident-budget-gib`, the shared expert tier on Linux reads the experts it brings back from the file
+  through the OS file cache, which other programs can reclaim, when the RAM free at start above the reserve holds every
+  expert left on the SSD. Otherwise, and in an automatically sized tier, it reads them around the cache.
 - The automatic RAM copy leaves the adaptive swaps' free places room beside the experts, so they need no setting of
   their own. An explicit `--resident-budget-gib` within the places' own size of the RAM room gives back the coldest
   experts for them: an evicted expert with nowhere to go is not evicted at all, and the tier moves nothing.
@@ -486,6 +549,11 @@ The Qwen models read a picture's transparent pixels over white.
 `--vision-exe PATH` (config: `"vision-exe"` in a model entry) names the sidecar executable of a GPU-number or `cpu` mode; the
 default is `basalt-vision` (with the engine's suffix, `.exe` on Windows) beside the engine binary.
 
+Encoded pictures and videos are files in a `basalt-vision-*` folder in the temp directory. Between requests they take up to
+`vision-cache-mib` (1 GiB). A server removes its folder when it ends. If it is killed, or its window is closed, the folder
+stays, and the next start with vision removes it. A folder without a `.lock` file beside it, as older versions made them, is
+never removed: delete it while no server runs.
+
 `dynamic` borrows the cache's last slots per image and refills them afterwards, so the cache is identical after. On a
 layer split (`gpu-mode split`) it lends the main card's slots and the later cards keep their own caches; the picture's rows
 then go through the split prompt path. Hy4-flash reads images with `dynamic` only: its main-card expert slots go back for the request's pictures and fill again as after a
@@ -506,7 +574,7 @@ image, from the same [sources](configuration/image-sources.md):
 | Responses | `{"type": "input_video", "video_url": "..."}` |
 | Anthropic | `{"type": "video", "source": {"type": "base64", "media_type": "video/mp4", "data": "..."}}`, or a `url` source |
 
-Frames are sampled as the model's own processor samples them: 2 a second, 4 to 768, evenly spaced, each the frame on screen at its time. A part may set `fps` (up to 60)
+Frames are sampled as the model's own processor samples them: 2 a second, 4 to 768, evenly spaced, each the frame on screen at its time. A clip with fewer frames than that, as a slide show, is sampled by its pictures: each one that stays on screen fills a pair of samples while `max_frames` allows it (two that differ by no more than a clock's digits may share one). A part may set `fps` (up to 60)
 and `max_frames` (4 to 768). All frames are scaled to one size so the whole video fits `video-max-tokens` (default the model's own
 video budget, 12,288 image tokens for Qwen4-35B-A3B, else 8192), and each pair of frames is read as one picture with its time in the prompt.
 Muse Glimmer reads video as Meta's vLLM port does: 2 frames a second (at most 600), each frame scaled to at most 256 cells of

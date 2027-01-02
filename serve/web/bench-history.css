@@ -1,0 +1,20 @@
+/* ---------- the histories (bench-history.js, daily-speeds.js): what the newest says, then the rows, in the Bench panel's frame ---------- */
+.bnh { display: flex; flex-direction: column; width: min(680px, calc(calc(100 * var(--vw)) - 40px)); max-height: calc(calc(100 * var(--vh)) - 40px); }
+.bnh .bhm { margin: -8px 0 14px; font: 400 12.5px/1.4 var(--font-mono); color: var(--fg-3); overflow-wrap: anywhere; }
+.bnh #bh-say p { margin: 0 0 8px; font: 400 12.5px/1.5 var(--font-sans); color: var(--fg-2); }
+.bnh #bh-say .bhs { font-size: 15px; color: var(--fg); }
+.bnh ol { min-height: 0; margin: 8px 0 0; padding: 0; overflow: auto; list-style: none; border-top: 1px solid var(--line); }
+.bnh ol:focus-visible { outline-offset: -1px; }
+.bnh li { padding: 12px 4px; border-bottom: 1px solid var(--line-soft); }
+.bnh li:last-child { border-bottom: 0; }
+.bnh .bhw { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font: 400 12.5px/1.4 var(--font-sans); color: var(--fg-2); }
+.bnh .bhw b { font: 500 13px/1.4 var(--font-mono); color: var(--fg); }
+.bnh .bht { padding: 1px 7px; border: 1px solid var(--line); border-radius: 4px; font-size: 12px; }
+.bnh dl { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 12px; margin: 10px 0 8px; }
+.bnh dt { font: 400 12px/1.4 var(--font-sans); color: var(--fg-3); }
+.bnh dd { margin: 2px 0 0; font: 500 14px/1.4 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--fg); }
+.bnh dd i { font-style: normal; font-size: 12px; font-weight: 400; color: var(--fg-3); }
+.bnh dd small { font-size: 12px; font-weight: 400; color: var(--fg-2); white-space: nowrap; }
+.bnh .bhf { display: flex; flex-wrap: wrap; gap: 2px 14px; font: 400 12px/1.5 var(--font-mono); color: var(--fg-3); }
+.shr #sh-hist { display: flex; width: max-content; margin: 8px auto 0; }
+@media (max-width: 560px) { .bnh { padding-inline: 16px; } .bnh dl { grid-template-columns: repeat(2, 1fr); } }

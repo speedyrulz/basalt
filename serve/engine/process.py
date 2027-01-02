@@ -65,6 +65,8 @@ Protocol (one line each):
     `ERR media rows needed <place,...>` asks for the records of those this request has to read again.
     `ENCV <video> <out> [k=v ...]`: one `ENC OK <groups> <nx> <ny> <ms> <time,...>`, or `ENC ERR`. At start a
     `VIDEO on|off ...` line says whether the encoder reads video.
+    `INFO encode_yields=1`: after `EYIELD` an encode may end early with `ENC YIELDED <n>`, `n` the images answered or the
+    video's groups written so far. The server asks for the other images, or for the same video with `from=<n>`.
   * Requests share one pipe, serialized by the service FIFO (batch: by the `ctl` lock).
 """
 from __future__ import annotations
@@ -100,7 +102,7 @@ from serve.engine.process_lines import AUTO_FLAGS, PreemptClock, conversation_fa
 from serve.engine.process_control import slot_progress  # noqa: F401
 from serve.engine.process_control import EngineControl
 from serve.engine.process_control import WakeEvent, _WAKE, _attach_wake  # noqa: F401
-from serve.engine.process_slots import EngineSlots
+from serve.engine.process_slots import EngineSlots, ReadWaiter
 from serve.engine.process_batch import EngineBatch
 from serve.engine.process_prefix import EnginePrefixes
 from serve.engine.process_progress import EngineProgress
@@ -133,6 +135,18 @@ QUIT_DISK_S = 300.0      # ... with a disk tier: it writes the conversations it 
 REQUEST_LINES = False    # --request-lines: echo each request's DONE figures on stdout
 PENALTY_LAST_N_DEFAULT = 64  # the penalty window of a request that sets a penalty but no penalty_last_n
 
+def process_ram_mib(pid: int) -> int | None:
+    """The RAM a process holds besides file-backed pages: anonymous and shared memory from /proc/PID/status; None where
+    that is unreadable."""
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii") as f:
+            kb = {k: int(v.split()[0]) for k, _, v in (line.partition(":") for line in f)
+                  if k in ("RssAnon", "RssShmem")}
+    except (OSError, ValueError, IndexError):
+        return None
+    return sum(kb.values()) >> 10 if len(kb) == 2 else None
+
+
 def _number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
@@ -147,6 +161,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
     silence_s = ENGINE_SILENCE_S         # kept across restart()
     slot_drafts = {}                     # batch slot -> (accepted, offered, time) of its last BDONE, counts None when absent
     batch = 0                            # --batch: the engine's batch slots (0: one request at a time)
+    priority_slots = 0                   # how many of the last slots are kept for priorities below 0
     ran_slots = 0                        # the requests it ran at once at its last READY; kept across restart()
     takes_text = True                    # generate() accepts a PromptText (sent as GENT when the engine can tokenize)
     stderr_sink = None                   # callable(line): engine stderr when there is no log file
@@ -189,15 +204,18 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         # Waiters and their locks belong to the server, including across failed launch attempts.
         self.slot_cv = threading.Condition()
         self.sleep_lock = threading.RLock()
+        self._gpu_retry: tuple[float, str] | None = None
         self._slot_drafts_lock = threading.Lock()
         self.gen = 0
         self.starting = self.loading = False
         self.waiting = 0                            # requests waiting for ctl
         self.admitting = 0
-        self.wait_lens: list[list[int]] = []        # the tokens each has left to read
+        self.wait_lens: list[ReadWaiter] = []       # the requests waiting for ctl
         self.ctl_epoch = 0                          # times ctl was taken
         self.ctl = threading.Lock()                 # one admission or solo request at a time
+        self.ctl_priority: int | None = None        # the priority of the request that holds ctl
         self.admission = AdmissionQueue()           # requests waiting for a free slot
+        self.urgent_slots: set[int] = set()         # the slots last taken by a request with a priority below 0
         self.prompt_lock = threading.Lock()         # one held prompt asked at a time: its answers come in order
         self.trace_lock = threading.Lock()          # one TRACE command at a time, across a restart
         self.cache_lock = threading.Lock()          # one CACHE CLEAR at a time, across a restart
@@ -544,15 +562,8 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
             self.unload()
 
     def held_mib(self) -> int | None:
-        """The RAM this engine's process holds besides file-backed pages: anonymous and shared memory from
-        /proc/PID/status; None where that is unreadable."""
-        try:
-            with open(f"/proc/{self.proc.pid}/status", encoding="ascii") as f:
-                kb = {k: int(v.split()[0]) for k, _, v in (line.partition(":") for line in f)
-                      if k in ("RssAnon", "RssShmem")}
-        except (OSError, AttributeError, ValueError, IndexError):
-            return None
-        return sum(kb.values()) >> 10 if len(kb) == 2 else None
+        """The RAM this engine's process holds (process_ram_mib)."""
+        return process_ram_mib(self.proc.pid) if self.proc is not None else None
 
     stopping = False         # the server is stopping: see stop_loading
 
@@ -573,6 +584,12 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
             self._restart(tries)
 
     def _restart(self, tries):
+        if self._gpu_retry is not None:
+            deadline, reason = self._gpu_retry
+            left = deadline - time.monotonic()
+            if left > 0:
+                raise EngineStartError(f"{reason}. Retry in {math.ceil(left)} s", self.log_path)
+            self._gpu_retry = None
         # A solo start omits batch_slots and a full grant omits the reason for a reduction.
         info = {k: v for k, v in self.info.copy().items() if not k.startswith("batch_slots")}
         with self.slot_cv:
@@ -596,14 +613,20 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
                         pass
                     if self.proc.poll() is None:
                         raise EngineStuck("the engine is still releasing GPU/RAM; retry starting after it exits") from None
+                    # A fresh process already enumerated the devices. Avoid a new restart loop on every request
+                    # while the driver or container still denies access. Never block another engine's GPU set.
+                    if i == tries - 1 and "CUDA sees 0 of the " in str(e):
+                        reason = (f"{e}. Check GPU access in the engine environment. If the host sees the GPU but "
+                                  "the container lost access, recreate the container")
+                        self._gpu_retry = time.monotonic() + self.RESTART_RETRY_S, reason
+                        raise EngineStartError(reason, e.log) from None
                     if i == tries - 1 or self.proc.returncode == SETTINGS_REFUSED_EXIT:   # refused its settings: so would a retry
                         raise
                     print(f"[server] warning: the engine did not start (try {i + 1} of {tries}): {e}; retrying in "
                           f"{self.RESTART_RETRY_S:g} s", flush=True)
-                    retry_at = time.monotonic() + self.RESTART_RETRY_S
-                    while (left := retry_at - time.monotonic()) > 0:
+                    for _ in range(math.ceil(self.RESTART_RETRY_S / STOP_POLL_S)):
                         self._check_stopping()
-                        time.sleep(min(left, STOP_POLL_S))
+                        time.sleep(STOP_POLL_S)
         finally:
             self.loading = False
             with self.slot_cv:                   # wake the requests that waited through the restart

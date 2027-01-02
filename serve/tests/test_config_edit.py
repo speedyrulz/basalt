@@ -255,6 +255,20 @@ class File(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "target must be"):
                 e.propose(bad, {"spec": 3}, True)
 
+    def test_targets_match_a_full_served_pack_path(self):
+        from serve.config_edit import served_matches
+        path = self.dir / "paths.json"
+        path.write_text(json.dumps({"version": 2, "models": [{"model": "one/Same.basalt", "alias": "one"},
+                                                             {"model": "two/Same.basalt", "alias": "two"}]}) + "\n")
+        one, two = self.dir / "one/Same.basalt", self.dir / "two/Same.basalt"
+        e = self.editor(path=path, served=lambda: [("two-live", "Same.basalt", str(two)),
+                                                   ("one-live", "Same.basalt", str(one))])
+        self.assertEqual(e.propose("one-live", {"spec": 3}, True)["target"], "models[0]")
+        self.assertEqual(e.propose("two-live", {"spec": 3}, True)["target"], "models[1]")
+        self.assertTrue(served_matches(("one-live", "Same.basalt", str(one)), one))
+        self.assertFalse(served_matches(("one-live", "Same.basalt", str(one)), two))
+        self.assertTrue(served_matches(("bare", "Same.basalt"), two))  # no full path recorded: the name still guards
+
     def test_the_starts_own_checks(self):
         e = self.editor()
         for target, changes, why in (("big", {"gpu": [0, 1]}, "set gpu-mode"), ("engine", {"max-context": "lots"}, "integer"),
@@ -359,12 +373,22 @@ class File(unittest.TestCase):
 
     def test_the_size_of_a_new_pack(self):
         (self.dir / "p").mkdir()
-        for n, gib in (("One.basalt", 3), ("Two-01.basalt", 2), ("Two-02.basalt", 1.5), ("Twofold-02.basalt", 9)):
-            with open(self.dir / "p" / n, "wb") as f:
-                f.truncate(int(gib * 2**30))                                             # sparse: no bytes on disk
+        sizes = {"One.basalt": 3, "Two-01.basalt": 2, "Two-02.basalt": 1.5, "Twofold-02.basalt": 9}
+        for name in sizes:
+            (self.dir / "p" / name).touch()
+        # Keep real part discovery without allocating giant files on non-sparse filesystems.
+        real_stat = Path.stat
+
+        def pack_stat(path, *args, **kwargs):
+            info = real_stat(path, *args, **kwargs)
+            if path.parent == self.dir / "p" and path.name in sizes:
+                return os.stat_result((*info[:6], int(sizes[path.name] * 2**30), *info[7:]))
+            return info
+
         e = self.editor(cards=lambda: self.CARDS)
-        for name, gib in (("One", 3.0), ("Two-01", 3.5)):
-            self.assertEqual(e.propose("new", {"model": f"p/{name}.basalt"}, True)["pack"], {"gib": gib, "cards": self.CARDS})
+        with mock.patch.object(Path, "stat", pack_stat):
+            for name, gib in (("One", 3.0), ("Two-01", 3.5)):
+                self.assertEqual(e.propose("new", {"model": f"p/{name}.basalt"}, True)["pack"], {"gib": gib, "cards": self.CARDS})
         self.assertNotIn("pack", e.propose("new", {"model": "p/One.basalt"}, False))
         self.assertNotIn("pack", e.propose("big", {"spec": 6}, True))
 

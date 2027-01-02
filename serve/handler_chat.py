@@ -1,14 +1,17 @@
 """The chat routes: OpenAI chat completions, the Responses API and Anthropic messages."""
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from contextlib import closing
+from urllib.parse import parse_qs, urlsplit
 
 from serve.api import responses as responses_api
 from serve.api.responses import error_body as responses_error_body
 from serve.api.anthropic import anthropic_collect, anthropic_events
-from serve.engine.errors import EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy
+from serve.engine.errors import EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy, QueueFull
+from serve.engine.slots import priority_of
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
@@ -19,15 +22,41 @@ from serve.api.responses import ResponsesError
 from serve.prompt import ContextOverflow, primed
 from serve.service import _debug_req
 from serve.api.structured import anthropic_format, check_format
-from serve.util.text import json_utf8, stop_strings
+from serve.util.text import stop_strings
 from serve.handler_body import _checked_max_tokens, _clean_log_token
 
 
 HOSTED_TOOLS_NOTED_MAX = 64                 # cap tracked unknown hosted-tool names per service
 
 
+def json_bytes(obj) -> bytes:
+    # Keep lone surrogates in echoed request fields as JSON escapes and valid text as UTF-8.
+    return json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8", errors="backslashreplace")
+
+
 class ChatRoutes:
     """The Handler methods behind /v1/chat/completions, /v1/responses and /v1/messages."""
+
+    def _stored_response(self, path: str) -> None:
+        """GET or DELETE /v1/responses/{id}: one of this caller's own stored replies. Anyone else's is not found, as an id that
+        never was."""
+        store, rid = self._response_store(), path.removeprefix("/v1/responses/")
+        why = f"response {rid[:80]!r} not found"
+        if store is None:
+            why = "this server keeps no responses (--responses-store-mib is off)"
+        elif self.command == "GET" and parse_qs(urlsplit(self.path).query).get("stream", [""])[0].lower() in ("true", "1"):
+            return self._json(400, responses_error_body("a stored response is not streamed: leave stream out", param="stream",
+                                                        code="unsupported_parameter"))
+        elif self.command == "GET":
+            try:
+                with store.reading(self.caller.digest, rid) as answer:
+                    if answer is not None:
+                        return self._json(200, answer)
+            except QueueFull as e:
+                return self._queue_refused(e)
+        elif store.delete(self.caller.digest, rid):
+            return self._json(200, {"id": rid, "object": "response", "deleted": True})
+        self._json(404, responses_error_body(why, code="not_found"))
 
     def _openai(self, req):
         messages, tools, kw = self.svc.dialect.openai_to_messages(req)
@@ -49,7 +78,7 @@ class ChatRoutes:
         stop_strings(req)                                 # likewise a bad stop
         self._open_live("chatcmpl-" + uuid.uuid4().hex[:24], req, session)
         req[LOGPROBS_KEY] = checked_logprobs(req)         # and a bad logprobs / top_logprobs
-        self._take_turn(bool(req.get("stream")), messages=messages, forced=bool(force))
+        self._take_turn(bool(req.get("stream")), messages=messages, forced=bool(force), priority=priority_of(req))
         self.svc.load()
         req[BIAS_KEY] = checked_bias(req, self.svc.engine)     # a bad logit_bias is a 400 before streaming
         kw, commit_date = self._session_date_kw(kw, req, session)
@@ -57,43 +86,52 @@ class ChatRoutes:
                                              image_access=self._image_access())
         _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
         cancel = self._client_cancel()
-        chunks = primed(self.svc.monitor.capture(
-            openai_chunks(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
-                          session=session, live=self.live, include_usage=include_usage,
-                          pin_session=self._pin_session(), on_taken=commit_date), "openai"), ids)
+        generation = openai_chunks(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
+                                   session=session, live=self.live, include_usage=include_usage,
+                                   pin_session=self._pin_session(), on_taken=commit_date)
+        captured = self.svc.monitor.capture(generation, "openai")
+        with closing(generation), closing(captured):
+            chunks = primed(captured, ids)
+            with closing(chunks):
+                if not req.get("stream"):
+                    result = openai_collect(chunks)
+                else:
+                    try:
+                        self._sse()
+                    except OSError:
+                        cancel.set()                                 # client left: stop the engine
+                        return
+                    more = getattr(self.svc.engine, "has_buffered_token", None)
+                    try:
+                        for c in chunks:
+                            if c is None:
+                                self.wfile.write(b": keep-alive\n\n")      # SSE comment
+                                self.wfile.flush()
+                                continue
+                            self.wfile.write(b"data: " + json_bytes(c) + b"\n\n")
+                            if more is None or not more():
+                                self.wfile.flush()
+                        self.wfile.write(b"data: [DONE]\n\n")
+                        self.wfile.flush()
+                    except OSError:
+                        cancel.set()                                 # client left: stop the engine
+                    except EngineDied as e:                          # mid-stream
+                        self._json(503, {"error": {"type": "server_error", "message": self._died(e)}})
+                    except ValueError as e:                          # engine ERR after the stream started: no 400 now
+                        self._json(500, {"error": {"type": "server_error", "message": str(e)}})
         if not req.get("stream"):
-            return self._json(200, openai_collect(chunks))
-        self._sse()
-        more = getattr(self.svc.engine, "has_buffered_token", None)
-        try:
-            for c in chunks:
-                if c is None:
-                    self.wfile.write(b": keep-alive\n\n")      # SSE comment
-                    self.wfile.flush()
-                    continue
-                self.wfile.write(b"data: " + json_utf8(c) + b"\n\n")
-                if more is None or not more():
-                    self.wfile.flush()
-            self.wfile.write(b"data: [DONE]\n\n")
-            self.wfile.flush()
-        except OSError:
-            cancel.set()                                 # client left: stop the engine
-            chunks.close()
-        except EngineDied as e:                          # mid-stream
-            self._json(503, {"error": {"type": "server_error", "message": self._died(e)}})
-        except ValueError as e:                          # engine ERR after the stream started: no 400 now
-            self._json(500, {"error": {"type": "server_error", "message": str(e)}})
+            return self._json(200, result)
 
     def _responses(self, req):
         """POST /v1/responses (serve/api/responses.py); after the stream starts, errors are response.failed."""
         try:
-            ids, thinking, tools, max_new, asm, req, force, session, commit = self._responses_prepare(req)
+            ids, thinking, tools, max_new, asm, req, force, session, commit, keep = self._responses_prepare(req)
         except ResponsesError as e:
             return self._json(e.status, e.body())
         except ModelBusy as e:
             return self._json(409, responses_error_body(str(e), "server_error", code="model_busy"))
         except (GpuBusy, EngineStarting, EngineStuck, EngineDied) as e:
-            return self._json(503, responses_error_body(str(e), "server_error", code="server_error"))
+            return self._json(503, responses_error_body(self._reason(e), "server_error", code="server_error"))
         cancel = self._client_cancel()
 
         def events():
@@ -112,7 +150,11 @@ class ChatRoutes:
                     elif kind == "done":
                         done = x
             if done is not None and done["finish"] != "cancel" and not cancel.is_set():
-                yield from asm.finish(done)
+                last = asm.finish(done)
+                # stored before the client reads the end, so its next request finds it
+                if keep is not None and not keep(responses_api.collect(last)):
+                    last[-1]["response"]["store"] = False
+                yield from last
 
         generation = events()
         try:
@@ -149,7 +191,7 @@ class ChatRoutes:
         last = time.monotonic()
 
         def send(e):
-            self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " + json_utf8(e) + b"\n\n")
+            self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " + json_bytes(e) + b"\n\n")
 
         more = getattr(self.svc.engine, "has_buffered_token", None)
         try:
@@ -192,15 +234,19 @@ class ChatRoutes:
             pass
 
     def _responses_prepare(self, req):
-        responses_api.check_request(req)
+        store = self._response_store()
+        responses_api.check_request(req, stores=store is not None, allow_unset_limit=bool(self.svc.max_output_tokens))
+        before, keep = 0, None
+        if store is not None:
+            req, before, keep, self.held = store.expand(self.caller.digest, req)
         session = self._session_id(req)
-        messages = responses_api.input_messages(req, self.svc.dialect.late_system)
+        messages = responses_api.input_messages(req, self.svc.dialect.late_system, before)
         items = req.get("input")
         if (not getattr(self.svc, "foreign_compaction_noted", False) and isinstance(items, list)
                 and any(item.get("type") in responses_api.COMPACTION_ITEMS for item in items)):
             self.svc.foreign_compaction_noted = True
             print("[server] warning: /v1/responses skipped compaction history it cannot decode", flush=True)
-        tools, names, skipped = responses_api.request_tools(req)
+        tools, names, skipped = responses_api.request_tools(req, before)
         tools, choice = responses_api.allowed_tool_choice(req.get("tool_choice"), tools, names)
         try:
             prompt_tools, tools, force = self.svc.chat_tools(choice, tools, req.get("tools"))
@@ -250,7 +296,7 @@ class ChatRoutes:
         except ValueError as e:
             raise ResponsesError(str(e), "stop") from None
         self._open_live(responses_api.new_id("resp"), req, session)
-        self._take_turn(bool(req.get("stream")), messages=messages, forced=bool(force))
+        self._take_turn(bool(req.get("stream")), messages=messages, forced=bool(force), priority=priority_of(req))
         self.svc.load()
         kw, commit = self._session_date_kw(kw, req, session)
         try:
@@ -264,8 +310,8 @@ class ChatRoutes:
         _debug_req("responses", req, messages, tools, max_new, thinking, len(ids))
         include = req.get("include") if isinstance(req.get("include"), list) else []
         asm = responses_api.Assembler(req, self.svc.model, len(ids), names,
-                                      "reasoning.encrypted_content" in include, rid=self.live.id)
-        return ids, thinking, tools, max_new, asm, req, force, session, commit
+                                      "reasoning.encrypted_content" in include, rid=self.live.id, stored=keep is not None)
+        return ids, thinking, tools, max_new, asm, req, force, session, commit, keep
 
     def _anthropic(self, req):
         messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked, self.svc.dialect.late_system)
@@ -288,37 +334,46 @@ class ChatRoutes:
         req[LOGPROBS_KEY] = checked_logprobs(req)         # Basalt's logprobs, as Chat Completions takes them
         stop_strings(req)                                 # likewise a bad stop
         self._open_live("msg_" + uuid.uuid4().hex[:24], req, session)
-        self._take_turn(bool(req.get("stream")), messages=messages, forced=bool(force))
+        self._take_turn(bool(req.get("stream")), messages=messages, forced=bool(force), priority=priority_of(req))
         self.svc.load()
         kw, commit_date = self._session_date_kw(kw, req, session)
         ids, thinking, max_new = self.svc.prepare(messages, prompt_tools, kw, max_new, force=force,
                                              image_access=self._image_access())
         _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
         cancel = self._client_cancel()
-        events = primed(self.svc.monitor.capture(
-            anthropic_events(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
-                              session=session, live=self.live,
-                              pin_session=self._pin_session(), on_taken=commit_date), "anthropic"), ids)
+        generation = anthropic_events(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
+                                      session=session, live=self.live,
+                                      pin_session=self._pin_session(), on_taken=commit_date)
+        captured = self.svc.monitor.capture(generation, "anthropic")
+        with closing(generation), closing(captured):
+            events = primed(captured, ids)
+            with closing(events):
+                if not req.get("stream"):
+                    result = anthropic_collect(events)
+                else:
+                    try:
+                        self._sse()
+                    except OSError:
+                        cancel.set()
+                        return
+                    more = getattr(self.svc.engine, "has_buffered_token", None)
+                    try:
+                        for item in events:
+                            if item is None:
+                                self.wfile.write(b": keep-alive\n\n")
+                                self.wfile.flush()
+                                continue
+                            name, e = item
+                            self.wfile.write(f"event: {name}\n".encode() + b"data: " + json_bytes(e) + b"\n\n")
+                            if more is None or not more():
+                                self.wfile.flush()
+                        self.wfile.flush()
+                    except OSError:
+                        cancel.set()
+                    except EngineDied as e:                          # mid-stream: an Anthropic error event
+                        self._json(503, {"type": "error", "error": {"type": "api_error", "message": self._died(e)}})
+                    except ValueError as e:                          # engine ERR after the stream started
+                        message = e.anthropic_text() if isinstance(e, ContextOverflow) else str(e)
+                        self._json(500, {"type": "error", "error": {"type": "api_error", "message": message}})
         if not req.get("stream"):
-            return self._json(200, anthropic_collect(events))
-        self._sse()
-        more = getattr(self.svc.engine, "has_buffered_token", None)
-        try:
-            for item in events:
-                if item is None:
-                    self.wfile.write(b": keep-alive\n\n")
-                    self.wfile.flush()
-                    continue
-                name, e = item
-                self.wfile.write(f"event: {name}\n".encode() + b"data: " + json_utf8(e) + b"\n\n")
-                if more is None or not more():
-                    self.wfile.flush()
-            self.wfile.flush()
-        except OSError:
-            cancel.set()
-            events.close()
-        except EngineDied as e:                          # mid-stream: an Anthropic error event
-            self._json(503, {"type": "error", "error": {"type": "api_error", "message": self._died(e)}})
-        except ValueError as e:                          # engine ERR after the stream started
-            message = e.anthropic_text() if isinstance(e, ContextOverflow) else str(e)
-            self._json(500, {"type": "error", "error": {"type": "api_error", "message": message}})
+            return self._json(200, result)

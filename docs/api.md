@@ -8,11 +8,24 @@ then have no UI to draw). The browser checks the scripts and stylesheet against 
 check that both pages still render.
 
 - The document names the generation routes (`/v1/chat/completions`, `/v1/completions`, `/v1/completions/stream`,
-  `/v1/messages` and `/v1/messages/count_tokens`, `/v1/responses`), the model list (`/v1/models`, `/v1/models/{model}`), the
+  `/v1/messages` and `/v1/messages/count_tokens`, `/v1/responses`, `/v1/responses/{response_id}`), the model list (`/v1/models`, `/v1/models/{model}`), the
   tokenizer (`/tokenize`, `/detokenize`), the server's own figures (`/health`, `/metrics`, `/props`, `/slots`,
   `/status`, `/v1/status`) and the controls (`/v1/load`, `/v1/unload`, `/sleep`, `/wake`, `/pause`, `/v1/vram`,
   `/v1/trace`, `/v1/cache/clear`, `/v1/answer_now`), with the llama.cpp and KoboldCpp compatibility routes
   (`/apply-template`, `/api/v1/generate`, `/api/extra/generate/stream`, `/api/extra/tokencount`).
+- When the engine reports timings, `/v1/responses` includes `timings` next to `usage` in a plain reply.
+  In a stream, `timings` sits next to `response` on the `response.completed` or `response.incomplete` event.
+- `/v1/responses` keeps nothing unless the server was started with `--responses-store-mib`. Then `previous_response_id` continues a
+  reply and `GET` and `DELETE /v1/responses/{id}` read and remove it: [stored responses](configuration/stored-responses.md).
+- On `/v1/responses`, replay a `custom_tool_call` with its text `input` and return a `custom_tool_call_output`
+  with the same `call_id`. For client-side tool search, replay the `tool_search_call` and a `tool_search_output`
+  listing the tools or namespaces found. Keep `tool_search` in `tools` to make discovered tools available
+  to the model. Only initially available tools stay in the leading prompt prefix; discovered schemas (and
+  `defer_loading: true` tools) expand at their `tool_search_output` result (up to 64 MiB per request) while
+  remaining available to the grammar and reply parser. Replay advertises entries with `type: "function"`,
+  `type: "custom"`, or no `type`, including namespace members. Direct declarations in `tools` still take
+  precedence on name collisions. An `additional_tools` item supplies tool definitions only when the top-level
+  `tools` field is absent.
 - On `/v1/responses`, replayed `compaction` or `context_compaction` snapshots leave one
   `[Compacted context unavailable]` notice in the system prompt. Send readable conversation items too.
   A snapshot alone returns HTTP 400.
@@ -45,13 +58,16 @@ check that both pages still render.
   replacement character U+FFFD, so a text cut in the middle of one stays usable on later turns. The path of a local
   image or video is taken as sent.
 - Streaming is described per route: `stream: true` answers `text/event-stream`, each API in its own event shape.
-- `POST /v1/completions/stream` is a streaming-input session: its NDJSON body's first line is the request object, and every line after is one input chunk (`{"prompt": text}` or `{"prompt_tokens": [ids]}`, optionally with `"sampling"` overrides or a `"max_tokens"` cap). The body is read as it arrives - chunked or by `Content-Length` - and each chunk continues the session's context while the session generates; the body's end ends the input. The answer streams as SSE (`{"chunk": i, "text": ...}` per piece, `{"chunk": i, "done": ...}` at each chunk's end, `{"done": ...}` for the session); `"stream": false` answers the whole session as one JSON object. A session runs raw, as `/v1/completions` does: no chat template, no tool parsing.
+- `POST /v1/completions/stream` is a streaming-input session: its NDJSON body's first line is the request object, and every line after is one input chunk (`{"prompt": text}` or `{"prompt_tokens": [ids]}`, optionally with `"sampling"` overrides (a `priority` there is ignored: the first line's holds for the session) or a `"max_tokens"` cap). The body is read as it arrives - chunked or by `Content-Length` - and each chunk continues the session's context while the session generates; the body's end ends the input. The answer streams as SSE (`{"chunk": i, "text": ...}` per piece, `{"chunk": i, "done": ...}` at each chunk's end, `{"done": ...}` for the session); `"stream": false` answers the whole session as one JSON object. A session runs raw, as `/v1/completions` does: no chat template, no tool parsing.
 
-  <details><summary>Streaming details: overrides, caps and stops</summary>
+  <details><summary>Streaming details: overrides, caps, stops and images</summary>
 
   - **Sampling overrides:** A chunk's sampling overrides apply to that chunk alone. The same sampler limits and `--more-samplers` setting as on `/v1/completions` apply. A bad override ends the session before that chunk generates, with HTTP 400 before the answer starts or an error event after it starts.
   - **Caps:** Each chunk uses the first non-null cap in this order: the chunk's `max_tokens`, its `sampling.max_new`, then the request's cap. The cap must be an integer of at least -1. With no cap, or with a cap of 0 or -1, the reply can use the space left after all inputs and previous replies.
   - **Stops:** A token-id session (`prompt_tokens`) takes no string `stop`: a stop can cut a token, and the session continues with token ids, which cannot represent that prefix exactly - such a request is refused. The model's own end tokens still end each chunk, and text sessions take string stops as `/v1/completions` does.
+  - **Images:** A token-id chunk may also carry one image: `"multi_modal_data": {"image": "data:image/webp;base64,..."}`. The caller's ids hold the model's vision wrapper with a single pad where the image belongs (`<|vision_start|>` `<|image_pad|>` `<|vision_end|>` on the Qwen family). The server encodes the image and expands the pad to the encoder's token count, so `prompt_tokens` includes the image and the session's prefix continues exactly. Text and images together remain the chat route's shape.
+  - **Image wrapper:** For dialects with a closing image marker (Qwen), the complete wrapper is required: the closing marker must immediately follow the pad; text may precede or follow the wrapper, but not intervene between the pad and its close. Dialects without a closing image marker keep the start/pad rule.
+  - **Image limits:** Data URIs only on this route, one image per chunk, `--vision` required; a text chunk with an image, a non-data URI, or a wrapper that does not match the one image (including zero or multiple pads in its post-start run, or a missing or misplaced closing marker) is refused as other bad chunks are (400 before the answer starts, an error event after).
 
   </details>
 
@@ -70,7 +86,12 @@ check that both pages still render.
   before running a tool. The arguments may already be valid JSON when the stream ends before the call's closing marker.
   A truncated reply ends with `length` (`max_tokens` on `/v1/messages`, `incomplete` on `/v1/responses`).
   A non-streaming reply omits the unfinished call.
-- Authentication follows the server's `--api-key`: `Authorization: Bearer KEY` or `x-api-key`. The document and
+- On `/v1/chat/completions`, check `finish_reason` even when there are no `tool_calls`. A reply ending in
+  `"length"` can describe the next step and run out of tokens before the call starts. Treat that step as incomplete.
+  If `fit-max-tokens` shortened the output cap, compact the conversation before retrying. If the requested
+  `max_tokens` was too small, raise it within the available context. Keep the results of tools already run.
+- Authentication follows the server's `--api-key`: `Authorization: Bearer KEY` or `x-api-key`. A
+  [named API key](configuration/api-keys.md) works the same way on the model routes and gets a 403 everywhere else. The document and
   the two pages need no key; they carry none of the server's state.
 - On `/v1/chat/completions`, `/v1/responses`, `/v1/messages` and `/v1/messages/count_tokens`, an image part may
   name a `uuid`. On Responses use `input_image` in a message or in a function or custom tool's output.
@@ -84,9 +105,28 @@ check that both pages still render.
   Eviction or a server restart makes a reference return HTTP 400 with `Cache miss for image at index N but data
   is not provided.` Resend the image data in that case. Image file and URL access checks apply on upload.
 - Basalt's fields beyond OpenAI's (the reasoning effort tiers, `thinking`, `repetition_penalty`,
-  `penalty_last_n`, `session_id`) are named in each request's schema and kept where the model takes them.
+  `penalty_last_n`, `session_id`, [`priority`](running.md#request-priority)) are named in each request's schema and kept where the
+  model takes them. A named API key [limits `priority`](configuration/api-keys.md#priority).
 - The three routes answer on both listeners of `--web-port`, as `/health` does: the API's documentation belongs
   to the API's port.
 
 `serve/tests/test_openapi.py` holds the routes the document must name, so a route added without a word in the
 document fails a test.
+
+## Output ceiling
+
+Set `max-output-tokens` in `engine` or on a model entry. The entry overrides the engine setting.
+Zero (the default) removes the ceiling. With a ceiling of 512, a request that omits the limit or sends
+`0` or `-1` can use up to 512 tokens within the remaining context. A request for 64 still gets at most 64.
+A request for 1,024 is capped at 512 before the context check. If an explicit limit still exceeds
+the room left, the server returns 400 unless `fit-max-tokens` is on. The error reports the effective
+limit after capping. Responses echoes the request's `max_output_tokens` field. Read the usage for the
+actual output count.
+
+Adapters inherit the engine setting independently of the base model. Set the ceiling under `engine`
+to cover entries without an override. Reasoning and the tokens used to end it count towards the same
+limit as the answer. A small ceiling can leave no room for an answer.
+
+This applies to chat, Messages, Responses, raw completions and Kobold generation. With the ceiling
+disabled, Responses still requires a positive limit if one is supplied. For
+`/v1/completions/stream` it applies to each input chunk, including a chunk with its own sampling limit.

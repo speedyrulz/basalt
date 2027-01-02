@@ -67,6 +67,16 @@ class RouterStatus:
             rates = [r["tok_s"] for r in live if r["tok_s"] is not None]
             m["live"]["tok_s"] = round(sum(rates), 1) if rates else None
             if model_queue:
+                # Prometheus counts all reporting engines. The console keeps the primary's own gap history and clock.
+                gaps = [(offsets[r], s["gaps"]) for r, s in zip(self.pools[svc], replicas) if s["gaps"] is not None]
+                if gaps:
+                    m["gaps"] = {
+                        "counts": {cause: sum(g["counts"][cause] for _, g in gaps) for cause in gaps[0][1]["counts"]},
+                        "slots": {str(offset + int(slot)): ms for offset, g in gaps for slot, ms in g["slots"].items()},
+                        "gap_max_ms": max(g["gap_max_ms"] for _, g in gaps),
+                        "decode_busy_s": sum(g["decode_busy_s"] for _, g in gaps),
+                        "decode_tokens": sum(g["decode_tokens"] for _, g in gaps),
+                    }
                 m["engine"] = dict(m["engine"])
                 for key in ("ram_experts_mib", "resident_budget_requested_bytes"):
                     values = [replica["engine"].get(key) for replica in replicas]
@@ -90,8 +100,9 @@ class RouterStatus:
                                               key=lambda r: r["time"], reverse=True)[:REQUESTS_SHOWN]
         now = self.clock()
         with self.cv:
-            waiting = [{"api": None, "model": t.svc.model, "prompt_tokens": None, "waited_s": round(now - t.at, 1)}
-                       for t in self.queue if t.holds and (not model_queue or t.svc is svc)]
+            waiting = [{"api": None, "model": t.svc.model, "prompt_tokens": None, "priority": t.priority,
+                        "waited_s": round(now - t.at, 1)}
+                       for t in self.waiting(svc if model_queue else None)]
         m["live"]["queued"] += len(waiting)
         m["live"]["queue"] = m["live"]["queue"] + waiting
         startup = {"startup": self.registry.status()} if self.registry is not None else {}

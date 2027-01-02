@@ -11,11 +11,17 @@ from serve.util import vram
 from serve.api.grammar import grammar_spec, unenforced
 from serve.config import more_samplers_on
 from serve.service_core import Outcome, RamShort
+from serve.service_sleep import available_ram_mib
 from serve.util.lazy import Lazy
 
 
 class ServiceLoad:
     """Service's model lifecycle: load, unload, the VRAM reserve, park, sleep, wake and the idle timers."""
+
+    RAM_RECLAIM_POLL_S = 0.25
+    RAM_RECLAIM_MAX_S = 10.0
+    RAM_RECLAIM_STEP_MIB = 128
+    RAM_RECLAIM_STABLE_READS = 2
 
     def _vision_down(self) -> bool:
         return self.vision is not None and hasattr(self.vision, "alive") and not self.vision.alive()
@@ -30,6 +36,55 @@ class ServiceLoad:
             if self.stopping.is_set():                  # the shutdown ended it while it loaded
                 raise EngineDied("the server is stopping") from None
             raise
+
+    def free_ram_mib(self) -> int | None:
+        """Available host RAM in MiB; None when unreadable."""
+        return available_ram_mib()
+
+    def _sleep_until_stop(self, seconds: float) -> bool:
+        """Sleep up to `seconds`, waking immediately if `self.stopping` supports `.wait()`."""
+        wait = getattr(self.stopping, "wait", None)
+        if callable(wait):
+            return bool(wait(seconds))
+        time.sleep(seconds)
+        return bool(self.stopping.is_set())
+
+    def _wait_for_ram_reclaim(self) -> None:
+        """Wait briefly when host RAM is actively climbing after a prior engine exited so the new engine does not
+        size its RAM/VRAM expert tier against a transient low-RAM reading."""
+        poll_s = getattr(self, "RAM_RECLAIM_POLL_S", 0.25)
+        max_s = getattr(self, "RAM_RECLAIM_MAX_S", 10.0)
+        step_mib = getattr(self, "RAM_RECLAIM_STEP_MIB", 128)
+        stable_target = getattr(self, "RAM_RECLAIM_STABLE_READS", 2)
+        if poll_s <= 0 or max_s <= 0:
+            return
+        start_mib = self.free_ram_mib()
+        if start_mib is None:
+            return
+        if self._sleep_until_stop(min(poll_s, max_s)):
+            return
+        cur = self.free_ram_mib()
+        if cur is None or cur - start_mib < step_mib:
+            return
+        print(f"[server] waiting for OS RAM reclaim ({start_mib} -> {cur} MiB free)", flush=True)
+        deadline = time.monotonic() + max(0.0, max_s - poll_s)
+        prev, stable = cur, 0
+        while not self.stopping.is_set() and time.monotonic() < deadline:
+            wait_s = min(poll_s, max(0.0, deadline - time.monotonic()))
+            if wait_s <= 0 or self._sleep_until_stop(wait_s):
+                break
+            cur = self.free_ram_mib()
+            if cur is None:
+                break
+            if cur - prev >= step_mib:
+                stable = 0
+            else:
+                stable += 1
+                if stable >= stable_target:
+                    break
+            prev = cur
+        if not self.stopping.is_set() and cur is not None:
+            print(f"[server] OS RAM reclaim settled ({cur - start_mib:+d} MiB -> {cur} MiB free)", flush=True)
 
     def free_vram_mib(self) -> int | None:
         """Free VRAM on the first GPU from NVML; None when unreadable (nothing is then refused)."""
@@ -136,9 +191,12 @@ class ServiceLoad:
                 raise GpuBusy(f"the GPU is in use by another program: {free} MiB of VRAM free, the model needs "
                               f"{self.min_free_vram_mib} (min_free_vram_mib)" + (f"; held by {held}" if held else "") +
                               " - it stays unloaded until that is free")
+        self._wait_for_ram_reclaim()
+        if self.stopping.is_set():                      # shutdown began during the hook, VRAM wait or RAM reclaim wait
+            raise EngineDied("the server is stopping")
         if self._vision_down():                         # first: a GPU encoder takes its VRAM before the engine sizes its cache
             self._restart_vision()
-        if self.stopping.is_set():                      # shutdown began while the hook or the VRAM wait ran
+        if self.stopping.is_set():                      # shutdown began while the vision encoder restarted
             raise EngineDied("the server is stopping")
         again = bool(getattr(self.engine, "known_ctx", 0))   # a first load says nothing: the load bars do
         if not again or not woke:                            # (nor the load after a failed wake: _wake said it)
@@ -349,10 +407,17 @@ class ServiceLoad:
         """End the engine for another model's turn: no request runs (the router drained them). A sleeping engine gets
         its GPU state back for its exit, without refilling its caches."""
         with self.fifo:
-            if hasattr(self.engine, "unload"):
-                self.engine.unload()
-            if self.vision is not None and hasattr(self.vision, "unload"):
-                self.vision.unload()
+            self.end()
+
+    def end(self, parked: bool = False):
+        """End the engine and the encoder; the caller holds the engine's turn. A `parked` engine is not woken for it: its VRAM
+        may be another model's now."""
+        if parked:
+            self.engine.discard()
+        elif hasattr(self.engine, "unload"):
+            self.engine.unload()
+        if self.vision is not None and hasattr(self.vision, "unload"):
+            self.vision.unload()
 
     def park(self, fits) -> str:
         """End this model's turn by sleeping its engine, state kept in RAM, its sidecar encoder (if any) ended; see
@@ -378,11 +443,9 @@ class ServiceLoad:
         return self.engine.held_mib()
 
     def evict(self):
-        """End a parked engine without waking it: its VRAM is another model's now."""
+        """End a parked engine without waking it."""
         with self.fifo:
-            self.engine.discard()
-            if self.vision is not None and hasattr(self.vision, "unload"):
-                self.vision.unload()
+            self.end(parked=True)
 
     def _wake(self) -> bool:
         """Wake a sleeping engine (caller holds fifo). False: the wake failed and the engine was ended, so the caller
@@ -538,7 +601,7 @@ class ServiceLoad:
             print(f"[server] {name or 'model'} sleeps after {self.idle_sleep_s:g} s idle", flush=True)
 
         def loop():
-            while True:
+            while not self.stopping.is_set():
                 time.sleep(max(1.0, min(30.0, self.idle_sleep_s / 4)))
                 try:
                     self.sleep(idle_for=self.idle_sleep_s)

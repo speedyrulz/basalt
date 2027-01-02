@@ -93,7 +93,7 @@ class TotalsUptime(unittest.TestCase):
     def test_totals_recover_after_access_denied(self):
         service = self.service
         with service.status_lock:
-            with patch("serve.totals.os.replace", side_effect=PermissionError("file in use")) as replace, \
+            with patch("serve.util.atomic_file.os.replace", side_effect=PermissionError("file in use")) as replace, \
                     patch("serve.service_core.print") as warning:
                 for count in (13, 14):
                     service.requests_done = count
@@ -107,7 +107,7 @@ class TotalsUptime(unittest.TestCase):
             self.assertEqual(json.loads(self.saved_path.read_text())["requests"], 15)
 
     def test_totals_still_stop_on_disk_error(self):
-        with self.service.status_lock, patch("serve.totals.os.replace", side_effect=OSError("disk full")) as replace:
+        with self.service.status_lock, patch("serve.util.atomic_file.os.replace", side_effect=OSError("disk full")) as replace:
             self.service._save_totals()
             self.service._save_totals()
             replace.assert_called_once()
@@ -126,6 +126,20 @@ class TotalsUptime(unittest.TestCase):
         priced = self.request("/api/pricing", {"cost_input_per_million": 2})["totals"]
         self.assertEqual(priced["since"], self.saved_since)
         self.assertEqual(json.loads(self.saved_path.read_text(encoding="utf-8"))["since"], self.saved_since)
+
+    def test_large_finite_rate_keeps_pricing_and_metrics_valid(self):
+        # The saved 500 tokens cost a representable amount even if their count times the rate overflows.
+        priced = self.request("/api/pricing", {"cost_output_per_million": 1e308})["totals"]
+        self.assertEqual(priced["cost_usd"], 5e304)
+        self.assertEqual(self.request("/metrics")["totals"]["cost_usd"], priced["cost_usd"])
+        with self.service.status_lock:
+            self.service.totals["written"] = 2_000_000
+        # Once the cost itself overflows, the rate and counts are still usable.
+        priced = self.request("/api/pricing", {})["totals"]
+        self.assertIsNone(priced["cost_usd"])
+        self.assertEqual(priced["cost_output_per_million"], 1e308)
+        self.assertEqual(self.request("/metrics")["totals"], priced)
+        self.assertIsNone(json.loads(self.saved_path.read_text())["cost_usd"])
 
     def test_reset_moves_only_the_totals_clock(self):
         reset_start = int(time.time())

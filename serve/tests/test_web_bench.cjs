@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { BENCH_ORDER, benchPayload, benchFiller, benchPrefillPayload, benchBody, benchSpec, benchTimings, benchRow } = require("../web/bench.js");
+const { BENCH_REV, BENCH_ORDER, benchPayload, benchFiller, benchPrefillPayload, benchBody, benchSpec, benchTimings, benchRow } = require("../web/bench.js");
 
 // fixed order: the drafter carries state across requests
 assert.deepEqual(BENCH_ORDER, ["conv", "struct", "prose", "prefill"]);
@@ -23,6 +23,10 @@ if (fs.existsSync(script)) {
   assert.ok(src.includes(st.messages[0].content.replace(/"/g, '\\"')), "struct prompt differs from bench.sh");
 }
 
+// the server compares only runs of one revision: a change here needs a new BENCH_REV with the new hash
+const sent = JSON.stringify(BENCH_ORDER.map(id => benchBody(id, "m", 0)));
+assert.deepEqual([BENCH_REV, require("node:crypto").createHash("sha256").update(sent).digest("hex").slice(0, 16)], [1, "77b4a51a507880cd"]);
+
 // prefill: ~40k deterministic characters, nonce first, question last
 const f = benchFiller();
 assert.equal(f.length, 32700);
@@ -35,6 +39,7 @@ assert.equal(p.max_tokens, 32); assert.equal(p.temperature, 0); assert.deepEqual
 assert.notEqual(benchPrefillPayload("m", 1).messages[0].content, benchPrefillPayload("m", 2).messages[0].content, "the nonce defeats the prompt cache");
 assert.deepEqual(benchBody("prefill", "m", 5), benchPrefillPayload("m", 5));
 assert.deepEqual(benchBody("conv", "m", 5), benchPayload("conv", "m"));
+assert.ok(["prefill", "conv"].every(id => !("priority" in benchBody(id, "m", 5))));     // measured as any other request
 
 // bench.sh report(): acceptance and len = n / (n - accepted); omitted without draft counters
 const sp = benchSpec(1000, 400, 300);
@@ -63,8 +68,8 @@ const vm = require("node:vm");
 (async () => {
   const benchSrc = fs.readFileSync(path.join(__dirname, "../web/bench.js"), "utf8");
   const coverSrc = /function coverPage[\s\S]*?\n}\r?\n/.exec(fs.readFileSync(path.join(__dirname, "../web/share.js"), "utf8"))[0];
-  async function runBenchAuth({ btLock, sessionStorage, window, urls = [], page = [], trigger = null, find = () => null, shared = () => {} }) {
-    const authHeaders = [];
+  function bootBench({ btLock, sessionStorage, window, urls = [], page = [], trigger = null, find = () => null, shared = () => {}, keep = () => ({ ok: true, json: async () => ({ compare: { status: "first" } }) }) } = {}) {
+    const authHeaders = [], kept = [], notes = [];
     const hostChildren = [];
     const makeNode = (tag = "div") => {
       const n = {
@@ -79,6 +84,7 @@ const vm = require("node:vm");
             "#bn-close": makeNode("button"),
             "#bn-run": makeNode("button"),
             "#bn-cancel": makeNode("button"),
+            "#bn-hist": makeNode("button"),
             ".bnp": makeNode("div"),
           };
         },
@@ -99,7 +105,8 @@ const vm = require("node:vm");
       AbortController,
       sessionStorage,
       BTI18N: { t: k => k, onChange() {}, apply() {} },
-      BTShare: { open: shared },
+      BTShare: { open: shared, redrawNote: () => notes.push(1) },
+      BTBenchHistory: { say: c => c.status, open: m => notes.push("history " + m) },
       document: {
         activeElement: trigger,
         body: { append(x) { hostChildren.push(x); }, get children() { return [...page, ...hostChildren]; } },
@@ -110,6 +117,7 @@ const vm = require("node:vm");
       },
       CSS: { escape: x => x },
       fetch: async (url, opts) => {
+        if (url === "api/bench") { kept.push([opts.headers.Authorization || null, JSON.parse(opts.body)]); return keep(); }
         urls.push(url);
         authHeaders.push(opts.headers.Authorization || null);
         return {
@@ -122,11 +130,70 @@ const vm = require("node:vm");
     if (btLock !== undefined) ctx.BTLock = btLock;
     if (window !== undefined) ctx.window = window;
     vm.runInNewContext(coverSrc + benchSrc + "\nglobalThis.BTBench = BTBench;", ctx);
+    return { ctx, hostChildren, authHeaders, kept, notes };
+  }
+  async function runBenchAuth(options) {
+    const { ctx, hostChildren, authHeaders } = bootBench(options);
     ctx.BTBench.open(() => ({ ready: true, busy: false, model: "m", gpu: "g", cpu: "c", build: "b" }), true);
     const host = hostChildren.at(-1);
-    host.querySelector("#bn-run").onclick();
-    for (let i = 0; i < 40; i++) await Promise.resolve();
+    await host.querySelector("#bn-run").onclick();
     return authHeaders;
+  }
+
+  // A busy rig holds the run. Closing mid-run cancels the first fixture.
+  {
+    const { ctx, hostChildren } = bootBench();
+    const started = [];
+    let busy = true;
+    ctx.fetch = (url, opts) => new Promise((resolve, reject) => {
+      started.push(opts.signal);
+      opts.signal.addEventListener("abort", () => reject(new Error("cancelled")));
+    });
+    ctx.BTBench.open(() => ({ ready: true, busy, model: "m" }), true);
+    const panel = hostChildren.at(-1);
+    await panel.querySelector("#bn-run").onclick();
+    assert.match(panel.innerHTML, /bench.waitIdle/);
+    assert.equal(started.length, 0);
+    busy = false;
+    const run = panel.querySelector("#bn-run").onclick();
+    ctx.BTBench.close();
+    assert.equal(started.length, 1);
+    assert.ok(started[0].aborted, "closing the dialog cancels the active fixture");
+    await run;
+  }
+
+  // a finished run goes to the server once, after the card is up; its note says how the run compares, or that it was not kept
+  const rigOf = () => ({ ready: true, busy: false, model: "m", gpu: "g", cpu: "c", build: "b" });
+  for (const [keep, said] of [[undefined, "first"], [() => ({ ok: false, status: 400 }), "not_kept"], [() => { throw new Error("offline"); }, "not_kept"]]) {
+    let card = null, early = null;
+    const stored = {}, t = bootBench({ keep, btLock: { key: () => "k" }, sessionStorage: { getItem: () => null, setItem(k, v) { stored[k] = v; } },
+      shared: d => { card = d; early = [d.said(), t.kept.length]; } });
+    t.ctx.BTBench.open(rigOf, true);
+    await t.hostChildren.at(-1).querySelector("#bn-run").onclick();
+    assert.deepEqual(early, ["", 0], "the card does not wait for the server");
+    assert.equal(t.kept.length, 1);
+    const [auth, body] = t.kept[0];
+    assert.equal(auth, "Bearer k");
+    assert.deepEqual([body.model, body.rev, body.took_s, Object.keys(body).length], ["m", BENCH_REV, 0, 4]);
+    assert.deepEqual(body.rows.conv, { tps: 50, n: 10, acc: null, len: null, est: false });
+    assert.deepEqual(body.rows.prefill, { tps: 200, n: 10, est: false });
+    assert.deepEqual([card.said(), t.notes, JSON.parse(stored["basalt.bench"]).compare.status], [said, [1], said]);
+    card.history();
+    assert.equal(t.notes.at(-1), "history m");
+  }
+  // one that was cancelled or failed is not sent
+  {
+    const t = bootBench();
+    t.ctx.fetch = async url => { assert.notEqual(url, "api/bench"); t.ctx.BTBench.close(); return { ok: true, json: async () => ({}) }; };
+    t.ctx.BTBench.open(rigOf, true);
+    await t.hostChildren.at(-1).querySelector("#bn-run").onclick();
+    t.ctx.fetch = async url => { assert.notEqual(url, "api/bench"); return { ok: false, status: 500, json: async () => null }; };
+    t.ctx.BTBench.open(rigOf, true);
+    const panel = t.hostChildren.at(-1);
+    await panel.querySelector("#bn-run").onclick();
+    assert.match(panel.innerHTML, /bench.failed/);
+    panel.querySelector("#bn-hist").onclick();
+    assert.deepEqual(t.notes, ["history m"]);
   }
 
   const throwingStorage = {
@@ -162,7 +229,7 @@ const vm = require("node:vm");
     // a top bar that redrew during the run has a new button in the old one's place: that one takes the focus
     const old = button(), now = button();
     await runBenchAuth({ btLock: { key: () => { old.isConnected = false; return ""; } }, sessionStorage: throwingStorage, trigger: old,
-      find: q => q === '#top [data-k="share"]' ? now : null, shared: () => { atCard = [old.focused, now.focused]; } });
+      find: q => q === ':is(#top, #p-stats) [data-k="share"]' ? now : null, shared: () => { atCard = [old.focused, now.focused]; } });
     assert.deepEqual(atCard, [0, 1]);
   }
 

@@ -3,8 +3,8 @@
 A proposal is a target block ("engine", "server", a model entry, or "new" for another one) and the keys to set in it, null
 removing one, or the removal of the whole block. The server makes the edit itself on the text on disk, so comments, order and
 formatting stay, and checks the result as a start does. A flag marked `by_hand` in data/flags.toml (who may use the server,
-a program, a diagnostic) is refused: only a person changes those, in the file. The file is read at start only, so a saved
-change waits for the server's restart.
+a program, a diagnostic) is refused: only a person changes those, in the file. A saved change waits for a
+reload of its model (serve/reload.py), or for the server's restart.
 """
 from __future__ import annotations
 
@@ -15,9 +15,8 @@ import math
 import os
 import re
 import shlex
-import stat
 import subprocess
-import tempfile
+from serve.util.atomic_file import write_file
 import threading
 import unicodedata
 from pathlib import Path
@@ -292,9 +291,25 @@ def entry_name(entry: dict) -> str:
     return str(entry.get("alias") or re.split(r"[/\\]", str(entry.get("model", "")))[-1])
 
 
-def find_target(target, models: list[dict], served: list[tuple[str, str]]) -> str | int:
+def served_matches(entry, path) -> bool:
+    """Whether a served metadata entry — (name, file name[, full pack path]) — names the pack at `path`. The server
+    records the pack's full startup path; an existing full path is compared as the same file (a symlinked folder or
+    link is the same pack), and only metadata without one falls back to the file's own name."""
+    full = str(entry[2]) if len(entry) > 2 and entry[2] else ""
+    if full and os.path.isabs(full):
+        try:
+            return os.path.samefile(full, path)
+        except OSError:                       # the file is gone: the spelling is all that is left to compare
+            return os.path.abspath(full) == os.path.abspath(str(path))
+    file = str(entry[1]) if len(entry) > 1 and entry[1] else ""
+    return bool(file) and Path(file).name == Path(str(path)).name
+
+
+def find_target(target, models: list[dict], served: list[tuple], base=None) -> str | int:
     """The block a proposal names: "engine", "server", NEW, or a model entry's index, by its alias, its file, the name the
-    server lists it under (`served`: (name, file name) of each entry at start) or its place, models[N]."""
+    server lists it under (`served`: (name, file name[, full pack path]) of each entry at start) or its place,
+    models[N]. A full served path is compared with the entry's path, relative to `base`; without one, the file name
+    is compared with the entry's file name."""
     if target in (*BLOCKS, NEW):
         return target
     if not isinstance(target, str) or not target.strip():
@@ -303,10 +318,32 @@ def find_target(target, models: list[dict], served: list[tuple[str, str]]) -> st
     place = re.fullmatch(r"models\[(\d{1,4})\]", want)
     if place and int(place[1]) < len(models):
         return int(place[1])
-    base = [re.split(r"[/\\]", str(m.get("model", "")))[-1] for m in models]
-    listed = [n if len(served) == len(models) and f == b else None for (n, f), b in zip(served, base)] or [None] * len(models)
-    for names in ([m.get("alias") for m in models], [m.get("model") for m in models], listed, base,
-                  [b.rsplit(".", 1)[0] for b in base]):
+    file_names = [re.split(r"[/\\]", str(m.get("model", "")))[-1] for m in models]
+
+    def model_path(model) -> Path | None:
+        given = str(model.get("model") or "")
+        if not given:
+            return None
+        path = Path(os.path.expanduser(given))
+        return path if path.is_absolute() else Path(base or ".") / path
+
+    def is_this_model(entry, model) -> bool:
+        path = model_path(model)
+        return path is not None and served_matches(entry, path)
+
+    # A recorded full path maps a served name to its own model wherever it sits; a bare (name, file) record and
+    # repeated files keep the old aligned-position mapping, where the server's order is the file's order.
+    listed = [None] * len(models)
+    for i, model in enumerate(models):
+        path = model_path(model)
+        if path is not None and len(served) == len(models) and served_matches(served[i], path):
+            listed[i] = served[i][0]
+            continue
+        matches = [entry[0] for entry in served if len(entry) > 2 and entry[2] and is_this_model(entry, model)]
+        if len(matches) == 1:
+            listed[i] = matches[0]
+    for names in ([m.get("alias") for m in models], [m.get("model") for m in models], listed, file_names,
+                  [b.rsplit(".", 1)[0] for b in file_names]):
         found = [i for i, n in enumerate(names) if isinstance(n, str) and n.lower() == want.lower()]
         if len(found) == 1:
             return found[0]
@@ -320,24 +357,9 @@ def find_target(target, models: list[dict], served: list[tuple[str, str]]) -> st
 # ---- the file ----
 
 def _put(path: str, data: bytes, like: os.stat_result) -> None:
-    """Write `path` atomically, readable by whoever could read the file `like` describes and by nobody else."""
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".basalt-config-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        now = os.stat(tmp)
-        if (now.st_uid, now.st_gid) != (like.st_uid, like.st_gid):
-            os.chown(tmp, like.st_uid, like.st_gid)     # a server run by another user keeps the file its owner's
-        os.chmod(tmp, stat.S_IMODE(like.st_mode))
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """Write `path` atomically, readable by whoever could read the file `like` describes and by nobody else: a server run by
+    another user keeps the file its owner's."""
+    write_file(path, data, prefix=".basalt-config-", like=like)
 
 
 def _entry_lines(entry: dict) -> str:
@@ -346,12 +368,14 @@ def _entry_lines(entry: dict) -> str:
 
 class ConfigEditor:
     """The config file of a running server. `cli` is the command line it was started with; `served` gives the names of
-    its models and `cards` the machine's cards (telemetry.machine_cards; none: not known). Without a file a proposal is words for the command line."""
+    its models and, where known, their packs' full startup paths; `cards` the machine's cards (telemetry.machine_cards;
+    none: not known). Without a file a proposal is words for the command line."""
 
     def __init__(self, path: str | None, cli: list[str], engine_bin: str | None = None, served=lambda: [], cards=list):
         self.path = os.path.abspath(path) if path else None
         self.cli, self.engine_bin, self.served, self.cards = list(cli), engine_bin, served, cards
-        self.lock = threading.Lock()
+        # reentrant: a deletion holds it across its saves and the file unlinks, so no other save lands in between
+        self.lock = threading.RLock()
         self.written: str | None = None                 # the revision this server saved last
 
     @property
@@ -456,7 +480,7 @@ class ConfigEditor:
         models = raw["models"]
         if not isinstance(models, list) or not all(isinstance(m, dict) for m in models):
             raise ValueError("the config file's models is not a list of entries")
-        at = find_target(target, models, self.served())
+        at = find_target(target, models, self.served(), config_dir(self.path))
         block = "entry" if isinstance(at, int) or at == NEW else at
         old = {} if at == NEW else models[at] if isinstance(at, int) else raw.get(at, {})
         if not isinstance(old, dict):
@@ -482,8 +506,8 @@ class ConfigEditor:
             want = {k: v for k, v in want.items() if (k in have if v is None else k not in have
                                                       or type(have[k]) is not type(v) or have[k] != v)}
             if not want:
-                raise ValueError("nothing to change: the config file already says so. If the server doesn't show it yet, it "
-                                 "needs a restart")
+                raise ValueError("nothing to change: the config file already says so. If the server doesn't show it yet, the "
+                                 "model needs a reload, or the server a restart")
             if at == NEW:
                 want = {k: want[k] for k in sorted(want, key=lambda k: ("model", "alias").index(k) if k in ("model", "alias") else 2)}
             new = edit_text(text, at, want)
@@ -509,6 +533,67 @@ class ConfigEditor:
         if size:
             proposal["pack"] = {"gib": round(size / 2**30, 1), "cards": self.cards()}
         return new, proposal
+
+    def _edit_removal(self, targets: list[int], files: bool = True) -> tuple[str, dict]:
+        """(the file's new text, the proposal) of removing the model entries at targets in one save. Every entry is
+        checked before the text changes, so a refused removal leaves the file as it was."""
+        text, revision = self._read()
+        raw = read_config(self.path, text)
+        models = raw["models"]
+        if not isinstance(models, list) or not all(isinstance(m, dict) for m in models):
+            raise ValueError("the config file's models is not a list of entries")
+        ats = sorted(set(targets))
+        if not ats or ats[0] < 0 or ats[-1] >= len(models):
+            raise ValueError("there is nothing to remove")
+        if len(ats) == len(models):
+            raise ValueError("this is the only model, and the server does not start without one: add another first")
+        changes, names = [], []
+        for at in ats:
+            have = {config_name(k): v for k, v in models[at].items()}
+            names.append(entry_name(models[at]))
+            changes += [{"key": k, "from": have.get(k), "to": None} for k in have]
+        new = text
+        for at in reversed(ats):
+            new = remove_block(new, at)
+        try:
+            self._check_start(new, files)
+        except ValueError as e:
+            try:
+                self._check_start(text, files)
+            except ValueError as before:
+                if str(before) == str(e):
+                    raise ValueError(f"the config file already has an error, which has to be fixed first: {before}") from None
+            raise ValueError(f"the server would not start with this change: {e}") from None
+        proposal = {"target": ", ".join(f"models[{at}]" for at in ats), "block": "entry", "op": "remove",
+                    "file": os.path.basename(self.path), "name": ", ".join(names), "revision": revision,
+                    "changes": changes, "notes": []}
+        return new, proposal
+
+    def propose_removal(self, targets: list[int], local: bool) -> dict:
+        """What removing the model entries at targets together would do, with nothing written: one proposal for
+        one save, so a validation failure leaves the file unchanged."""
+        if not self.path:
+            raise ValueError("the server was started without a config file, with one model on its command line")
+        proposal = self._edit_removal(targets, files=local)[1]
+        why = "" if local and self.writable() else "read-only" if local else "remote"
+        if why:
+            del proposal["revision"]
+            proposal.update(paste=why, add="")
+        return proposal
+
+    def save_removal(self, targets: list[int], revision: str) -> dict:
+        """Remove the model entries at targets in one write. Conflict when the file is not the one revision names."""
+        with self.lock:
+            if not self.path:
+                raise ValueError("the server was started without a config file")
+            if revision != self._read()[1]:
+                raise Conflict("the config file changed since this was proposed")
+            new, proposal = self._edit_removal(targets)
+            if revision != proposal["revision"]:
+                raise Conflict("the config file changed since this was proposed")
+            self.write(new, revision)
+            return {"status": "saved", "file": proposal["file"], "changes": proposal["changes"],
+                    "backup": os.path.basename(self.backup)}
 
     def _check_model(self, at: int, text: str, changes: dict) -> None:
         """A flag its model does not have stops an entry's start: ask the engine, which reads the file's header only."""

@@ -10,12 +10,32 @@ figure: what an API would have charged for the same work.
 from __future__ import annotations
 import json
 import math
-import os
-import tempfile
 import time
 from pathlib import Path
 
+from serve.util.atomic_file import write_file
+
 TOTALS_KEYS = ("requests", "prompt", "reused", "written", "prompt_ms", "decode_ms")
+
+
+def new_totals() -> dict:
+    """The sums of a model's finished requests, or of one API key's on it, before the first."""
+    return {"prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0}
+
+
+def new_key_totals() -> dict:
+    """What one named API key used of a model, before its first request. `last`: when its latest one ended, 0 before."""
+    return {"requests": 0, **new_totals(), "last": 0}
+
+
+def key_totals_saved(saved: dict) -> dict[str, dict]:
+    """The counts per named API key of a saved file, under each key's id; what is not a finite number counts as none."""
+    rows, out = saved.get("keys"), {}
+    for key, row in rows.items() if isinstance(rows, dict) else ():
+        if isinstance(row, dict):
+            out[key] = totals_add_saved(new_key_totals(), {k: v for k, v in row.items() if k in TOTALS_KEYS})
+            out[key]["last"] = int(row["last"]) if _finite_number(row.get("last")) else 0
+    return out
 
 
 def totals_path_of(given: str, config: str | None) -> str | None:
@@ -78,8 +98,8 @@ def totals_add_saved(totals: dict, saved: dict) -> dict:
     return totals
 
 
-def totals_write_file(path: str | Path, totals: dict) -> None:
-    """Write the totals to a file atomically (via a temp file in the same directory)."""
+def totals_write_file(path: str | Path, totals: dict, key_totals: dict[str, dict] | None = None) -> None:
+    """Write the totals, and the counts per named API key if there are any, to a file atomically."""
     data = {"since": totals.get("since", time.time())}
     for key in TOTALS_KEYS:
         data[key] = totals.get(key, 0)
@@ -88,18 +108,9 @@ def totals_write_file(path: str | Path, totals: dict) -> None:
                 "cost_cache_write_per_million", "cost_cache_hit_per_million", "cost_usd"):
         if key in totals:
             data[key] = totals[key]
-    directory = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    if key_totals:
+        data["keys"] = key_totals
+    write_file(path, json.dumps(data, indent=2).encode(), prefix=".basalt-totals-", sync=False)
 
 
 def totals_reset_file(path: str | Path) -> Path | None:
@@ -123,8 +134,12 @@ def totals_cost(totals: dict, in_per_million=0, out_per_million=0,
     plain = float(in_per_million or 0)
     write = plain if cache_write_per_million is None else float(cache_write_per_million or 0)
     read = plain if cache_hit_per_million is None else float(cache_hit_per_million or 0)
-    return ((given - held) * write + held * read
-            + (totals.get("written", 0) or 0) * float(out_per_million or 0)) / 1e6
+    written, output = totals.get("written", 0) or 0, float(out_per_million or 0)
+    cost = ((given - held) * write + held * read + written * output) / 1e6
+    # Keep normal rounding, scaling first only when the intermediate sum overflows.
+    if not math.isfinite(cost):
+        cost = (given - held) / 1e6 * write + held / 1e6 * read + written / 1e6 * output
+    return cost
 
 
 def totals_with_cost(totals: dict, in_per_million=0, out_per_million=0,
@@ -135,6 +150,6 @@ def totals_with_cost(totals: dict, in_per_million=0, out_per_million=0,
     totals["cost_output_per_million"] = out_per_million or 0
     totals["cost_cache_write_per_million"] = plain if cache_write_per_million is None else cache_write_per_million
     totals["cost_cache_hit_per_million"] = plain if cache_hit_per_million is None else cache_hit_per_million
-    totals["cost_usd"] = round(totals_cost(totals, in_per_million, out_per_million,
-                                           cache_write_per_million, cache_hit_per_million), 4)
+    cost = totals_cost(totals, in_per_million, out_per_million, cache_write_per_million, cache_hit_per_million)
+    totals["cost_usd"] = round(cost, 4) if math.isfinite(cost) else None
     return totals

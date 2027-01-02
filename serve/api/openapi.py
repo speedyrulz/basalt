@@ -16,6 +16,8 @@ OPENAPI = "3.1.0"
 # Why the server closed the thinking itself; absent when it ended on its own
 _WRAP_UP = {"type": "string", "enum": ["budget", "loop"],
             "description": "first thinking stop: the token budget, or a loop (repetition, code-block limit or reopening after a forced close)"}
+_PRIORITY = {"type": "integer", "default": 0, "description": "Same field as vLLM's: waiting requests with a lower "
+             "number go first. Those with the same number mostly go in arrival order"}
 
 
 def _ref(name: str) -> dict:
@@ -28,6 +30,8 @@ def _err():
 
 
 def _schemas() -> dict:
+    effort = ("The model's effort tiers are listed highest first in `reasoning.supported_efforts` at `/v1/models`. "
+              "Depending on the model, `none` or `minimal` may still produce reasoning tokens.")
     text_part = {"type": "object", "properties": {"type": {"type": "string"}, "text": {"type": "string"}},
                  "required": ["type"]}
     image_part = {"type": "object", "properties": {"type": {"type": "string"},
@@ -48,6 +52,13 @@ def _schemas() -> dict:
         {"properties": {"type": {"enum": image_types}}, "required": ["type", "uuid"]},
         {"properties": {"type": {"enum": ["image_url", "input_image"]}, "image_url": {"type": "null"}},
          "required": ["type", "image_url"]}]}}
+    # A namespace member or a flat Chat tool can omit the type. Top-level Responses tools must name it.
+    flat_tool = {"type": "object", "properties": {
+        "type": {"type": "string", "enum": ["function", "custom"]},
+        "name": {"type": "string", "minLength": 1}, "description": {"type": "string"},
+        "parameters": {"type": "object"}, "strict": {"type": "boolean"},
+        "format": {"type": "object"}}, "required": ["name"]}
+    response_tools = {"type": "array", "items": _ref("ResponsesTool")}
     return {
         "Error": {"type": "object", "properties": {"error": {"type": "object", "properties": {
             "message": {"type": "string"}, "type": {"type": "string"}, "param": {"type": ["string", "null"]},
@@ -103,11 +114,15 @@ def _schemas() -> dict:
             "name": {"type": "string"}, "tool_call_id": {"type": "string"},
             "tool_calls": {"type": "array", "items": {"type": "object"}},
             "reasoning_content": {"type": "string"}, "reasoning": {"type": "string"}}, "required": ["role"]},
-        "Tool": {"type": "object", "properties": {
-            "type": {"type": "string", "enum": ["function", "custom"]},
-            "name": {"type": "string"}, "description": {"type": "string"},
-            "parameters": {"type": "object"}, "strict": {"type": "boolean"},
-            "format": {"type": "object"}}, "required": ["type", "name"]},
+        "Tool": {**flat_tool, "required": ["type", "name"]},
+        "ToolNamespace": {"type": "object", "required": ["type", "name"], "properties": {
+            "type": {"const": "namespace"}, "name": {"type": "string", "minLength": 1},
+            "description": {"type": ["string", "null"]}, "tools": {"type": "array", "items": flat_tool}}},
+        "ResponsesTool": {"oneOf": [
+            _ref("Tool"), _ref("ToolNamespace"),
+            {"type": "object", "required": ["type"], "properties": {
+                "type": {"const": "tool_search"}, "execution": {"const": "client"}, "name": {"const": "tool_search"},
+                "description": {"type": "string"}, "parameters": {"type": "object"}}}]},
         # Chat Completions names a function tool's shape inside "function"; Responses and the custom tools name
         # it on the tool itself
         "ChatTool": {"anyOf": [
@@ -118,12 +133,7 @@ def _schemas() -> dict:
                     "parameters": {"type": "object"}, "strict": {"type": "boolean"}},
                     "required": ["name"]}},
                 "required": ["type", "function"]},
-            {"type": "object", "properties": {
-                "type": {"type": "string", "enum": ["function", "custom"]},
-                "name": {"type": "string"}, "description": {"type": "string"},
-                "parameters": {"type": "object"}, "strict": {"type": "boolean"},
-                "format": {"type": "object"}},
-                "required": ["name"]}],
+            flat_tool],
             "additionalProperties": True},
         "CompletionRequest": {"type": "object", "properties": {
             "model": {"type": "string"},
@@ -132,16 +142,17 @@ def _schemas() -> dict:
                        "description": "the raw prompt the model continues: a string, or a list of exactly one"},
             "suffix": {"type": "string", "description": "the text the model reads after the prompt"},
             "echo": {"type": "boolean"},
-            "stream": {"type": "boolean"},
-            "stream_options": {"type": "object"},
+            "stream": {"type": "boolean", "description": "The last chunk carries `usage` and the finish reason before `[DONE]`."},
             "max_tokens": {"type": "integer"}, "max_completion_tokens": {"type": "integer"},
             "stop": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
             "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"},
             "min_p": {"type": "number"}, "seed": {"type": "integer"},
             "presence_penalty": {"type": "number"}, "frequency_penalty": {"type": "number"},
             "repetition_penalty": {"type": "number"}, "penalty_last_n": {"type": "integer"},
-            "logprobs": {"type": "boolean"}, "top_logprobs": {"type": "integer", "maximum": 20},
+            "priority": _PRIORITY,
             "grammar": {"type": "string"}, "grammar_schema": {"type": "object"}},
+            "description": "Raw completions ignore `logprobs`, `top_logprobs` and `stream_options`. "
+                           "Use `/v1/chat/completions` for these options.",
             "required": ["prompt"], "additionalProperties": True},
         # /v1/completions/stream's first body line: what /v1/completions takes, less the prompt - the input
         # arrives as the lines after it. The raw samplers /v1/completions takes are taken as well.
@@ -154,6 +165,7 @@ def _schemas() -> dict:
             "stop": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
                      "description": "string stops; a token-id session (prompt_tokens) takes none - a stop can "
                                     "cut a token, which the session's token-id continuation cannot represent exactly"},
+            "priority": _PRIORITY,
             "grammar": {"type": "string"}, "grammar_schema": {"type": "object"}},
             "additionalProperties": True},
         "ChatRequest": {"type": "object", "properties": {
@@ -161,6 +173,7 @@ def _schemas() -> dict:
             "messages": {"type": "array", "items": _ref("ChatMessage")},
             "stream": {"type": "boolean", "description": "the reply as server-sent events: one `chat.completion.chunk` per step, a final `usage` chunk under `stream_options`"},
             "stream_options": {"type": "object", "properties": {"include_usage": {"type": "boolean"}}},
+            "stream_tool_args": {"type": "boolean", "description": "Mistral 5: stream tool argument deltas while the call is generated; only JSON true enables streaming; the final call is still validated"},
             "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"},
             "min_p": {"type": "number"}, "seed": {"type": "integer"},
             "max_tokens": {"type": "integer"}, "max_completion_tokens": {"type": "integer"},
@@ -176,11 +189,12 @@ def _schemas() -> dict:
                 "type": {"type": "string", "enum": ["text", "json_object", "json_schema"]},
                 "json_schema": {"type": "object"}},
                 "description": "`json_object` and `json_schema` are held to their schema by the engine's grammar"},
-            "reasoning_effort": {"type": "string", "description": "the model's effort tiers, highest first in `/v1/models`' `reasoning.supported_efforts`; `none` or `minimal` leaves thinking off"},
+            "reasoning_effort": {"type": "string", "description": effort},
             "reasoning_budget_tokens": {"type": "integer", "description": "Thinking token limit. Omit to use the server settings. An explicit value of zero or less removes the thinking limit and opts out of the answer reserve."},
             "thinking": {"type": "boolean", "description": "Basalt's own: the thinking switch a request names"},
             "thinking_temperature": {"type": "number", "description": "Basalt's own: the thinking block's sampling"},
             "session_id": {"type": "string", "description": "Basalt's own: the conversation the request continues"},
+            "priority": _PRIORITY,
             "enable_thinking": {"type": "boolean", "description": "llama.cpp's name for `thinking`"}},
             "required": ["messages"], "additionalProperties": True},
         "ChatCompletion": {"type": "object", "properties": {
@@ -212,8 +226,21 @@ def _schemas() -> dict:
                                                                     {"type": "array", "items": _ref("ResponsesContentPart")}]}}},
             {"type": "object", "required": ["type"], "properties": {"type": {"const": "reasoning"}, "summary": {"type": "array"},
                                               "content": {"type": "array"}}},
-            {"type": "object", "required": ["type"], "properties": {"type": {"const": "function_call"}, "call_id": {"type": "string"},
-                                              "name": {"type": "string"}, "arguments": {"type": "string"}}},
+            {"type": "object", "required": ["type", "name"], "properties": {
+                "type": {"const": "function_call"}, "call_id": {"type": "string"}, "name": {"type": "string", "minLength": 1},
+                "namespace": {"type": ["string", "null"]}, "arguments": {"type": ["string", "object"]}}},
+            {"type": "object", "required": ["type", "name"], "properties": {
+                "type": {"const": "custom_tool_call"}, "call_id": {"type": "string"}, "name": {"type": "string", "minLength": 1},
+                "namespace": {"type": ["string", "null"]}, "input": {"type": "string"}}},
+            {"type": "object", "required": ["type"], "properties": {
+                "type": {"const": "tool_search_call"}, "call_id": {"type": "string"}, "execution": {"const": "client"},
+                "arguments": {"type": ["object", "string"]}}},
+            {"type": "object", "required": ["type"], "properties": {
+                "type": {"const": "tool_search_output"}, "call_id": {"type": "string"}, "execution": {"const": "client"},
+                "tools": {"oneOf": [{"type": "string"},
+                                    {"type": "array", "items": {"oneOf": [flat_tool, _ref("ToolNamespace")]}}]}}},
+            {"type": "object", "required": ["type", "tools"], "properties": {
+                "type": {"const": "additional_tools"}, "tools": response_tools}},
             {"type": "object", "required": ["type"], "properties": {
                 "type": {"enum": ["function_call_output", "custom_tool_call_output"]}, "call_id": {"type": "string"},
                 "output": {"description": "Tool output may include input_image parts with UUIDs.",
@@ -227,10 +254,11 @@ def _schemas() -> dict:
                                        {"type": "array", "items": _ref("ResponsesContentPart")}]},
             "stream": {"type": "boolean", "description": "the reply as server-sent events of typed `response.*` events; a reasoning item's thinking rides one channel: `reasoning_summary_text` when `reasoning.summary` asks for a summary, else `reasoning_text`"},
             "stream_options": {"type": "object"},
-            "tools": {"type": "array", "items": _ref("Tool")},
+            "stream_tool_args": {"type": "boolean", "description": "Mistral 5: stream tool argument deltas while the call is generated; only JSON true enables streaming; the final call is still validated"},
+            "tools": response_tools,
             "tool_choice": {"description": "as on Chat Completions"},
             "reasoning": {"type": "object", "properties": {
-                "effort": {"description": "the model's effort tiers; `none` leaves thinking off"},
+                "effort": {"description": effort},
                 "summary": {"type": ["string", "null"], "enum": ["auto", "concise", "detailed", "none", None], "description": "`auto`, `concise` or `detailed` sends the thinking only on the summary channel (the item's `summary`, the `response.reasoning_summary_*` events), the raw thinking whatever the level; omitted, `null` or `none` sends it only as `reasoning_text` (the item's `content`, the `response.reasoning_text.*` events)"}}},
             "text": {"type": "object", "properties": {"format": {"type": "object"}}},
             "max_output_tokens": {"type": "integer"},
@@ -238,17 +266,29 @@ def _schemas() -> dict:
                         "description": "`message.output_text.logprobs` and `reasoning.encrypted_content`"},
             "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"},
             "seed": {"type": "integer"},
-            "store": {"type": "boolean", "description": "the server keeps nothing: a `store: true` is answered and not retrievable"},
+            "priority": _PRIORITY,
+            "store": {"type": "boolean", "description": "with `--responses-store-mib`, `false` keeps the reply out of the store and anything else stores it; without it nothing is stored"},
             "parallel_tool_calls": {"type": "boolean"},
-            "previous_response_id": {"type": "string", "description": "refused: the server is stateless, send the whole conversation"},
+            "previous_response_id": {"type": "string", "description": "the stored response this one continues: its conversation goes before `input`. Its instructions and tools do not. Refused without `--responses-store-mib`"},
             "background": {"type": "boolean", "description": "refused: use `stream` or wait for the answer"}},
             "required": ["input"], "additionalProperties": True},
+        "ResponseTimings": {"type": "object", "description": "Engine timings when reported. Durations are in milliseconds.",
+                            "properties": {
+            "cache_n": {"type": "integer"}, "prompt_n": {"type": "integer"}, "prompt_ms": {"type": "number"},
+            "prompt_per_token_ms": {"type": ["number", "null"]}, "prompt_per_second": {"type": ["number", "null"]},
+            "predicted_n": {"type": "integer"}, "predicted_ms": {"type": "number"},
+            "predicted_per_token_ms": {"type": ["number", "null"]}, "predicted_per_second": {"type": ["number", "null"]},
+            "read_ms": {"type": "number"}, "read_per_second": {"type": ["number", "null"]},
+            "decode_windows": {"type": "integer"}, "decode_window_tokens": {"type": "integer"},
+            "draft_n": {"type": "integer"}, "draft_n_accepted": {"type": "integer"}}},
         "ResponseObject": {"type": "object", "properties": {
             "id": {"type": "string"}, "object": {"const": "response"}, "created_at": {"type": "integer"},
-            "status": {"type": "string", "enum": ["completed", "failed", "in_progress"]},
+            "status": {"type": "string", "enum": ["completed", "failed", "in_progress", "incomplete"]},
             "error": {"type": ["object", "null"]}, "incomplete_details": {"type": ["object", "null"]},
             "model": {"type": "string"}, "output": {"type": "array", "items": {"type": "object"}},
-            "usage": _ref("Usage"), "store": {"type": "boolean"}}},
+            "usage": _ref("Usage"), "timings": _ref("ResponseTimings"),
+            "store": {"type": "boolean", "description": "whether the reply was stored"},
+            "previous_response_id": {"type": ["string", "null"]}}},
         "MessagesBlock": {"oneOf": [
             {"type": "object", "properties": {"type": {"const": "text"}, "text": {"type": "string"}}},
             {"type": "object", "properties": {"type": {"const": "thinking"}, "thinking": {"type": "string"},
@@ -267,12 +307,14 @@ def _schemas() -> dict:
                 "required": ["role"]},
             "max_tokens": {"type": "integer"},
             "stream": {"type": "boolean", "description": "server-sent events of Anthropic's `message_*` events"},
+            "stream_tool_args": {"type": "boolean", "description": "Mistral 5: stream tool argument deltas while the call is generated; only JSON true enables streaming; the final call is still validated"},
             "system": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "object"}}]},
             "tools": {"type": "array", "items": {"type": "object"}},
             "tool_choice": {"type": "object", "description": "`disable_parallel_tool_use: true` limits a reply to one tool call, as `parallel_tool_calls: false` does on Chat Completions; both hold only where the reply has a grammar (the `grammar` setting on, or `strict: true`)"},
             "thinking": {"type": "object", "properties": {"type": {"type": "string", "enum": ["enabled", "disabled"]},
                                                           "budget_tokens": {"type": "integer"}}},
             "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"},
+            "priority": _PRIORITY,
             "stop_sequences": {"type": "array", "items": {"type": "string"}}},
             "required": ["model", "messages", "max_tokens"], "additionalProperties": True},
         "CountTokensRequest": {"type": "object", "properties": {
@@ -310,6 +352,8 @@ def _schemas() -> dict:
             "basalt": {"type": "object", "properties": {
                 "gpus": {"type": "integer"}, "gpu_ids": {"type": "array", "items": {"type": "integer"}},
                 "kv": {"type": "string"}, "slots": {"type": "integer"}, "video": {"type": "boolean"}}},
+            "elastic_kv_ceiling": {"type": "integer", "minimum": 0,
+                                   "description": "live shared KV capacity in tokens when below one context, outside replica pools"},
             "context_length": {"type": "integer", "description": "omitted when the context is not yet known"},
             "meta": {"type": "object", "required": ["n_ctx"], "properties": {
                 "n_ctx": {"type": "integer", "description": "context length, or 0 if unknown"}}},
@@ -336,17 +380,26 @@ def _schemas() -> dict:
             "tokens": {"type": "array", "items": {"type": "integer"}}}, "required": ["tokens"]},
         "KoboldRequest": {"type": "object", "properties": {
             "prompt": {"type": "string"}, "token_count": {"type": "integer"}, "template": {"type": "string"},
+            "priority": _PRIORITY,
             "stop": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}},
             "additionalProperties": True},
         "ControlRequest": {"type": "object", "properties": {
             "model": {"type": "string", "description": "the model the control names; one loaded: any name"}},
             "additionalProperties": True},
+        "SleepRequest": {"type": "object", "properties": {
+            "model": {"type": "string", "description": "sleep this model alone"},
+            "wait_s": {"type": "number", "minimum": 0, "maximum": 3600, "default": 0,
+                       "description": "seconds for running and queued requests to finish before sleeping all models"}},
+            "maxProperties": 1, "additionalProperties": False},
+        "WakeRequest": {"type": "object", "properties": {
+            "model": {"type": "string", "description": "wake this model alone"}}, "additionalProperties": False},
         "PauseRequest": {"type": "object", "properties": {
             "unload": {"type": "boolean",
                        "description": "unload loaded models too. Retry if busy while a request runs or waits"}},
             "additionalProperties": False},
         "Health": {"type": "object", "properties": {
             "status": {"type": "string"}, "model": {"type": "string"}, "max_context": {"type": "integer"},
+            "context_limited": {"type": "boolean", "description": "present and true when the shown model reports a reduced KV ceiling"},
             "images": {"type": "boolean"}, "api_key": {"type": "boolean"}, "loaded": {"type": "boolean"},
             "loading": {"type": "boolean"}, "percent": {"type": ["number", "null"]},
             "progress": {"type": ["number", "null"]}, "message": {"type": ["string", "null"]}}},
@@ -363,6 +416,8 @@ def _paths() -> dict:
         "required": False, "schema": image_session,
         "description": "Returned for an unkeyed request containing UUID images. Send this token on later image "
                        "requests to retain the same caller scope; absent on ordinary requests and keyed requests."}}
+
+    response_id = {"name": "response_id", "in": "path", "required": True, "schema": {"type": "string"}}
 
     def post(tag, op, desc, req, extra=None):
         out = {"tags": [tag], "summary": desc, "operationId": op,
@@ -389,8 +444,11 @@ def _paths() -> dict:
                 "description": "NDJSON: the first line is the request object (SessionRequest); every line after "
                                "is one input chunk, {\"prompt\": text} or {\"prompt_tokens\": [ids]}, optionally "
                                "with \"sampling\" overrides or a \"max_tokens\" cap; each chunk continues the "
-                               "session's context. The body's end ends the session's input. Chunked or by "
-                               "Content-Length."},
+                               "session's context. An ids chunk may also carry \"multi_modal_data\": "
+                               "{\"image\": \"data:...\"} - one data-URI image; the caller's ids hold the vision "
+                               "wrapper with one pad. Dialects with a closing image marker (Qwen) require it "
+                               "immediately after the pad; the session expands the pad to the encoder's token count. "
+                               "The body's end ends the session's input. Chunked or by Content-Length."},
             "responses": {"200": {"description": "the session: text/event-stream events (\"chunk\"/\"text\", "
                                                   "\"chunk\"/\"done\", \"done\", keep-alives) by default, or one "
                                                   "JSON object under \"stream\": false",
@@ -410,14 +468,31 @@ def _paths() -> dict:
              "responses": {"200": {"description": "the token count", "headers": image_session_headers,
                                    "content": {"application/json": {"schema": _ref("CountTokensResponse")}}},
                            "400": _err(), "401": _err()}})},
-        "/v1/responses": {"post": post("Responses", "createResponse", "one stateless response, streamed or not",
+        "/v1/responses": {"post": post("Responses", "createResponse", "one response, streamed or not",
                                        "ResponsesRequest",
                                        {"parameters": [image_session_parameter],
                                         "responses": {"200": {"description": "the response object, or `text/event-stream` events under `stream`",
                                                               "headers": image_session_headers,
                                                               "content": {"application/json": {"schema": _ref("ResponseObject")},
-                                                                          "text/event-stream": {"schema": {"type": "string"}}}},
-                                                      "400": _err(), "401": _err()}})},
+                                                                          "text/event-stream": {"schema": {
+                                                                              "type": "string",
+                                                                              "description": "Optional `timings` appear beside `response` "
+                                                                                             "on `response.completed` or `response.incomplete`."}}}},
+                                                      "400": _err(), "401": _err(), "413": _err(), "429": _err()}})},
+        "/v1/responses/{response_id}": {
+            "get": {"tags": ["Responses"], "summary": "a stored response, as it was returned", "operationId": "getResponse",
+                    "parameters": [response_id],
+                    "description": "Needs `--responses-store-mib`. Only the API key that made a response finds it.",
+                    "responses": {"200": {"description": "the response",
+                                          "content": {"application/json": {"schema": _ref("ResponseObject")}}},
+                                  "400": _err(), "401": _err(), "404": _err(), "429": _err()}},
+            "delete": {"tags": ["Responses"], "summary": "delete a stored response", "operationId": "deleteResponse",
+                       "parameters": [response_id],
+                       "description": "The turns after it can still be read but not continued.",
+                       "responses": {"200": {"description": "it is gone", "content": {"application/json": {"schema": {
+                                         "type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "response"},
+                                                                          "deleted": {"const": True}}}}}},
+                                     "401": _err(), "404": _err()}}},
         "/v1/models": {"get": {"tags": ["Models"], "summary": "the configured models and their status", "operationId": "listModels",
                                "description": "Includes models still starting and those whose checks failed. Their capabilities are not yet known.",
                                "responses": {"200": {"description": "the list",
@@ -456,8 +531,8 @@ def _paths() -> dict:
                                "responses": {"200": {"description": "the status"}, "401": _err()}}},
         "/v1/load": {"post": post("Control", "loadModel", "load a model ahead of a request", "ControlRequest")},
         "/v1/unload": {"post": post("Control", "unloadModel", "unload a model", "ControlRequest")},
-        "/sleep": {"post": post("Control", "sleep", "put the server or a model to sleep", "ControlRequest")},
-        "/wake": {"post": post("Control", "wake", "wake the server or a model", "ControlRequest")},
+        "/sleep": {"post": post("Control", "sleep", "put the server or a model to sleep", "SleepRequest")},
+        "/wake": {"post": post("Control", "wake", "wake the server or a model", "WakeRequest")},
         "/pause": {"post": post("Control", "pause", "pause the server: new requests are refused with 503 and "
                                                     "Retry-After until POST /wake", "PauseRequest",
                                 {"requestBody": {"required": False,
@@ -490,8 +565,8 @@ def spec(version: str | None = None) -> dict:
                                        "Control", "Compat")],
         "paths": _paths(),
         "components": {"schemas": _schemas(), "securitySchemes": {
-            "bearerAuth": {"type": "http", "scheme": "bearer", "description": "`--api-key KEY`"},
-            "apiKey": {"type": "apiKey", "in": "header", "name": "x-api-key", "description": "`--api-key KEY`"}}},
+            "bearerAuth": {"type": "http", "scheme": "bearer", "description": "`--api-key KEY`, or a named API key on the model routes"},
+            "apiKey": {"type": "apiKey", "in": "header", "name": "x-api-key", "description": "`--api-key KEY`, or a named API key on the model routes"}}},
     }
 
 

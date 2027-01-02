@@ -38,6 +38,9 @@ jobs:
   # today's rules, which exempt the entries written before the Summary line.
   changelog:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
     timeout-minutes: 10
     steps:
       # the upload job signs release.json with it; a missing key stops the release before the builds

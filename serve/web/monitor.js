@@ -48,7 +48,8 @@ function counts(r) {
 
 async function get(path) {
   const r = await fetch(path, { cache: "no-store", headers: headers() });
-  if (r.status === 401) { BTLock.show(!!apiKey()); throw new Error(BTI18N.t('monitor.serverNeedsApiKey')); }
+  const refused = await BTLock.refusal(r);
+  if (refused !== null) { BTLock.show(refused); throw new Error(BTI18N.t('monitor.serverNeedsApiKey')); }
   const body = await r.json();
   if (!r.ok) throw new Error(body.error?.message ?? `HTTP ${r.status}`);
   BTLock.hide();
@@ -76,7 +77,7 @@ function drawList() {
     const c = counts(r), right = r.state === "completed" ? esc(sec(wall(r))) : `<span class="state" data-s="${esc(r.state)}">${r.state === "error" ? esc(BTI18N.t('monitor.index.errorStatus', { status: r.http_status ?? "" })) : esc(BTI18N.stateLabel(r.state))}</span>`;
     return `<button type="button" class="mon-row" role="option" data-id="${r.id}" aria-selected="${r.id === selected}">
       <span class="ep">${esc(r.path)}</span><span class="r">${right}</span>
-      <span class="meta">${[clock(r.started_at), many ? esc(r.model) : "", r.state === "error" ? `HTTP ${r.http_status ?? "–"}` : c.rate ? `${Math.round(c.rate)} tok/s` : ""].filter(Boolean).join(" · ")}</span></button>`;
+      <span class="meta">${[clock(r.started_at), many ? esc(r.model) : "", r.priority ? esc(BTI18N.t('monitor.index.priority', { n: r.priority })) : "", r.state === "error" ? `HTTP ${r.http_status ?? "–"}` : c.rate ? `${Math.round(c.rate)} tok/s` : ""].filter(Boolean).join(" · ")}</span></button>`;
   }).join(""));
 }
 
@@ -312,7 +313,8 @@ $("#copy").addEventListener("click", e => { if (detail) copy(e.currentTarget, co
 $("#clear").addEventListener("click", async () => {
   try {
     const r = await fetch("api/monitor/clear", { method: "POST", headers: { ...headers(), "Content-Type": "application/json" }, body: "{}" });
-    if (r.status === 401) { BTLock.show(!!apiKey()); return; }
+    const refused = await BTLock.refusal(r);
+    if (refused !== null) { BTLock.show(refused); return; }
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
   } catch (err) { drawFoot(err); return; }
   records = []; selected = null; detail = null; ++pullSeq; unfolded.clear();

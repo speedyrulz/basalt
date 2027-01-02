@@ -5,11 +5,16 @@ import collections
 import threading
 import time
 
+from serve.bench_history import BenchHistory
+from serve.api_keys import NamedKeys
+from serve.daily_speeds import DailySpeeds
 from serve.engine.mock import Engine
+from serve.engine.slots import AdmissionQueue
 from serve.frontend import ChatTemplate
 from serve.prompt import CTX_SLACK
 from serve.util.logbuf import LogBuffer
 from serve.security import LOOPBACK_NAMES
+from serve.totals import new_totals
 from serve.util.lazy import Lazy
 from serve.models import Dialect, dialect_for
 from serve.util.text import Detokenizer, control_literals
@@ -51,6 +56,20 @@ BEST_MIN_OUT = 256          # output tokens, for the best decode rate
 BEST_MIN_READ = 4096        # newly read prompt tokens, for the best prefill rate
 BEST_MAX_READ_TOK_S = 200000  # a prompt read faster than this pairs the wrong token count with the wrong time
 RATE_MIN_SPAN_S = 0.25      # below this span there is no rate yet: use the mean with the span floored
+
+
+def big_enough(r: dict) -> dict:
+    """The speeds of finished request `r` that fixed costs do not decide, as (tokens, tok/s): "decode", "prefill", or neither."""
+    out, read = {}, (r["prompt_tokens"] or 0) - (r["reused"] or 0)
+    if (r["output_tokens"] or 0) >= BEST_MIN_OUT and r["decode_tok_s"]:
+        out["decode"] = (r["output_tokens"], r["decode_tok_s"])
+    if read >= BEST_MIN_READ and r["prompt_ms"]:
+        rate = round(read / (r["prompt_ms"] / 1000), 1)
+        # a multi-run request can carry the whole prompt's read count beside one run's read time; no card reads
+        # this fast, so the pair is not a speed
+        if rate <= BEST_MAX_READ_TOK_S:
+            out["prefill"] = (read, rate)
+    return out
 
 
 class Outcome(str):
@@ -324,6 +343,7 @@ class ServiceCore:
         # Lazy and multi-model starts leave them for the first request.
         self._tok, self._template, self._literals, self._marks = tokenizer, template, None, None
         self.dialect = dialect or dialect_for(None)      # how this model's prompts and replies are written
+        self.max_output_tokens = 0                   # per-model ceiling, zero leaves the request in control
         self.fit_max_tokens = fit_max_tokens          # clamp the output cap instead of a 400
         self.video_max_tokens = video_max_tokens      # one video's merged tokens over all its groups
         self.grammar = grammar                        # the `grammar` option: every tool or JSON request gets one
@@ -331,8 +351,11 @@ class ServiceCore:
         self.more_samplers = more_samplers            # --more-samplers on: requests may set the MORE_SAMPLERS keys
         # a request's own grammar needs --gbnf-grammar on and an engine started with --grammar
         self.gbnf_grammar = bool(gbnf_grammar and grammar_engine)
+        self.adapter_routes = []
         self.sampling_defaults = dict(sampling_defaults or {})   # the model file's sampling defaults
         self.fifo = threading.Lock()
+        self.turn_cv = threading.Condition()            # guards `turns`
+        self.turns = AdmissionQueue()                   # single stream: the requests waiting for the fifo
         self.vram_cv = threading.Condition()            # guards the queued resize; new requests wait while one is queued
         self.vram_queued: dict | None = None            # POST /v1/vram not yet applied: {"reserve_mib": N | None}
         self.vram_applied: dict | None = None           # the last one applied: {"reserve_mib": ..., "at": ...}
@@ -341,6 +364,7 @@ class ServiceCore:
         self.stopping = threading.Event()               # set at shutdown: nothing starts the engine again
         self.embeddings = threading.local()           # this request's image embeddings file
         self.api_key = ""                              # when set, /v1/* requires it
+        self.named_keys = NamedKeys()                    # the inference-only keys beside it (--keys-file)
         self.image_sources = ImageSources()             # --image-url-host and --image-dir; remote, as is any default
         self.image_ids = ImageIds()
         self.images_lock = threading.Lock()
@@ -351,6 +375,7 @@ class ServiceCore:
         # origins allowed to call /v1/* (CORS; "*" = any); empty: no CORS headers
         self.cors_origins: list[str] = []
         self.max_payload = 256 << 20                     # the most a JSON request body may hold, in bytes
+        self.response_store = None                       # the stored replies of /v1/responses (--responses-store-mib)
         # origins treated as the server's own page for the load/unload/VRAM controls (no wildcard)
         self.trusted_origins: list[str] = []
         # DNS-rebinding guard: extra Host names ("*" = any) and all names answered, set by serve()
@@ -360,26 +385,27 @@ class ServiceCore:
         self.rate = collections.deque(maxlen=RATE_SAMPLES)   # (time, generated) samples
         # parallel mode: each running request's own status and rate window; self.status shows the newest
         self.live_reqs: dict[int, tuple[dict, collections.deque]] = {}
-        self.request_ctx = threading.local()            # .path, .model: the API path and model name of this request
+        self.request_ctx = threading.local()            # this request's API path, model name and named key (.path, .model, .key)
         self.slot_last: dict[int, dict] = {}            # per slot: context held and draft counts of its last request
         self.waiting: dict[int, dict] = {}              # single stream: requests waiting for the turn
         self.best: dict[str, dict] = {}                 # fastest whole request of this engine: "decode", "prefill"
         self._best_gen = getattr(self.engine, "gen", 0)  # the engine process the figures came from
         self.pool_gpu = None
         self.history = collections.deque(maxlen=500)    # finished requests, newest last
-        self.requests_done = 0                           # finished requests since start
-        self.totals = {"prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0}   # their sums
+        self.clear_totals()
         from serve.prometheus import PromStats
         self.prom = PromStats()                          # latency histograms & finish/draft totals for /metrics
         self.totals_path = None                          # persistent counters file (None: this start only)
+        self.bench = BenchHistory()                      # the console's benchmark runs (server.py gives it its file)
+        self.setup, self.facts = [], lambda: (None, [])  # what its speeds are filed under (server.py: speed_identity)
+        self.daily = DailySpeeds()                       # finished requests' speeds by day (server.py gives it its file)
         self.cost_input_per_million = 0.0                # what a million input tokens costs (US dollars)
         self.cost_output_per_million = 0.0               # what a million output tokens costs
         self.cost_cache_write_per_million = None          # cache write rate (None: use input rate)
         self.cost_cache_hit_per_million = None             # cache hit rate (None: use input rate)
         self.last_timings = None                         # last request's timings
         self.last_request_at = None                      # last request start or finish
-        self.started_at = time.time()
-        self.totals_since = self.started_at
+        self.started_at = self.totals_since
         self.status_lock = threading.Lock()
         self.monitor = Monitor(self)
         self.accounting = self
@@ -408,13 +434,21 @@ class ServiceCore:
     _totals_broken = False
     _totals_warned = False
 
+    def clear_totals(self) -> None:
+        """Start the counts at nothing, now.  Once the model serves, call with status_lock held."""
+        self.requests_done = 0                           # finished requests
+        self.totals = new_totals()                       # their sums
+        # the same of each named API key's requests, by key id. Apart from `totals`, which /metrics shows whole
+        self.key_totals: dict[str, dict] = {}
+        self.totals_since = time.time()
+
     def load_totals(self, pricing_cli: set[str] | None = None) -> None:
         """Read saved lifetime counters and pricing on startup.  Called once from server.py after
         totals_path and cost_* fields are set.  CLI flags win over the file: a pricing field is
         restored from the file only when the CLI did not explicitly set it."""
         if not self.totals_path:
             return
-        from serve.totals import totals_load_file, totals_add_saved
+        from serve.totals import key_totals_saved, totals_load_file, totals_add_saved
         saved = totals_load_file(self.totals_path)
         if saved:
             with self.status_lock:
@@ -426,6 +460,7 @@ class ServiceCore:
                 if "requests" in merged:
                     self.requests_done = merged["requests"]
                 self.totals_since = merged["since"]
+                self.key_totals = key_totals_saved(saved)
             cli_set = pricing_cli or set()
             field_to_cli = {"cost_input_per_million": "cost_in",
                             "cost_output_per_million": "cost_out",
@@ -451,7 +486,7 @@ class ServiceCore:
             # file so it does not override "same as input" on reload.
             snap["cost_cache_write_per_million"] = self.cost_cache_write_per_million
             snap["cost_cache_hit_per_million"] = self.cost_cache_hit_per_million
-            totals_write_file(self.totals_path, snap)
+            totals_write_file(self.totals_path, snap, self.key_totals)
             self._totals_warned = False
         except OSError as e:
             # An open totals file can block replacement. Try again on the next request, never wait under status_lock.

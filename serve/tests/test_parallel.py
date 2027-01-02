@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.frontend import ChatTemplate
-from serve.engine.process import ProcessEngine
+from serve.engine.process import ProcessEngine, ReadWaiter
 from serve.handler import serve
 from serve.service import Service
 from serve.util.text import ByteTokenizer
@@ -245,7 +245,7 @@ class GiveWayCancel(unittest.TestCase):
         e._hold_prompt = lambda ids, emb, expected_gen=None: (1, len(ids), e.gen)
         e._meet = lambda handle, born: ([0, 0], set())
 
-        def take_control(cancel, prompt_size, after_epoch=None):
+        def take_control(cancel, prompt_size, after_epoch=None, **_kw):
             e.ctl.acquire()
             if False:
                 yield None
@@ -260,7 +260,7 @@ class GiveWayCancel(unittest.TestCase):
 
         e._take_control = take_control
         e._control = control
-        e.pick_slot = lambda meet, size, session=None, pin_session=False, turns=None, prefer=None: picked
+        e.pick_slot = lambda meet, size, session=None, pin_session=False, turns=None, prefer=None, **_kw: picked
         return e
 
     def test_media_prompt_yields_only_when_advertised(self):
@@ -269,7 +269,7 @@ class GiveWayCancel(unittest.TestCase):
                 e = self.engine([False, False], 1, None)
                 if advertised:
                     e.info["prefill_yield_media"] = 1
-                e.wait_lens = [(100, False)]
+                e.wait_lens = [ReadWaiter(100)]
 
                 def control(cancel, on_tok, idle=None, **kw):
                     if idle is not None:
@@ -295,6 +295,16 @@ class GiveWayCancel(unittest.TestCase):
                 command, = [x for x in self.sent if x.startswith("BGEN ")]
                 self.assertEqual(" more=1" in command, bool(waiting or (incoming and not busy)))
 
+    def test_a_read_that_gave_way_does_not_hold_the_next_first_token(self):
+        gave_way, short = ReadWaiter(8000, gave_way=True), ReadWaiter(300)
+        for waiters, more in [([gave_way], False), ([gave_way, short], True), ([short], True)]:
+            with self.subTest(waiters=[(w.left, w.gave_way) for w in waiters]):
+                e = self.engine([True, False], 1, None)
+                e.waiting, e.wait_lens = len(waiters), waiters
+                list(e._generate_batched([1, 2], {"handle": 1, "gen": 1}, 2, 4, {}, threading.Event(), None, None, None))
+                command, = [x for x in self.sent if x.startswith("BGEN ")]
+                self.assertEqual(" more=1" in command, more)
+
     def test_a_given_way_read_that_is_cancelled_clears_its_yield(self):
         """The read gave way, the client left: `_yielded` is cleared, so the next admission is its own."""
         e = self.engine([True, False], 1, (1, 40))
@@ -316,7 +326,7 @@ class GiveWayCancel(unittest.TestCase):
                 runs = iter(((100, 400, (1, 500)), (resume, read, (1, seen) if waiting else None), (0, 0, None)))
                 take = e._take_control
 
-                def take_control(cancel, plen, after_epoch=None):
+                def take_control(cancel, plen, after_epoch=None, **_kw):
                     if waiting == "close" and e.slot_held[1] == seen:
                         yield None  # the client leaves during a queue heartbeat
                     if waiting == "control" and e.slot_held[1] == seen:
@@ -632,6 +642,35 @@ class ParallelService(ParallelCase):
         yields = [x for x in self.log.read_text().splitlines() if x.startswith("YIELD ")]
         self.assertGreaterEqual(len(yields), 1)
         self.assertLessEqual(len(yields), max(1, len(long_q) // ProcessEngine.PASS_MIN), yields)
+        self.assertFalse(any(self.engine.slot_busy))
+
+    def test_a_long_prompt_gets_its_turn_while_short_ones_keep_coming(self):
+        self.start(4, slot_cache=True, continuous=True, left=True, ready=131072)
+        stop, errors, done = threading.Event(), [], []
+
+        def go(name):
+            k = 0
+            while not stop.is_set():
+                k += 1
+                try:
+                    self.assertEqual(self.chat(f"{name} {k}", max_tokens=64)["choices"][0]["message"]["content"], "ok, done.")
+                except Exception as e:   # noqa: BLE001 - reported below
+                    errors.append(e)
+                    return
+                if name.startswith("long"):
+                    done.append(not stop.is_set())
+                    return
+        shorts = [threading.Thread(target=go, args=("word " * 180 + f"short {i}",)) for i in range(6)]
+        for t in shorts:
+            t.start()
+        time.sleep(0.3)
+        a = threading.Thread(target=go, args=("long " * 700,))
+        a.start()
+        a.join(30)
+        stop.set()
+        for t in shorts + [a]:
+            t.join(60)
+        self.assertEqual((errors, done), ([], [True]), "not answered before the others stopped")
         self.assertFalse(any(self.engine.slot_busy))
 
     def test_a_long_request_waiting_its_turn_does_not_block_the_free_slot(self):

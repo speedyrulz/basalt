@@ -4,8 +4,8 @@ from __future__ import annotations
 import time
 
 from serve.engine.console import engine_facts, hardware_view
-from serve.service_core import (BEST_MAX_READ_TOK_S, BEST_MIN_OUT, BEST_MIN_READ, RATE_MIN_SPAN_S, RATE_WINDOW_S,
-                                REQUESTS_SHOWN, spill_of)
+from serve.engine.slots import held_slots
+from serve.service_core import (RATE_MIN_SPAN_S, RATE_WINDOW_S, REQUESTS_SHOWN, big_enough, spill_of)
 
 
 def pool_kv(kvs: list[dict]) -> dict:
@@ -113,14 +113,16 @@ class ServiceStatus:
                     taken.add(st["slot"])
             by_slot = {st["slot"]: (dict(st), rates.get(id(st), [])) for st in running}
             queue = [{"api": st.get("api"), "model": st.get("model"), "prompt_tokens": st.get("prompt_tokens"),
-                      "waited_s": round(now - (st.get("started") or now), 1)}
-                     for st in waiting + sorted(self.waiting.values(), key=lambda w: w["started"])]
+                      "priority": st.get("priority") or 0, "waited_s": round(now - (st.get("started") or now), 1)}
+                     for st in sorted(waiting + list(self.waiting.values()),
+                                      key=lambda w: (w.get("priority") or 0, w.get("started") or 0))]
             last = {k: dict(v) for k, v in self.slot_last.items()}
         reading = [i for i, (st, _) in by_slot.items() if st.get("first_token") is None]
         pre = str((getattr(self.engine, "info", {}) or {}).get("preempted_slots") or "")
         preempted = {int(x) for x in pre.split(",") if x.strip().isdigit()}
         progress = getattr(self.engine, "progress", None)
         console = getattr(self.engine, "console", None)
+        kept = held_slots(getattr(self.engine, "priority_slots", 0), total)
         with self.status_lock:      # each slot's last request's start, for an idle slot's console figures
             last_start = {}
             for r in self.history:
@@ -144,6 +146,7 @@ class ServiceStatus:
             cons = console.slot(i, by_slot[i][0].get("started") if i in by_slot else last_start.get(i)) \
                 if console is not None else {"accept_pos": None, "accept_hist": None, "hit": None}
             row = {"id": i, "n_ctx": self.engine.max_context, "is_processing": i in by_slot, "state": "idle",
+                   "reserved": i >= total - kept, "priority": None,
                    "api": None, "model": None, "tok_s": 0.0, "generated": 0, "max_tokens": None, "prompt_tokens": 0,
                    "prefill_done": 0, "reused": None, "ttft_s": None, "draft_len": None,
                    "ctx_used": held.get("ctx", 0), "drafts_offered": held.get("offered"),
@@ -162,6 +165,7 @@ class ServiceStatus:
                 windows = (st.get("windows") or 0) + (st.get("run_windows") or 0)
                 win_tokens = (st.get("window_tokens") or 0) + (st.get("run_tokens") or 0)
                 row.update(state="decoding" if decoding else "prefill", api=st.get("api"), model=st.get("model"),
+                           priority=st.get("priority") or 0,
                            tok_s=round(self._rate_of(st, rate), 1), generated=gen, max_tokens=st.get("max_tokens"),
                            prompt_tokens=prompt, prefill_done=done, ctx_used=prompt + gen, reused=st.get("reused"),
                            ttft_s=round(st["first_token"] - st["started"], 2) if decoding and st.get("started")
@@ -302,17 +306,10 @@ class ServiceStatus:
         """Keep finished request `r` as the best decode or prefill when it is the fastest big enough one.
         Call with status_lock held."""
         self._drop_stale_best()
-        if (r["output_tokens"] or 0) >= BEST_MIN_OUT and r["decode_tok_s"] and \
-                r["decode_tok_s"] > self.best.get("decode", {}).get("tok_s", 0):
-            self.best["decode"] = {"tok_s": r["decode_tok_s"], "id": r["id"], "time": r["time"],
-                                   "output_tokens": r["output_tokens"]}
-        read = (r["prompt_tokens"] or 0) - (r["reused"] or 0)
-        if read >= BEST_MIN_READ and r["prompt_ms"]:
-            rate = round(read / (r["prompt_ms"] / 1000), 1)
-            # a multi-run request can carry the whole prompt's read count beside one run's read time; no card reads
-            # this fast, so the pair is not a record
-            if rate <= BEST_MAX_READ_TOK_S and rate > self.best.get("prefill", {}).get("tok_s", 0):
-                self.best["prefill"] = {"tok_s": rate, "id": r["id"], "time": r["time"], "read_tokens": read}
+        for name, (tokens, rate) in big_enough(r).items():
+            if rate > self.best.get(name, {}).get("tok_s", 0):
+                self.best[name] = {"tok_s": rate, "id": r["id"], "time": r["time"],
+                                   "output_tokens" if name == "decode" else "read_tokens": tokens}
 
     def scheduler(self) -> dict:
         """The requests that run, wait for admission and sit preempted (their cells in RAM until the KV pool has room)."""

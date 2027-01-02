@@ -267,6 +267,7 @@ ConversationSource image_source(const SavedConversation& img) {
     s.layer_lo = img.layer_lo;
     s.layer_hi = img.layer_hi;
     s.adapter = img.adapter;
+    s.hits = img.hits;
     s.ids = &img.live.ids;
     s.imgs = &img.live.imgs;
     for (const auto& c : img.checkpoints) s.checkpoints.push_back(&c);
@@ -536,7 +537,8 @@ bool read_index(int fd, uint64_t file_bytes, Header& h, std::vector<Section>& ta
 // use and kept; one that could not be allocated is tried again on the next read), up to the first failure; a fault
 // names the file it was in.
 Read read_parts(const std::vector<Source>& files, const std::vector<Part>& parts, uint64_t& bytes_read,
-                std::string& error, size_t& bad_file, std::vector<std::unique_ptr<Aligned>>& bufs) {
+                std::string& error, size_t& bad_file, std::vector<std::unique_ptr<Aligned>>& bufs,
+                std::atomic<uint64_t>* landed) {
     struct Piece { const Part* part; uint64_t from, to; };   // [from, to): whole blocks of one section
     std::vector<Piece> pieces;
     for (const Part& p : parts) {
@@ -584,6 +586,7 @@ Read read_parts(const std::vector<Source>& files, const std::vector<Part>& parts
                 return;
             }
             got += len;
+            if (landed) landed->fetch_add(len, std::memory_order_relaxed);
         }
     };
     run_workers((size_t) n_threads, work);

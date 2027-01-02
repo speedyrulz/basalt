@@ -39,6 +39,32 @@ def parse_written(text, chunk=None, tools=None, thinking=True, stream_tools=True
     return events + p.finish()
 
 
+class LongValueAccumulation(unittest.TestCase):
+    TOOLS = [{"name": "f", "parameters": {"type": "object", "properties": {
+        "s": {"type": "string"}, "o": {"type": "object"}}}}]
+
+    def test_values_and_argument_bytes_survive_chunking(self):
+        body = 'é 漢 🙂\r\nline\rend "q" \\ </atem:paramX> <|eot|> ' * 3
+        value = body + EOM                      # a framing token is spelled out
+        head = written(" to=f" + MESSAGE) + CALLS + '<atem:invoke name="f"><atem:parameter name="s">'
+        reply = (head + body + MARK[EOM] + '</atem:parameter>'
+                 '<atem:parameter name="o">{"k": "🙂é", "n": [1, 2]}</atem:parameter></atem:invoke>'
+                 '<atem:invoke name="f"><atem:parameter name="s"></atem:parameter></atem:invoke>'
+                 '<atem:invoke name="f"><atem:parameter name="s">ok</atem:parameter></atem:invoke>'
+                 + CALLS_END + written(EOT))
+        expected = [{"s": value, "o": {"k": "🙂é", "n": [1, 2]}}, {"s": ""}, {"s": "ok"}]
+        wire = "".join(json.dumps(a, ensure_ascii=False, separators=(",", ":")) for a in expected)
+        for chunk in (None, *range(1, len(reply) + 1)):
+            events = parse_written(reply, chunk, self.TOOLS)
+            self.assertEqual([e.call.arguments for e in events if e.kind == "tool_call"], expected, chunk)
+            self.assertEqual("".join(e.text for e in events if e.kind == "tool_args").encode(),
+                             wire.encode(), chunk)
+        for chunk in (None, 1, 3, 7):
+            events = parse_written(head + "abc </atem:para", chunk, self.TOOLS)
+            self.assertFalse([e for e in events if e.kind == "tool_call"], chunk)
+            self.assertEqual("".join(e.text for e in events if e.kind == "tool_args"), '{"s":"abc ', chunk)
+
+
 class Template(unittest.TestCase):
     def render(self, messages, tools=None, **kwargs):
         d = MuseGlimmer()
@@ -130,6 +156,26 @@ class Controls(unittest.TestCase):
 
 
 class Parse(unittest.TestCase):
+    def test_headerless_text_after_eom_stays_in_the_previous_channel(self):
+        plan = " to=self" + MESSAGE + "Plan." + EOM
+        answer = START + "assistant to=user" + MESSAGE + "Done." + EOT
+        for reply, want in (
+            (plan + "More." + EOM + answer, [("reasoning", "Plan.More."), ("content", "Done.")]),
+            (" to=user" + MESSAGE + "First." + EOM + "More." + answer, [("content", "First.More.Done.")]),
+            (plan + "More." + EOT, [("reasoning", "Plan.More.")]),
+            (plan + "More.", [("reasoning", "Plan.More.")]),
+            (plan + " to=user" + MESSAGE + "Done.", [("reasoning", "Plan."), ("content", "Done.")]),
+            (" to=user" + MESSAGE + "First." + EOM + "More." + EOT, [("content", "First.More.")]),
+        ):
+            text = written(reply)
+            for tools in (None, WEATHER):
+                for chunk in (None, 1, 3, 7):
+                    self.assertEqual(merged(parse(reply, chunk, tools)), want, (reply, bool(tools), chunk))
+                for cut in range(len(text) + 1):
+                    parser = GlimmerParser(True, tools)
+                    events = parser.feed(text[:cut]) + parser.feed(text[cut:]) + parser.finish()
+                    self.assertEqual(merged(events), want, (reply, bool(tools), cut))
+
     def test_reasoning_then_content(self):
         reply = " to=self" + MESSAGE + "Let me see." + EOM + START + "assistant to=user" + MESSAGE + "Four." + EOT
         for chunk in (None, 1, 2, 5, 11):
@@ -578,34 +624,67 @@ class RequiredMultiTool(unittest.TestCase):
                     return
                 yield t
 
-    def _run(self, replies, thinking, budget=0, max_new=240):
+    def _run(self, replies, thinking, budget=0, max_new=240, *, tok=None, tools=None):
         import threading
         from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY
         from serve.service import Service
-        tok = self.GlimmerByteTok()
+        tok = tok or self.GlimmerByteTok()
+        tools = tools or self.TWO_TOOLS
         eng = self.RecordingEngine(tok, replies)
         d = MuseGlimmer()
         svc = Service(eng, tok, d.template(TEMPLATE), dialect=d)
         svc.grammar_engine = True
         svc.answer_room = 0
-        force = d.forced_opening(None)
-        self.assertEqual(force, " to=")
-        prompt = d.template(TEMPLATE).render(
-            [{"role": "user", "content": "hi"}], tools=self.TWO_TOOLS, add_generation_prompt=True,
-            current_date="2026-01-02", reasoning_effort="high")
-        if not thinking:
-            prompt += force
-        ids = tok.encode(prompt, parse_special=True)
-        sampling = {REQUEST_KEY: {"kind": "tools", "tools": self.TWO_TOOLS, "tool_choice": "required"}}
+        prompt_tools, offered, force = svc.chat_tools("required", tools)
+        kwargs = {"current_date": "2026-01-02", "enable_thinking": thinking, "reasoning_effort": "high"}
+        ids, enabled, max_new = svc.prepare([{"role": "user", "content": "hi"}], prompt_tools, kwargs, max_new, force)
+        self.assertEqual(enabled, thinking)
+        sampling = {REQUEST_KEY: svc.grammar_for(offered, "required", None, None)}
         if budget:
             sampling["reasoning_budget_tokens"] = budget
         events, done = [], None
-        for kind, x in svc.run(ids, thinking, self.TWO_TOOLS, max_new, sampling, threading.Event(), force=force):
+        for kind, x in svc.run(ids, thinking, offered, max_new, sampling, threading.Event(), force=force):
             if kind == "event":
                 events.append(x)
             elif kind == "done":
                 done = x
         return tok, eng.calls, events, done, GPROMPT_KEY, REQUEST_KEY
+
+    def test_required_multi_tool_keeps_merged_recipient_token(self):
+        from serve.service import Service
+        from tools.tokenizer import BYTE_TO_UNICODE, Tokenizer
+        # Glimmer can write "=get" as one token. Only the second name needs that split.
+        special = self.GlimmerByteTok()._specials
+        vocab = [BYTE_TO_UNICODE[b] for b in range(256)] + ["=get"]
+        tok = Tokenizer(vocab + special, [], [1] * len(vocab) + [3] * len(special), "museglimmer")
+        tools = [dict(WEATHER[0], name="read_file"), WEATHER[0]]
+        call = ("=get_weather" + MESSAGE + "<atem:function_calls>\n"
+                "<atem:invoke name=\"get_weather\">\n"
+                "<atem:parameter name=\"city\">Paris</atem:parameter>\n"
+                "</atem:invoke>\n</atem:function_calls>" + EOT)
+        self.assertEqual(tok.encode(call)[0], tok.ids["=get"])
+        for thinking in (False, True):
+            with self.subTest(thinking=thinking):
+                replies = ([" to=self" + MESSAGE + "plan" + EOM + EOT] if thinking else []) + [call]
+                _, calls, events, done, gpk, rk = self._run(replies, thinking, tok=tok, tools=tools)
+                self.assertEqual(len(calls), 1 + thinking)
+                ids, sampling = calls[-1]
+                self.assertEqual(sampling[rk]["tool_choice"], "required")
+                self.assertIs(sampling[rk]["think"], False)
+                self.assertEqual(ids[sampling[gpk]:], tok.encode(" to"))
+                self.assertIn(("call", "get_weather", {"city": "Paris"}), merged(events))
+
+        d = MuseGlimmer()
+        svc = Service(self.RecordingEngine(tok, []), tok, d.template(TEMPLATE), dialect=d, grammar=False)
+        self.assertEqual(svc.chat_tools("required", tools)[2], " to=")
+        self.assertEqual(svc.chat_tools("required", [tools[0], dict(tools[1], strict=True)])[2], " to")
+        svc.grammar = True
+        self.assertEqual(svc.chat_tools("required", WEATHER)[2], d.forced_opening("get_weather"))
+        named = {"type": "function", "function": {"name": "get_weather"}}
+        self.assertEqual(svc.chat_tools(named, tools)[2], d.forced_opening("get_weather"))
+        self.assertIsNone(svc.chat_tools("auto", tools)[2])
+        svc.grammar_engine = False
+        self.assertEqual(svc.chat_tools("required", tools)[2], " to=")
 
     def test_nothink_required_multi_tool_sets_think_false_and_gprompt(self):
         call = ("get_weather" + MESSAGE + "<atem:function_calls>\n"
