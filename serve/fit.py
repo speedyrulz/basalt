@@ -4,9 +4,10 @@ What is planned is the start itself: the entry as the config file has it, or one
 and the cards it names. The asked context and KV type come after every other word, so the answer is for them even when the
 command line sets them. Nothing is written.
 
-The dry run opens a CUDA context on each card, so the whole server is held meanwhile (RouterHold.hold_server): it is refused
-while anything runs, and what comes waits. What the loaded models hold counts as free, since the planned start takes their place;
-what can't be read is named in the answer instead.
+The dry run opens a CUDA context on each card, so the whole server is held meanwhile (RouterHold.hold_server), from before the first
+engine process starts: it is refused while anything runs, and what comes waits. What the start would end counts as free: the
+model itself and the ones the router ends for it. What stays loaded or may be parked, and what can't be read, is named in the
+answer instead.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from serve.engine import lifeline
 from serve.engine.errors import ClientGone, EngineDied, ModelBusy
 from serve.engine.flags import flag_int, flag_value
 from serve.engine.process import process_ram_mib
-from serve.engine.vision import flag_refused, gpu_text, model_plan
+from serve.engine.vision import flag_refused, gpu_text, gpus_in_play, model_plan, vision_card
 from serve.start_checks import check_settings, model_file_problems
 from serve.start_models import plan_words
 from serve.util.vram import process_by_gpu
@@ -31,7 +32,8 @@ from serve.util.vram import process_by_gpu
 OWNER, REASON = "a memory check", "new requests wait until it ends"
 ASKED = {"context": "max-context", "kv": "kv"}          # a request's names for the config's keys
 UNKNOWN = "model: one of the config's entries, or pack: one of the unused model files beside them"
-POLL_S = 0.25                                           # how soon a dry run ends after its client left or the server stops
+LIMIT_S = 60                                            # what all engine processes of one plan may take together
+POLL_S = 0.25                                           # how soon they end after the client left or the server stops
 ANSWER = ("warning", "notes", "kv", "max_context", "memory", "memory_reason")
 
 
@@ -57,17 +59,21 @@ class Fit:
         return {"models": rows, "packs": packs, "fixed": fixed}
 
     def plan(self, req: dict, gone) -> dict:
-        self.router.may_hold()                          # before the engine is asked about the flags
         given = {ASKED[k]: req[k] for k in ASKED if req.get(k) is not None}
         if "max-context" in given and (type(given["max-context"]) is not int or not 0 < given["max-context"] < 2**31):
             raise ValueError("context: a whole number of tokens, 1 or more")
         asked = [w for key, value in (checked_changes("entry", given) if given else {}).items() for w in engine_words(key, value)]
-        a, words = self._start(req)
+        end = time.monotonic() + LIMIT_S
+        run = lambda cmd, **kw: self._run(cmd, gone, end, **kw)
         hold = self._hold()
         try:
-            loaded, reclaim = self._loaded()
-            got = model_plan(a.engine_bin, a.model, a.gpu, [*plan_words(a, words), *asked, *reclaim], a.gpu_mode, a.gpu_share,
-                             lambda cmd, **kw: self._run(cmd, gone, **kw))
+            name, a, words = self._start(req, run)
+            ask = lambda more: model_plan(a.engine_bin, a.model, a.gpu, [*plan_words(a, words), *asked, *more], a.gpu_mode, a.gpu_share, run)
+            # with one model loaded at a time every other one ends, wherever it is; else the engine says which cards are needed
+            got = ask([]) if self.router.max_loaded > 1 else None
+            loaded, reclaim = self._loaded(name, start_cards(a, got) if got else frozenset())
+            if reclaim or got is None:
+                got = ask(reclaim)
         finally:
             self.router.release(hold)
         return {**{k: got.get(k) for k in ANSWER}, "cards": [{"visible": c.get("visible"), "name": c.get("name")} for c in got.get("cards") or []],
@@ -86,8 +92,8 @@ class Fit:
     def _settings(self, text: str | None, refused=None) -> list[tuple]:
         return model_settings(raising_parser(), self.editor.cli, refused, text)
 
-    def _start(self, req: dict) -> tuple:
-        """(its settings, its engine words) of the asked start, checked as a start checks them."""
+    def _start(self, req: dict, run) -> tuple:
+        """(its entry's name or None for a pack, its settings, its engine words) of the asked start, checked as a start checks them."""
         text, names, packs = self._listed()
         if "pack" in req and req["pack"] in packs:
             text, place = edit_text(text, NEW, {"model": req["pack"]}), -1
@@ -105,8 +111,8 @@ class Fit:
         if missing := model_file_problems([settings]):
             raise ValueError(missing[0])
         # a shared "engine" flag this model does not have is left out, as at a start
-        a, _, file, cli = self._settings(text, lambda path, group: path == a.model and flag_refused(a.engine_bin, path, group))[place]
-        return a, file + cli
+        a, _, file, cli = self._settings(text, lambda path, group: path == a.model and flag_refused(a.engine_bin, path, group, run))[place]
+        return req.get("model"), a, file + cli
 
     def _hold(self, owner=OWNER, reason=REASON):
         if self.reloader is None:
@@ -117,45 +123,62 @@ class Fit:
                 raise ModelBusy(f"{job.model} is being reloaded; try again once it is done")
             return self.router.hold_server(owner, reason)
 
-    def _loaded(self) -> tuple[dict | None, list[str]]:
-        """What the running engines and image encoders hold, as the answer's {"vram_mib", "ram_mib"}, None for a figure that can't
-        be read, and as the dry run's words; (None, []) when nothing is loaded."""
-        places = gpu_places()
-        procs, cards, ram = {}, Counter(), 0
-        for r in self.router.engines:
-            for owner in (r.engine, r.vision):
-                proc = getattr(owner, "proc", None)
-                if proc is not None and proc.poll() is None:
-                    no_vram = getattr(owner, "asleep", False) is True or owner is r.vision and r.vision.mode == "cpu"
-                    procs[proc.pid] = no_vram, r in self.router.primary
-        for pid, (no_vram, shares) in procs.items():
-            held = process_by_gpu(pid) or ({} if no_vram else None)
-            cards = None if cards is None or held is None or any(g not in places for g in held) else \
-                cards + Counter({places[g]: mib for g, mib in held.items()})
-            mine = None if shares else process_ram_mib(pid)     # a pool's replicas share tables, which each of them counts
-            ram = None if ram is None or mine is None else ram + mine
-        if not procs:
+    def _loaded(self, name: str | None, need: frozenset) -> tuple[dict | None, list[str]]:
+        """What the engines and image encoders hold that end for a start of the entry `name` (None: a new one) on the cards `need`,
+        as the dry run's words and as the answer's {"vram_mib", "ram_mib"}, None for a figure that can't be read; with the
+        models that stay ("stays") and the ones whose RAM the model cache may keep ("parks"). (None, []) when nothing is loaded."""
+        router, places = self.router, gpu_places()
+        own = next((s for s in router.services if s.model == name), None)
+        with router.cv:
+            ends = {own, *router.victims_on(need, own)}
+        cards, ram, stays, parks, running = Counter(), 0, {}, {}, False
+        for r in router.engines:
+            svc = router.primary.get(r, r)
+            procs = {proc.pid: owner for owner in (r.vision, r.engine)
+                     if (proc := getattr(owner, "proc", None)) is not None and proc.poll() is None}
+            if not procs:
+                continue
+            running = True
+            if svc not in ends:
+                stays[svc.model] = None
+                continue
+            if kept := router.cache is not None and svc is not own:
+                parks[svc.model] = None
+            for pid, owner in procs.items():
+                no_vram = getattr(owner, "asleep", False) is True or owner is r.vision and r.vision.mode == "cpu"
+                held = process_by_gpu(pid) or ({} if no_vram else None)
+                cards = None if cards is None or held is None or any(g not in places for g in held) else \
+                    cards + Counter({places[g]: mib for g, mib in held.items()})
+                # a pool's replicas share tables, which each of them counts
+                mine = 0 if kept else None if r in router.primary else process_ram_mib(pid)
+                ram = None if ram is None or mine is None else ram + mine
+        if not running:
             return None, []
         items = [f"{card}:{mib}" for card, mib in sorted((cards or {}).items()) if mib] + ([f"host:{ram}"] if ram else [])
-        return ({"vram_mib": None if cards is None else cards.total(), "ram_mib": ram},
+        return ({"vram_mib": None if cards is None else cards.total(), "ram_mib": ram, "stays": list(stays), "parks": list(parks)},
                 ["--plan-reclaim-mib", ",".join(items)] if items else [])
 
-    def _run(self, cmd, gone, *, timeout: float, capture_output: bool, **kw) -> subprocess.CompletedProcess:
-        """subprocess.run for the dry run, which also ends with its client or the server."""
+    def _run(self, cmd, gone, end: float, *, timeout: float, capture_output: bool, **kw) -> subprocess.CompletedProcess:
+        """subprocess.run for the plan's engine processes, which also ends with the client, the server or the plan's time."""
+        end = min(end, time.monotonic() + timeout)
+
+        def check():
+            if self.router.stopping:
+                raise EngineDied("the server is stopping")
+            if gone.is_set():
+                raise ClientGone
+            if time.monotonic() >= end:
+                raise ValueError(f"the engine did not answer within {LIMIT_S:g} s")
+        check()
         proc = lifeline.popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
-        end = time.monotonic() + timeout
         try:
             while True:
                 try:
                     out, err = proc.communicate(timeout=POLL_S)
                     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
                 except subprocess.TimeoutExpired:
-                    if self.router.stopping:
-                        raise EngineDied("the server is stopping") from None
-                    if gone.is_set():
-                        raise ClientGone from None
-                    if time.monotonic() >= end:
-                        raise ValueError(f"the engine did not answer within {timeout:g} s") from None
+                    pass
+                check()
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -163,6 +186,13 @@ class Fit:
                     proc.wait(timeout=5)                # its memory is back before the next request goes
                 except subprocess.TimeoutExpired:
                     pass
+
+
+def start_cards(a, plan: dict) -> frozenset:
+    """nvidia-smi's numbers of the cards a start with the settings `a` needs, as its Service has them (Router.cards)."""
+    own = gpus_in_play({"gpu": plan.get("devices"), "gpu_smi": [c.get("smi") for c in plan.get("cards") or []]})
+    encoder = vision_card(a.vision)
+    return frozenset(own if encoder is None else [*own, encoder])
 
 
 def gpu_places() -> dict[int, int]:

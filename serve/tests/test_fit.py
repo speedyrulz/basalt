@@ -15,6 +15,7 @@ from unittest import mock
 
 from serve.config_edit import ConfigEditor
 from serve.engine.errors import ClientGone, EngineDied, GpuBusy, ModelBusy, ServerPaused
+from serve.engine.vision import flag_refused
 from serve.fit import UNKNOWN, Fit, gpu_places
 from serve.router import Router
 from serve.startup import Shared
@@ -110,12 +111,15 @@ class Planned(Engine, unittest.TestCase):
     def test_a_shared_flag_the_model_lacks_is_left_out(self):
         asked = []
 
-        def lacks(engine, path, group):
+        def lacks(engine, path, group, run):
             asked.append(path)
-            return group[0] == "--ple-io"
+            return group[0] == "--kv"
         with mock.patch("serve.fit.flag_refused", side_effect=lacks):
-            self.ask({"model": "two.basalt"})
-        self.assertNotIn("--ple-io", self.words())
+            row = self.ask({})["models"][1]                     # the page shows the row's KV type and sends none (test_web_fit.cjs)
+            self.ask({"model": row["model"]})
+        self.assertEqual(row["kv"], "fp8")
+        self.assertNotIn("--kv", self.words())
+        self.assertIn("--ple-io", self.words())
         self.assertEqual(set(asked), {str(self.dir / "two.basalt")})
 
     def test_an_unused_pack_is_a_new_entry(self):
@@ -167,24 +171,72 @@ class Planned(Engine, unittest.TestCase):
 
 
 class Loaded(Engine, unittest.TestCase):
-    """What the running processes hold counts as free, or is named."""
+    """What the processes a start ends hold counts as free; what stays, or can't be read, is named."""
 
     def setUp(self):
         self.make()
         self.router = Router([], shared=Shared([]))
 
-    def run_with(self, *procs, vram, ram=1000, visible=None, pool=()):
-        """procs: (engine pid, asleep, encoder pid or None, encoder mode)."""
+    def run_with(self, *procs, vram, ram=1000, visible=None, pool=(), model="one", cards=(0,), **router):
+        """procs: (engine pid, asleep, encoder pid or None, encoder mode), each loaded and on the card of its place. The planned
+        start needs `cards`; `router`: its max_loaded and cache_mib."""
         alive = lambda pid: pid and mock.Mock(pid=pid, poll=lambda: None)
-        self.router.engines = [mock.Mock(loading=False, engine=mock.Mock(proc=alive(pid), asleep=asleep),
-                                         vision=mock.Mock(proc=alive(enc), mode=mode, asleep=False)) for pid, asleep, enc, mode in procs]
-        self.router.primary = {self.router.engines[i]: None for i in pool}
+        self.router = Router([], shared=Shared([]), **router)
+        self.svcs = [mock.Mock(loading=False, model="one" if i == 0 else f"m{i}", gpu_indices=[i], vision_card=None, engine=mock.Mock(proc=alive(pid), asleep=asleep),
+                               vision=mock.Mock(proc=alive(enc), mode=mode, asleep=False)) for i, (pid, asleep, enc, mode) in enumerate(procs)]
+        self.router.engines = self.svcs
+        self.router.services = [s for i, s in enumerate(self.svcs) if i not in pool[1:]]
+        self.router.pools = {self.svcs[pool[0]]: [self.svcs[i] for i in pool]} if pool else {}
+        self.router.primary = {self.svcs[i]: self.svcs[pool[0]] for i in pool}
+        self.router.active.update(dict.fromkeys(self.router.services))
+        return self.plan(vram, ram, visible, model, cards)
+
+    def plan(self, vram, ram=1000, visible=None, model="one", cards=(0,)):
+        (self.dir / "plan").write_text(json.dumps({**PLAN, "devices": ",".join(map(str, cards)), "cards": [{"visible": c, "smi": c} for c in cards]}))
         env = {k: v for k, v in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"} | ({"CUDA_VISIBLE_DEVICES": visible} if visible else {})
+        req = {"model": model} if model else {"pack": str(self.dir / "three.basalt")}
         with mock.patch.dict(os.environ, env, clear=True), mock.patch("serve.fit.process_by_gpu", side_effect=vram.get), \
              mock.patch("serve.fit.process_ram_mib", side_effect=ram.get if isinstance(ram, dict) else lambda pid: ram):
-            out = Fit(self.router, self.editor()).answer({"model": "one"}, threading.Event())
+            self.loaded = Fit(self.router, self.editor()).answer(req, threading.Event())["loaded"]
         words = self.words()
-        return out["loaded"], words[words.index("--plan-reclaim-mib") + 1] if "--plan-reclaim-mib" in words else None
+        return (self.loaded and {k: self.loaded[k] for k in ("vram_mib", "ram_mib")},
+                words[words.index("--plan-reclaim-mib") + 1] if "--plan-reclaim-mib" in words else None)
+
+    def test_a_model_on_another_card_stays(self):
+        procs, vram, ram = [(1, False, None, None), (2, False, None, None)], {1: {0: 20000}, 2: {1: 20000}}, {1: 1000, 2: 60000}
+        self.assertEqual(self.run_with(*procs, vram=vram, ram=ram, max_loaded=2), ({"vram_mib": 20000, "ram_mib": 1000}, "0:20000,host:1000"))
+        self.assertEqual((self.loaded["stays"], self.loaded["parks"]), (["m1"], []))
+        # a new entry on the other card, or on both; with one model at a time both end wherever the start is
+        self.assertEqual(self.plan(vram, ram, model=None, cards=(1,)), ({"vram_mib": 20000, "ram_mib": 60000}, "1:20000,host:60000"))
+        self.assertEqual(self.loaded["stays"], ["one"])
+        self.assertEqual(self.plan(vram, ram, cards=(0, 1)), ({"vram_mib": 40000, "ram_mib": 61000}, "0:20000,1:20000,host:61000"))
+        self.assertEqual(self.loaded["stays"], [])
+        self.assertEqual(self.run_with(*procs, vram=vram, ram=ram), ({"vram_mib": 40000, "ram_mib": 61000}, "0:20000,1:20000,host:61000"))
+        self.assertEqual(self.loaded["stays"], [])
+
+    def test_the_router_picks_what_a_full_count_ends(self):
+        self.run_with(*[(i + 1, False, None, None) for i in range(3)], vram={i + 1: {i: 10} for i in range(3)}, max_loaded=3, model=None, cards=(5,))
+        self.assertEqual((self.loaded["stays"], self.loaded["vram_mib"]), (["m1", "m2"], 10))
+        self.router.active.move_to_end(self.svcs[0])            # used last now
+        self.plan({i + 1: {i: 10} for i in range(3)}, model=None, cards=(5,))
+        self.assertEqual(self.loaded["stays"], ["one", "m2"])
+
+    def test_the_card_of_a_numbered_encoder_is_needed_too(self):
+        self.path.write_text(json.dumps({**CONFIG, "models": [{**CONFIG["models"][0], "vision": "1"}]}))
+        self.run_with((1, False, None, None), (2, False, None, None), vram={1: {0: 5}, 2: {1: 7}}, max_loaded=2)
+        self.assertEqual((self.loaded["stays"], self.loaded["vram_mib"]), ([], 12))
+
+    def test_ram_that_the_model_cache_may_keep_is_not_counted(self):
+        vram, ram = {1: {0: 300}, 2: {0: 40}, 3: {}}, {1: 1000, 2: 60000, 3: 7000}
+        self.assertEqual(self.run_with((1, False, None, None), (2, False, None, None), (3, True, None, None), vram=vram, ram=ram, cache_mib=90000),
+                         ({"vram_mib": 340, "ram_mib": 1000}, "0:340,host:1000"))
+        self.assertEqual((self.loaded["stays"], self.loaded["parks"]), ([], ["m1", "m2"]))
+        del self.router.active[self.svcs[2]]                    # parked before: no start ends it, but for its own
+        self.plan(vram, ram)
+        self.assertEqual((self.loaded["stays"], self.loaded["parks"]), (["m2"], ["m1"]))
+        self.svcs[0].model, self.svcs[2].model = "m0", "one"
+        self.assertEqual(self.plan(vram, ram), ({"vram_mib": 340, "ram_mib": 7000}, "0:340,host:7000"))
+        self.assertEqual((self.loaded["stays"], self.loaded["parks"]), ([], ["m0", "m1"]))
 
     def test_engines_and_encoders_on_one_card_are_summed(self):
         got = self.run_with((1, False, 2, "gpu"), (3, False, None, None), vram={1: {0: 100, 1: 5}, 2: {0: 20}, 3: {0: 3}})
@@ -231,6 +283,7 @@ class Held(Engine, Base):
 
     def start(self, gone=None):
         """A plan that runs until `wait` goes, and where its end is put."""
+        self.wait_until(lambda: self.router.drained(None))       # the last reply's request has left
         self.wait.touch()
         out, before = {}, len(self.procs)
 
@@ -328,8 +381,7 @@ class Held(Engine, Base):
 
     def test_a_timeout_ends_the_engine(self):
         self.wait.touch()
-        run = self.fit._run
-        with mock.patch.object(self.fit, "_run", lambda cmd, gone, **kw: run(cmd, gone, **{**kw, "timeout": 0.3})), \
+        with mock.patch("serve.fit.LIMIT_S", 0.3), \
              self.assertRaisesRegex(ValueError, "did not answer within 0.3 s"):
             self.fit.answer({"model": "one"}, threading.Event())
         self.assert_free()
@@ -341,6 +393,26 @@ class Held(Engine, Base):
         t.join(10)
         self.assertIsInstance(out["end"], ClientGone)
         self.assert_free()
+
+    def test_the_questions_about_the_flags_are_held_ended_and_timed_too(self):
+        with mock.patch("serve.fit.flag_refused", flag_refused):
+            gone = threading.Event()
+            t, out = self.start(gone)
+            self.wait_until(lambda: len(self.procs) == 2)       # one for each shared flag
+            with self.assertRaisesRegex(ModelBusy, "a memory check"):
+                self.fit.answer({"model": "one"}, threading.Event())
+            self.assertEqual(len(self.procs), 2)
+            gone.set()
+            t.join(10)
+            self.assertIsInstance(out["end"], ClientGone)
+            self.assert_free()
+            with self.assertRaises(ClientGone):
+                self.fit.answer({"model": "one"}, gone)
+            self.assertEqual(len(self.procs), 2)
+            with mock.patch("serve.fit.LIMIT_S", 0.3), self.assertRaisesRegex(ValueError, "did not answer within 0.3 s"):
+                self.fit.answer({"model": "one"}, threading.Event())
+            self.assertEqual(len(self.procs), 4)
+            self.assert_free()
 
     def test_a_closed_page_ends_it(self):
         self.wait.touch()

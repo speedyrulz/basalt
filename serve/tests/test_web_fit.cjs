@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { fitGib, fitParts, fitHostParts, fitChange, fitAnswer } = require("../web/fit.js");
+const { fitGib, fitParts, fitHostParts, fitChange, fitFields, fitBody, fitVerdict, fitAnswer } = require("../web/fit.js");
 
 const web = f => fs.readFileSync(path.join(__dirname, "../web", f), "utf8");
 const window = {};
@@ -36,14 +36,34 @@ for (const [verdict, words] of [["fits", "it fits on the GPU"], ["ram", "it star
 {
   const h = fitAnswer(answer, t), text = plain(h);
   for (const part of ["int8, 262,144 tokens", "GPU 1, RTX 5090", "Takes 20.1 GiB of 30.9 GiB free", "Experts 16.9 GiB", "KV cache at the full context 3.0 GiB", "Kept free 0.5 GiB",
-    "System RAM", "Takes 18.1 GiB of 113.9 GiB free", "fp16 1,048,576 537,600", "int8 experimental 1,048,576 None"]) assert.ok(text.includes(part), `${part}\n${text}`);
+    "Experts on it at the start 10,240 / 10,240", "Experts on it at the full context 10,240 / 10,240",
+    "System RAM", "Takes up to 18.1 GiB of 113.9 GiB free", "Experts, at most 16.9 GiB", "Experts that are on the GPU may need no copy in RAM.", "fp16 1,048,576 537,600", "int8 experimental 1,048,576 None"]) assert.ok(text.includes(part), `${part}\n${text}`);
   assert.ok(!text.includes("loaded now"), "nothing is loaded: nothing is said of it");
   assert.match(h, /<button type="button" data-kv="fp16" data-n="537600" aria-label="Use 537,600 tokens with fp16">/);
   assert.equal((h.match(/class="sbar" aria-hidden="true"/g) || []).length, 2, "the bars are for the eye: the rows say the same");
 }
+// the engine's answer for 1,048,576 tokens: every expert starts on the card, and the context later takes the room of some
+{
+  const later = { ...memory, context: 1048576, verdict: "ram", cards: [{ ...card, kv: { bytes: 129155072, per_token: 12097, full: 12760301568 },
+    experts: { ...card.experts, full: 9344 } }], host: { ...memory.host, experts: 896 } };
+  const says = m => plain(fitAnswer({ ...answer, memory: m }, t));
+  for (const part of ["it starts on the GPU, and some experts move to RAM as the context fills", "at the start 10,240 / 10,240", "at the full context 9,344 / 10,240"])
+    assert.ok(says(later).includes(part), part);
+  assert.ok(!says(later).includes("with part of it in RAM"));
+  assert.equal(fitVerdict({ ...later, host: memory.host }), "fit.ramLater", "the expert tier counts only what is off the cards at the start");
+  assert.equal(fitVerdict({ ...later, cards: [{ ...card, experts: { count: 6984, full: 5219, bytes: 1, share: 0.68 } }] }), "fit.ram");
+}
+// RAM without experts is no upper bound, and a model without them has no rows of them
+{
+  const dense = plain(fitAnswer({ ...answer, memory: { ...memory, experts: { total: 0, bytes: 0 }, cards: [{ ...card, experts: { count: 0, full: 0, bytes: 0, share: 0 } }],
+    host: { ...memory.host, expert_bytes: 0, total: memory.host.pinned } } }, t));
+  assert.ok(dense.includes("Takes 1.2 GiB of 113.9 GiB free") && !/expert/i.test(dense.replace("experimental", "")), dense);
+}
 // what is loaded: counted, or named as not counted; none held is no line
 {
-  const says = loaded => plain(fitAnswer({ ...answer, loaded }, t));
+  const says = loaded => plain(fitAnswer({ ...answer, loaded: { stays: [], parks: [], ...loaded } }, t));
+  const some = says({ vram_mib: 5, ram_mib: 0, stays: ["Gemma", "Qwen"], parks: ["Hy"] });
+  assert.ok(some.includes("Stays in memory and is not counted as free: Gemma, Qwen.") && some.includes("model-cache-mib may keep it: the RAM of Hy."), some);
   assert.ok(says({ vram_mib: 20480, ram_mib: 1024 }).includes("20.0 GiB of VRAM") && says({ vram_mib: 20480, ram_mib: 1024 }).includes("1.0 GiB of RAM"));
   assert.ok(says({ vram_mib: null, ram_mib: 1024 }).includes("The VRAM held by what is loaded now can't be read and is not counted as free."));
   assert.ok(says({ vram_mib: 5, ram_mib: null }).includes("The RAM held by what is loaded now can't be read and is not counted as free."));
@@ -59,3 +79,10 @@ assert.deepEqual(fitChange(memory, true, {}), { changes: { "max-context": 262144
 assert.deepEqual(fitChange(memory, false, {}), { changes: { "max-context": 262144 }, blocked: [] });
 assert.deepEqual(fitChange(memory, true, { kv: "int8" }), { changes: { "max-context": 262144 }, blocked: [] });
 assert.deepEqual(fitChange(memory, true, { kv: "fp8", "max-context": "262144" }), { changes: {}, blocked: ["kv"] });
+// a KV type that is only set is not sent: the engine refuses it from a model that has none, where the server leaves a shared one out
+{
+  const { context, kv } = fitFields({ model: "two.basalt", context: null, kv: "fp8" });
+  assert.deepEqual(fitBody({ model: "two.basalt" }, context, kv), { model: "two.basalt" });
+  assert.deepEqual(fitFields({ context: "4096" }), { context: "4096", kv: "" });
+  assert.deepEqual(fitBody({ pack: "a" }, "4096", "int8"), { pack: "a", context: 4096, kv: "int8" });
+}

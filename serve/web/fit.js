@@ -13,9 +13,9 @@ function fitParts(c) {
   return [["fit.weights", c.weights], ["fit.kvNow", c.kv.bytes], ["fit.buffers", c.workspace + c.runtime], ["fit.vision", c.vision],
     ["fit.experts", c.experts.bytes]].filter(p => p[1] > 0);
 }
-// and in RAM
+// and in RAM: of the experts an upper bound, as one that is on a card may need no copy
 function fitHostParts(h) {
-  return [["fit.experts", h.expert_bytes], ["fit.ple", h.ple], ["fit.pinned", h.pinned]].filter(p => p[1] > 0);
+  return [["fit.expertsMost", h.expert_bytes], ["fit.ple", h.ple], ["fit.pinned", h.pinned]].filter(p => p[1] > 0);
 }
 // the change that makes a start the planned one, and the command-line flags that would overrule it: `fixed` is their values by key
 function fitChange(memory, hasKv, fixed) {
@@ -23,13 +23,24 @@ function fitChange(memory, hasKv, fixed) {
   return { changes: Object.fromEntries(Object.entries(want).filter(([k]) => !(k in fixed))),
     blocked: Object.keys(want).filter(k => k in fixed && String(want[k]) !== String(fixed[k])) };
 }
-const fitRow = (label, bytes, cls = "") => `<tr${cls}><th scope="row">${fitEsc(label)}</th><td class="r"><bdi dir="ltr">${fitGib(bytes)}</bdi></td></tr>`;
-function fitMemory(title, used, free, parts, more, t) {
+// the fields of a start as its choice comes: its context, and no KV type. The one that is set is named in the field and never sent, for
+// a shared one is left out of a model that has none, and a sent one is not
+const fitFields = row => ({ context: String(row.context ?? ""), kv: "" });
+const fitBody = (start, context, kv) => ({ ...start, ...(context ? { context: +context } : {}), ...(kv ? { kv } : {}) });
+// the key of a verdict's words. `ram` is also the engine's word for a start with every expert on the cards, where the context takes the room of some later
+function fitVerdict(m) {
+  const sum = k => (m.cards || []).reduce((n, c) => n + c.experts[k], 0), all = m.experts.total;
+  if (m.verdict === "ram" && all > 0 && sum("count") >= all && sum("full") < all) return "fit.ramLater";
+  return { fits: "fit.fits", ram: "fit.ram" }[m.verdict] || "fit.no";
+}
+const fitRow = (label, value, cls = "") => `<tr${cls}><th scope="row">${fitEsc(label)}</th><td class="r"><bdi dir="ltr">${fitEsc(value)}</bdi></td></tr>`;
+// one card's block, or the RAM's: `parts` are bytes by key, `more` the rows under their total, as [key, text]
+function fitMemory(title, takes, used, free, parts, more, t, note = "") {
   const share = Math.min(100, Math.max(0, free > 0 ? used / free * 100 : 100));
-  return `<section class="fm"><h3><bdi>${fitEsc(title)}</bdi></h3><p class="fq">${fitEsc(t("fit.takes", { used: fitIso(fitGib(used)), free: fitIso(fitGib(free)) }))}</p>`
+  return `<section class="fm"><h3><bdi>${fitEsc(title)}</bdi></h3><p class="fq">${fitEsc(t(takes, { used: fitIso(fitGib(used)), free: fitIso(fitGib(free)) }))}</p>`
     + `<div class="sbar" aria-hidden="true"><i style="width:${share.toFixed(1)}%"></i></div>`
-    + `<table class="mini"><caption class="sr">${fitEsc(title)}</caption><tbody>${parts.map(([k, v]) => fitRow(t(k), v)).join("")}`
-    + `${fitRow(t("fit.total"), used, ' class="sum"')}${more.map(([k, v]) => fitRow(t(k), v)).join("")}</tbody></table></section>`;
+    + `<table class="mini"><caption class="sr">${fitEsc(title)}</caption><tbody>${parts.map(([k, v]) => fitRow(t(k), fitGib(v))).join("")}`
+    + `${fitRow(t("fit.total"), fitGib(used), ' class="sum"')}${more.map(([k, v]) => fitRow(t(k), v)).join("")}</tbody></table>${note && `<p class="fn">${fitEsc(note)}</p>`}</section>`;
 }
 // the whole answer as markup; t: a key's words
 function fitAnswer(a, t) {
@@ -37,19 +48,23 @@ function fitAnswer(a, t) {
     + (why ? `<p class="fw"><bdi dir="auto">${fitEsc(why)}</bdi></p>` : "");
   const notes = [a.warning, ...(a.notes || [])].filter(Boolean).map(n => `<p class="fn"><bdi dir="auto">${fitEsc(n)}</bdi></p>`).join("");
   if (!m) return head("idle", "fit.unknown", a.memory_reason) + notes;
-  const key = { fits: "fit.fits", ram: "fit.ram" }[m.verdict] || "fit.no", kind = { fits: "ok", ram: "warn" }[m.verdict] || "bad";
+  const key = fitVerdict(m), kind = { fits: "ok", ram: "warn" }[m.verdict] || "bad";
   const held = !a.loaded ? [] : [[a.loaded.vram_mib, "fit.vramFree", "fit.vramUnread"], [a.loaded.ram_mib, "fit.ramFree", "fit.ramUnread"]]
     .filter(h => h[0] !== 0).map(([mib, free, unread]) => mib === null ? `<p class="fn hot">${fitEsc(t(unread))}</p>` : `<p class="fn">${fitEsc(t(free, { size: fitIso(fitGib(mib * 2 ** 20)) }))}</p>`);
+  for (const [names, words] of a.loaded ? [[a.loaded.stays, "fit.loadedStays"], [a.loaded.parks, "fit.loadedParks"]] : [])
+    if (names.length) held.push(`<p class="fn">${fitEsc(t(words, { models: names.map(fitIso).join(", ") }))}</p>`);
   const name = c => { const card = (a.cards || [])[c.device] || {}; return `GPU ${card.visible ?? c.device}${card.name ? `, ${card.name}` : ""}`; };
-  const cards = (m.cards || []).map(c => fitMemory(name(c), c.used, c.free, fitParts(c), [["fit.kvFull", c.kv.full], ["fit.reserve", c.reserve]], t));
-  const h = m.host, host = h && h.total ? [fitMemory(t("fit.host"), h.total, h.available, fitHostParts(h), [], t)] : [];
+  const count = n => `${fitNum(n)} / ${fitNum(m.experts.total)}`, experts = c => c.experts.count ? [["fit.expertsNow", count(c.experts.count)], ["fit.expertsFull", count(c.experts.full)]] : [];
+  const cards = (m.cards || []).map(c => fitMemory(name(c), "fit.takes", c.used, c.free, fitParts(c), [["fit.kvFull", fitGib(c.kv.full)], ...experts(c), ["fit.reserve", fitGib(c.reserve)]], t));
+  const h = m.host, most = h && h.expert_bytes > 0;
+  const host = h && h.total ? [fitMemory(t("fit.host"), most ? "fit.takesMax" : "fit.takes", h.total, h.available, fitHostParts(h), [], t, most ? t("fit.expertsCopy") : "")] : [];
   const kvs = Object.entries(m.largest_context || {}), exp = (a.kv || {}).experimental || [];
   const cell = (kv, n) => `<td class="r">${n ? `<button type="button" data-kv="${fitEsc(kv)}" data-n="${n}" aria-label="${fitEsc(t("fit.take", { context: fitNum(n), kv }))}">${fitNum(n)}</button>` : fitEsc(t("fit.none"))}</td>`;
   const largest = !kvs.length ? "" : `<section class="fl"><table class="mini"><caption>${fitEsc(t("fit.largest"))}</caption><thead><tr><th scope="col">${fitEsc(t("fit.kv"))}</th><th scope="col" class="r">${fitEsc(t("fit.starts"))}</th><th scope="col" class="r">${fitEsc(t("fit.stays"))}</th></tr></thead><tbody>`
     + `${kvs.map(([kv, n]) => `<tr><th scope="row"><bdi>${fitEsc(kv)}</bdi>${exp.includes(kv) ? ` <small>${fitEsc(t("fit.experimental"))}</small>` : ""}</th>${cell(kv, n.starts)}${cell(kv, n.fits)}</tr>`).join("")}</tbody></table></section>`;
   return head(kind, key, m.why) + `<p class="fn">${fitEsc(t("fit.for", { kv: fitIso(m.kv || "-"), context: fitIso(fitNum(m.context)) }))}</p>${held.join("")}${notes}<div class="fg">${cards.join("")}${host.join("")}</div>${largest}`;
 }
-if (typeof module !== "undefined") module.exports = { fitGib, fitParts, fitHostParts, fitChange, fitAnswer };
+if (typeof module !== "undefined") module.exports = { fitGib, fitParts, fitHostParts, fitChange, fitFields, fitBody, fitVerdict, fitAnswer };
 
 const BTFit = typeof document === "undefined" ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p), $ = s => host.querySelector(s);
@@ -79,17 +94,14 @@ const BTFit = typeof document === "undefined" ? null : (function () {
     if (ctl === me) { draw(); if (error) $(".fs").scrollIntoView({ block: "nearest" }); }
   }
   const load = () => work(["api/fit", {}], r => { list = r; const first = list.models.findIndex(m => m.model === (BTBar.model() || "")); choose(`model:${Math.max(0, first)}`); form(); $("#fit-model").focus(); });
-  function choose(value) {
-    pick = value;
-    const row = value.startsWith("model:") ? list.models[value.slice(6)] : { context: list.fixed["max-context"], kv: list.fixed.kv };
-    context = String(row.context ?? ""); kv = row.kv || "";
-  }
+  const row = () => pick.startsWith("model:") ? list.models[pick.slice(6)] : { context: list.fixed["max-context"], kv: list.fixed.kv };
+  function choose(value) { pick = value; ({ context, kv } = fitFields(row())); }
   function check() {
     if (busy || !list) return;
     const asked = fields(), n = context.trim(), from = pick;
     if (n && !/^[1-9]\d{0,9}$/.test(n)) { error = t("fit.badContext"); add = null; draw(); $("#fit-context").focus(); return; }
     got = null;
-    work(["api/fit", { ...chosen(), ...(n ? { context: +n } : {}), ...(kv ? { kv } : {}) }], r => {
+    work(["api/fit", fitBody(chosen(), n, kv)], r => {
       got = { ...r, asked };
       if (r.kv) { formats.set(from, r.kv); kinds(); }
     });
@@ -112,7 +124,7 @@ const BTFit = typeof document === "undefined" ? null : (function () {
   /* ---- drawing: the fields stay as they are while the answer under them changes ---- */
   function kinds() {
     const known = formats.get(pick) || { supported: [], experimental: [] }, all = [...new Set([...known.supported, ...(kv ? [kv] : [])])];
-    $("#fit-kv").innerHTML = `<option value="">${fitEsc(t("fit.default"))}</option>` + all.map(k => `<option value="${fitEsc(k)}"${k === kv ? " selected" : ""}>${fitEsc(k)}${known.experimental.includes(k) ? ` (${fitEsc(t("fit.experimental"))})` : ""}</option>`).join("");
+    $("#fit-kv").innerHTML = `<option value="">${fitEsc(row().kv ? t("fit.asSet", { kv: fitIso(row().kv) }) : t("fit.default"))}</option>` + all.map(k => `<option value="${fitEsc(k)}"${k === kv ? " selected" : ""}>${fitEsc(k)}${known.experimental.includes(k) ? ` (${fitEsc(t("fit.experimental"))})` : ""}</option>`).join("");
   }
   function form() {
     const opt = (kind, name, i) => `<option value="${kind}:${i}"${pick === `${kind}:${i}` ? " selected" : ""}>${fitEsc(name)}</option>`, close = fitEsc(t("fit.close"));
@@ -133,7 +145,7 @@ const BTFit = typeof document === "undefined" ? null : (function () {
     if (go) { go.textContent = t("fit.check"); go.setAttribute("aria-disabled", String(busy)); }
     put($(".fa"), got ? fitAnswer(got, t) : "");
     const blocked = got && got.memory && fresh() ? change().blocked : [];
-    const say = busy ? t("fit.checking") : error || (got && !fresh() ? t("fit.stale") : blocked.length ? blocked.map(key => t("chat.cfgCliWins", { key })).join(" ") : got ? t({ fits: "fit.fits", ram: "fit.ram", no: "fit.no" }[(got.memory || {}).verdict] || "fit.unknown") : "");
+    const say = busy ? t("fit.checking") : error || (got && !fresh() ? t("fit.stale") : blocked.length ? blocked.map(key => t("chat.cfgCliWins", { key })).join(" ") : got ? t(got.memory ? fitVerdict(got.memory) : "fit.unknown") : "");
     const shown = busy || error || got && (!fresh() || blocked.length);      // the verdict is on screen already: the line only says it aloud
     const line = $(".fs"); line.className = `fs${error ? " bad" : ""}${shown ? "" : " sr"}`; put(line, `<bdi dir="auto">${fitEsc(say)}</bdi>`);
     const on = $(".ff").contains(document.activeElement);
