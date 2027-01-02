@@ -9,6 +9,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from serve.api_keys import NamedKeys
 from serve.engine.image_source import ImageSources
 from serve.security import LOOPBACK_NAMES
 
@@ -24,6 +25,7 @@ class Shared:
     def __init__(self, logs):
         self.logs = logs
         self.api_key = ""
+        self.named_keys = NamedKeys()
         self.image_sources = ImageSources()
         self.cors_origins: list[str] = []
         self.session_headers: tuple[str, ...] = ()

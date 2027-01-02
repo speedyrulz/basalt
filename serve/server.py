@@ -31,6 +31,7 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
 from serve import ROOT, service  # noqa: E402
+from serve.api_keys import NamedKeys, keys_path_of  # noqa: E402
 from serve.config import (build_parser,  # noqa: E402
                           engine_build_of, engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text)
@@ -474,6 +475,14 @@ def main() -> int:
         print(f"[server] error: {e}: give a key, or leave --api-key out", file=sys.stderr)
         return 2
     try:
+        shared.named_keys = NamedKeys(keys_path_of(a.keys_file, a.config))
+    except ValueError as e:
+        fail(str(e))
+    named = len(shared.named_keys.active())
+    if named and not shared.api_key:                    # without the server's own key every request would pass
+        fail(f"API keys file {shared.named_keys.path} has {named} active key{'s' if named > 1 else ''}: start with --api-key KEY "
+             "or --api-key-file FILE")
+    try:
         shared.cors_origins = origins_of(a.cors_origin, "--cors-origin", wildcard=True)
         shared.session_headers = tuple(h.strip().lower() for h in (a.session_headers or "").split(",") if h.strip())
         shared.allowed_hosts = allowed_hosts_of(a.allowed_host)
@@ -524,7 +533,7 @@ def main() -> int:
     here, page = url_host(a.host), f"http://{url_host(page_host)}:{page_port}/"
     # the one place the addresses and the APIs are printed: the server listens before the models are checked
     print(tagged("ready", f"http://{here}:{a.port}/v1  openai+anthropic  stats {page}"
-                 + (" api-key=on" if shared.api_key else "") + (f" listen-fd={a.listen_fd}" if listen else "")), flush=True)
+                 + (" api-key=on" if shared.api_key else "") + (f" named-keys={named}" if named else "") + (f" listen-fd={a.listen_fd}" if listen else "")), flush=True)
     # reachable from other devices: print the addresses
     listeners = [(a.host, a.port, "/v1")] + ([(web_host, a.web_port, "/")] if split else [])
     for host, port, path in [x for x in listeners if x[0] not in LOOPBACK_NAMES]:
