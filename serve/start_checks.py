@@ -104,3 +104,5 @@ def check_start(settings: list[tuple]) -> None:
             raise ValueError(f"--config: {alias!r} names two models: give each its own alias")
     check_model_cache(settings[0][0], len(settings))
     check_router_limits(settings[0][0])
+    if settings[0][0].max_payload_mib < 1:
+        raise ValueError(f"--max-payload-mib {settings[0][0].max_payload_mib} must be at least 1")

@@ -162,7 +162,7 @@ all replicas, not just requests for that adapter.
 
 ## Limits
 
-- **Adapters are chosen at the start.** To add or change one, restart the server.
+- **Adapters are loaded with their base model.** To add, change or remove one, [reload the base model](models.md#reloading-a-model) or restart the server.
 - **They take VRAM for as long as the server runs:** from about 1 MB for a small one to several hundred MB for a high rank over every
   layer. Single-step BF16 and F16 LoRA factors stay 16-bit in VRAM (widened as kernels read them), while FP32 files, Q8_0 files,
   mixed-type pairs and steps summed at the same projection stay FP32. The expert cache gets that much less, and the first requests with an adapter take a little more of it. On a card that does not

@@ -65,7 +65,8 @@ def _copy_item(item: dict) -> dict:
 class Assembler:
     """Builds one response's output items and typed events from Service.run's events."""
 
-    def __init__(self, req: dict, model: str, prompt_tokens: int, names: dict, encrypted: bool, rid: str | None = None):
+    def __init__(self, req: dict, model: str, prompt_tokens: int, names: dict, encrypted: bool, rid: str | None = None,
+                 stored: bool = False):
         self.names, self.encrypted = names, encrypted
         self.prompt_tokens = prompt_tokens
         self.seq = 0
@@ -87,9 +88,9 @@ class Assembler:
             "background": False, "error": None, "incomplete_details": None,
             "instructions": req.get("instructions"), "max_output_tokens": req.get("max_output_tokens"),
             "model": model, "output": [], "parallel_tool_calls": req.get("parallel_tool_calls", True),
-            "previous_response_id": None,
+            "previous_response_id": req.get("previous_response_id") or None,
             "reasoning": {"effort": reasoning.get("effort"), "summary": reasoning.get("summary")},
-            "store": False, "temperature": req.get("temperature"),
+            "store": stored, "temperature": req.get("temperature"),
             "text": req.get("text") if isinstance(req.get("text"), dict) else {"format": {"type": "text"}},
             "tool_choice": req.get("tool_choice", "auto"), "tools": req.get("tools") or [],
             "top_p": req.get("top_p"), "top_logprobs": req.get("top_logprobs"), "truncation": "disabled", "usage": None, "user": None,
@@ -360,7 +361,7 @@ class Assembler:
             self.item["status"] = "incomplete"
             self.item = None
             self._call_idx = None
-        self.response["status"] = "failed"
+        self.response["status"], self.response["store"] = "failed", False
         self.response["error"] = {"code": code, "message": message}
         return self.event("response.failed", response=self.snapshot())
 

@@ -30,13 +30,15 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
-from serve import ROOT, service  # noqa: E402
+from serve import ROOT, model_catalog, service  # noqa: E402
 from serve.api_keys import NamedKeys, keys_path_of  # noqa: E402
+from serve.api.response_store import ResponseStore  # noqa: E402
 from serve.config import (build_parser,  # noqa: E402
                           engine_build_of, engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text)
 from serve.engine import process as engine_process  # noqa: E402
 from serve.engine import lifeline  # noqa: E402
+from serve.engine.errors import EngineStuck  # noqa: E402
 from serve.util.telemetry import machine_cards  # noqa: E402
 from serve.start_checks import check_model_cache, check_start, model_file_problems  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
@@ -57,6 +59,7 @@ from serve.handler import Server, listen_socket, serve  # noqa: E402
 from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file, api_key_of,  # noqa: E402
                             exposed_without_key, lan_addresses, origins_of, url_host)
 from serve.router import Router  # noqa: E402
+from serve.reload import Reloader  # noqa: E402
 from serve.startup import Registry, Shared  # noqa: E402
 from serve.service_sleep import meminfo_mib  # noqa: E402
 from serve.service import Service  # noqa: E402
@@ -371,6 +374,17 @@ RAM_FLOOR_BEAT_MIB = 1024    # kept free above the engines' own RAM reserve whil
 RAM_RESERVE_DEFAULT_MIB = 2048
 
 
+def ram_floor(cache_mib: int, services: list[Service]) -> int:
+    """The RAM kept free beside a model cache of `cache_mib`; ValueError when this machine cannot hold both."""
+    reserves = [flag_int(getattr(s.engine, "spawn", (None, []))[1], "--ram-reserve-mib") for s in services]
+    reserve = max(RAM_RESERVE_DEFAULT_MIB if r is None else r for r in reserves)
+    floor, total = reserve + RAM_FLOOR_BEAT_MIB, meminfo_mib("MemTotal")
+    if total is not None and cache_mib > total - floor:
+        raise ValueError(f"--model-cache-mib {cache_mib} is more than this machine can park: {total} MiB of RAM, "
+                         f"{floor} MiB of it kept free (ram-reserve-mib {reserve})")
+    return floor
+
+
 def model_cache_plan(a, services: list[Service]) -> tuple[int, int]:
     """The model cache's budget and RAM floor in MiB, from the options and the models' own `ram-reserve-mib`; (0, 0) when
     off. The floor is the highest reserve of any model and a margin, so the cache ends a parked model before the
@@ -381,15 +395,106 @@ def model_cache_plan(a, services: list[Service]) -> tuple[int, int]:
         fail(str(e))
     if not a.model_cache_mib:
         return 0, 0
-    reserves = [flag_int(getattr(s.engine, "spawn", (None, []))[1], "--ram-reserve-mib") for s in services]
-    reserve = max(RAM_RESERVE_DEFAULT_MIB if r is None else r for r in reserves)
-    floor, total = reserve + RAM_FLOOR_BEAT_MIB, meminfo_mib("MemTotal")
-    if total is not None and a.model_cache_mib > total - floor:
-        fail(f"--model-cache-mib {a.model_cache_mib} is more than this machine can park: {total} MiB of RAM, "
-             f"{floor} MiB of it kept free (ram-reserve-mib {reserve})")
+    try:
+        floor = ram_floor(a.model_cache_mib, services)
+    except ValueError as e:
+        fail(str(e))
     print(tagged("parking", f"up to {a.model_cache_mib} MiB of switched-away models, least recently used out first; "
                             f"ends one when RAM available drops under {floor} MiB"), flush=True)
     return a.model_cache_mib, floor
+
+
+def announcer(s: Service, m, named: bool):
+    """What runs after each weights load of `s`, built from the options `m`; `named`: its lines name the model."""
+    first_load, said_video = [True], [False]
+
+    def announce():
+        """After every weights load: the slot table once, then the weights line (no URL)."""
+        engine = s.engine
+        if first_load[0]:
+            first_load[0] = False
+            if not m.mock_engine:
+                warn_tight_ram(engine.info.get("arena_mib"))
+            if getattr(engine, "batch", 0):
+                requested = None if m.max_running_cards else m.max_running
+                print(tagged("slots", slots_text(engine.batch, engine.max_context, m.kv_pool, requested,
+                                                 held_slots(engine.priority_slots, engine.batch)) + ", others queue"), flush=True)
+        print(tagged("weights", f"loaded{f' {s.model}' if named else ''}, ctx={engine.max_context} "
+                                f"images={'on' if s.vision else 'off'}"), flush=True)
+        # with image input on, whether video works too: the encoder's own word (FFmpeg found or not), once
+        video = s.vision.video_state() if s.vision is not None and hasattr(s.vision, "video_state") else None
+        if video and not said_video[0]:
+            said_video[0] = True
+            state, _, why = video.partition(" ")
+            print(tagged("video", f"{state}, {why}" if s.dialect.video_pad else "off, this model reads no video"),
+                  flush=True)
+    return announce
+
+
+def model_services(m, cfg: dict, logs, multi: bool, known, beside: list[Service], pools: dict) -> tuple[list[Service], list]:
+    """(the model's replicas, its first, the adapter entries' services) of one checked model, unloaded; ModelError for what
+    they clash with in `beside`, the other models served, and their `pools`."""
+    configs, replicas = replica_configs(cfg), []
+    try:
+        for c in configs:
+            replicas.append(build_model(m, c, logs, multi or len(configs) > 1, known))
+        warn_without_conversation_cache(replicas)
+        first = replicas[0]
+        check_models([*beside, first], {**pools, first: replicas})
+        adapted = adapted_services(first, m, cfg)
+    except (ModelError, ValueError) as e:
+        retire_model(replicas)
+        raise ModelError(str(e)) from None
+    for replica in replicas[1:]:
+        replica.share_model_state(first)
+    return replicas, adapted
+
+
+def retire_model(replicas: list[Service]) -> None:
+    """End services nothing uses any more: their timers, whatever process is left, and their place at the engine log."""
+    for r in replicas:
+        r.stop()
+        for part in (r.engine, r.vision):
+            try:
+                if hasattr(part, "close"):
+                    part.close()
+            except EngineStuck as e:
+                print(tagged("warning", f"{r.model}: {e}"), flush=True)
+        with _LOG_LOCK:
+            for key, engines in _LOG_ENGINES.items():
+                _LOG_ENGINES[key] = tuple(e for e in engines if e is not r.engine)
+
+
+def rebuild_model(router: Router, old: Service, settings: tuple, engine_bin, logs) -> tuple[list[Service], list]:
+    """model_services() for one served model with other settings (one of model_settings()), by every check of a start."""
+    m, used, file_engine, cli_engine = settings
+    known = engine_flags_of(engine_bin) if engine_bin else None
+    cfg = check_model(m, file_engine, cli_engine, used, known, plan_of(m, file_engine, cli_engine))
+    if m.lazy and not router.multi:
+        drop_sidecar_vision(cfg)
+    beside = [s for s in router.services if s is not old]
+    replicas, adapted = model_services(m, cfg, logs, True, known, beside, router.pools)
+    try:
+        if replicas[0].model != old.model:
+            raise ModelError(f"the model's name is {replicas[0].model} now: restart the server, or give it the alias {old.model}")
+        refusal = co_resident_refusal(router.max_loaded, {**{s.model: router.cards(s) for s in beside}, old.model: router.cards_of(replicas)})
+        if refusal:
+            raise ModelError(refusal)
+        if router.cache is not None:
+            ram_floor(router.cache.budget_mib, [*beside, *replicas])
+    except (ModelError, ValueError) as e:
+        retire_model(replicas)
+        raise ModelError(str(e)) from None
+    for r in replicas:
+        r.on_loaded = announcer(r, m, router.multi)
+    return replicas, adapted
+
+
+def start_timers(replicas: list[Service], router: Router, named: bool, announce_sleep: bool = True) -> None:
+    """The idle timers of a model that now serves; each ends with its service."""
+    for r in replicas:
+        r.start_idle_unload(unloader=lambda idle_for=None, r=r: router.unload(r, idle_for=idle_for))
+        r.start_idle_sleep(announce=announce_sleep, name=r.model if named else None)
 
 
 def _use_utf8_streams() -> None:
@@ -452,15 +557,18 @@ def main() -> int:
     shared.image_sources = image_sources
     shared.settings_view = settings_view(a.config, sys.argv[1:])
     shared.build = engine_build_of(engine_bin) if engine_bin else None   # the console shows it before any model loads
+    model_catalog.attach(shared, a.config)              # the models page's start: --config entries and pack folder
     used_argv = settings[0][1]
     if any(x == "--api-key" and i + 1 < len(used_argv) and not used_argv[i + 1].strip() or x.strip() == "--api-key="
            for i, x in enumerate(used_argv)):
         # an empty key would silently disable authentication
         print("[server] error: --api-key is empty (give a key, or leave it out)", file=sys.stderr)
         return 2
-    if a.max_payload_mib < 1:
-        fail(f"--max-payload-mib {a.max_payload_mib} must be at least 1")
     shared.max_payload = a.max_payload_mib << 20
+    if a.responses_store_mib < 0:
+        fail(f"--responses-store-mib {a.responses_store_mib} must be at least 0 (off)")
+    if a.responses_store_mib:
+        shared.response_store = ResponseStore(a.responses_store_mib << 20, shared.max_payload)
     shared.health_loading_503 = a.health_loading == "503"
     if a.api_key_file:
         if a.api_key:
@@ -516,14 +624,18 @@ def main() -> int:
         print(tagged("cors", ",".join(shared.cors_origins)), flush=True)
         if "*" in shared.cors_origins and not shared.api_key:
             print(tagged("warning", "any web page can use the model (--api-key KEY)"), flush=True)
+    if shared.response_store is not None:
+        print(tagged("responses", f"stored in memory, up to {a.responses_store_mib} MiB (--responses-store-mib)"), flush=True)
     if image_sources.url_hosts or image_sources.dirs or image_sources.remote_only:
         print(tagged("images", f"from other machines{' and this one' if image_sources.remote_only else ''}: "
                                f"url-hosts={','.join(a.image_url_host) or '-'} "
                                f"dirs={','.join(image_sources.dirs) or '-'}"), flush=True)
     registry = Registry([(m.alias, Path(m.model).name if m.model else "basalt",
-                          configured_max_context(cli_engine, file_engine), [e.alias for e, _ in m.adapters])
+                          configured_max_context(cli_engine, file_engine), [e.alias for e, _ in m.adapters],
+                          os.path.abspath(m.model) if m.model else "")
                          for m, _, file_engine, cli_engine in settings])
-    shared.config_editor = ConfigEditor(a.config, sys.argv[1:], engine_bin, lambda: [(s.name, s.file) for s in registry.slots],
+    shared.config_editor = ConfigEditor(a.config, sys.argv[1:], engine_bin,
+                                        lambda: [(s.name, s.file, s.pack_path) for s in registry.slots],
                                         cards=list if a.mock_engine else machine_cards)
     shared.config_text = ConfigText(shared.config_editor)
     from serve.engine import modelfile
@@ -547,41 +659,28 @@ def main() -> int:
     if any(exposed_without_key(host, shared.api_key) for host, _, _ in listeners):
         print(tagged("warning", "no api key, open to the network (--api-key KEY)"), flush=True)
 
-    def announcer(s: Service, m):
-        first_load, said_video = [True], [False]
-
-        def announce():
-            """After every weights load: the slot table once, then the weights line (no URL)."""
-            engine = s.engine
-            if first_load[0]:
-                first_load[0] = False
-                if not a.mock_engine:
-                    warn_tight_ram(engine.info.get("arena_mib"))
-                if getattr(engine, "batch", 0):
-                    requested = None if m.max_running_cards else m.max_running
-                    print(tagged("slots", slots_text(engine.batch, engine.max_context, m.kv_pool, requested,
-                                                     held_slots(engine.priority_slots, engine.batch)) + ", others queue"), flush=True)
-            print(tagged("weights", f"loaded{f' {s.model}' if multi else ''}, ctx={engine.max_context} "
-                                    f"images={'on' if s.vision else 'off'}"), flush=True)
-            # with image input on, whether video works too: the encoder's own word (FFmpeg found or not), once
-            video = s.vision.video_state() if s.vision is not None and hasattr(s.vision, "video_state") else None
-            if video and not said_video[0]:
-                said_video[0] = True
-                state, _, why = video.partition(" ")
-                print(tagged("video", f"{state}, {why}" if s.dialect.video_pad else "off, this model reads no video"),
-                      flush=True)
-        return announce
-
     stopped = threading.Event()
+
+    def settled(replicas: list[Service]) -> None:
+        """A reloaded model serves."""
+        start_timers(replicas, router, multi)
+        if router.cache is not None:
+            router.ram_floor_mib = ram_floor(router.cache.budget_mib, router.services)
+        if shared.config_text.pending() is None:        # every model runs with the file as it is: Salty is told that one
+            shared.settings_view = settings_view(a.config, sys.argv[1:])
+    shared.reloader = Reloader(router, shared.config_text, settled=settled, retire=retire_model,
+                               build=lambda old, new: rebuild_model(router, old, new, engine_bin, logs))
 
     def register() -> None:
         """Check each model with the engine and put its Service on the router, in the config's order. A model that fails
         is named and left out; the others serve."""
         refused = (lambda path, group: flag_refused(engine_bin, path, group)) if engine_bin else None
         try:
-            checked = model_settings(ap, sys.argv[1:], refused)
+            text = shared.config_editor._read()[0] if a.config else None
+            checked = model_settings(ap, sys.argv[1:], refused, text)
         except ValueError as e:
             return give_up(f"--config: {e}")
+        shared.config_text.runs(checked, text)
         try:
             known = engine_flags_of(engine_bin) if engine_bin else None
         except ValueError as e:
@@ -603,6 +702,7 @@ def main() -> int:
         line, shared_sleep = shared_line(shared_items, [checked[i][0].idle_sleep for i in ok])
         if line:
             print(tagged("engine", line), flush=True)
+        from serve.bench_history import BenchHistory, bench_path_of, setup_of
         from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
@@ -612,19 +712,12 @@ def main() -> int:
             m = checked[i][0]
             cfgs[i]["shared_items"], cfgs[i]["name_width"] = shared_items, width
             try:
-                configs = replica_configs(cfgs[i])
-                replicas = [build_model(m, cfg, logs, multi or len(configs) > 1, known) for cfg in configs]
-                warn_without_conversation_cache(replicas)
+                replicas, adapted = model_services(m, cfgs[i], logs, multi, known, router.services, router.pools)
                 s = replicas[0]
-                pool = replicas if len(replicas) > 1 else []
-                check_models([*router.services, s], {**router.pools, s: replicas})
                 try:
                     registry.check_name(i, s.model)
-                    adapted = adapted_services(s, m, cfgs[i])
                 except ValueError as e:
                     raise ModelError(str(e)) from None
-                for replica in replicas[1:]:
-                    replica.share_model_state(s)
                 tp = totals_path_of(a.totals_file, a.config)
                 if tp and multi:
                     try:
@@ -649,11 +742,12 @@ def main() -> int:
                         print(tagged("totals", f"reset {s.model}, previous saved to {prev}"), flush=True)
                 s.totals_path = tp
                 s.load_totals(pricing_cli)
+            # the words as written: `checked` leaves out what this engine refuses, which another build may take
+            s.bench = BenchHistory(bench_path_of(tp), setup_of(m, settings[i][2] + settings[i][3]))
             for replica in replicas:
-                replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))
-                replica.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
-                replica.on_loaded = announcer(replica, m)
-            router.add_service(s, i, pool, adapted)
+                replica.on_loaded = announcer(replica, m, multi)
+            start_timers(replicas, router, multi, announce_sleep=not shared_sleep)
+            router.add_service(s, i, replicas if len(replicas) > 1 else (), adapted)
         services = list(router.services)
         if not services:
             return no_models()

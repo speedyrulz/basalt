@@ -5,6 +5,7 @@ import collections
 import threading
 import time
 
+from serve.bench_history import BenchHistory
 from serve.api_keys import NamedKeys
 from serve.engine.mock import Engine
 from serve.engine.slots import AdmissionQueue
@@ -359,6 +360,7 @@ class ServiceCore:
         # origins allowed to call /v1/* (CORS; "*" = any); empty: no CORS headers
         self.cors_origins: list[str] = []
         self.max_payload = 256 << 20                     # the most a JSON request body may hold, in bytes
+        self.response_store = None                       # the stored replies of /v1/responses (--responses-store-mib)
         # origins treated as the server's own page for the load/unload/VRAM controls (no wildcard)
         self.trusted_origins: list[str] = []
         # DNS-rebinding guard: extra Host names ("*" = any) and all names answered, set by serve()
@@ -379,6 +381,7 @@ class ServiceCore:
         from serve.prometheus import PromStats
         self.prom = PromStats()                          # latency histograms & finish/draft totals for /metrics
         self.totals_path = None                          # persistent counters file (None: this start only)
+        self.bench = BenchHistory()                      # the console's benchmark runs (server.py gives it its file)
         self.cost_input_per_million = 0.0                # what a million input tokens costs (US dollars)
         self.cost_output_per_million = 0.0               # what a million output tokens costs
         self.cost_cache_write_per_million = None          # cache write rate (None: use input rate)

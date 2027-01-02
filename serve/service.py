@@ -60,6 +60,19 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         self.monitor = primary.monitor
         self.request_ctx = primary.request_ctx
 
+    def take_over(self, old: Service) -> None:
+        """Go on with what `old`, the same model with other settings, counted and was told since the start: this one answers
+        for it from now on. What belongs to its engine, such as its slots and its conversations, stays behind."""
+        for key in ("status_lock", "history", "monitor", "request_ctx", "prom", "totals", "requests_done", "totals_since",
+                    "totals_path", "_totals_broken", "_totals_warned", "cost_input_per_million", "cost_output_per_million",
+                    "cost_cache_write_per_million", "cost_cache_hit_per_million", "last_timings", "last_request_at", "started_at",
+                    "image_ids"):
+            setattr(self, key, getattr(old, key))
+        self.monitor.svc = self
+        with old.vram_cv:
+            self.vram_reserve = old.vram_queued["reserve_mib"] if old.vram_queued is not None else old.vram_reserve
+            self.vram_applied, self.vram_error = old.vram_applied, old.vram_error
+
     def _stream_tool_args_enabled(self, sampling) -> bool:
         value = (sampling or {}).get("stream_tool_args")
         if value is not None and not isinstance(value, bool):
@@ -408,7 +421,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     if (not closed_early
                                             and (can_close_thinking(parser, detok)
                                                  or (self.dialect.closes_message_for_call
-                                                     and parser.state == "reasoning" and not detok.pending()))):
+                                                     and (parser.state == "reasoning"
+                                                          or getattr(parser, "continues_reasoning", lambda: False)())
+                                                     and not detok.pending()))):
                                         n -= 1              # the end token is not part of the reply
                                         ended_thinking = True
                                         break

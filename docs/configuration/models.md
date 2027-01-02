@@ -51,6 +51,53 @@ how many models are checked. A request for a model not checked yet waits for it,
 model whose check fails is left out: it is named in the log and listed as `failed` with the reason, requests for it get a 503 with that
 reason, and the others serve. The server exits with status 2 only when no model passes. The table above says which checks stop a model.
 
+## Settings changed since the start
+
+The config file is read at the start and when a model is [reloaded](#reloading-a-model). `GET /v1/status` compares it, as it is on disk now, with what the server runs with:
+
+```json
+"config": { "reload": { "Qwen4": ["kv", "max-context"] }, "restart": ["max-queue"], "invalid": false }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `reload` | each model that runs with other settings than the file gives, loaded or not, with their names: what its own entry, its adapter entries (`ALIAS.KEY`) and `engine` set for it. A model that is not named runs with the file's settings |
+| `restart` | the settings of the whole server that differ, and `models` or `alias` when an entry was added, removed or renamed |
+| `invalid` | the next start would refuse the file or one of its models, by every check that needs no engine: a name or value that is wrong, a model file that is not there; the other two are then empty |
+
+Names only, never a value. A setting the command line wins over is not listed. Without a config file, and until the models are checked, there is no `config`.
+
+## Reloading a model
+
+A reload takes a model's own changed settings from the file while the server runs, for the model and its adapter entries together;
+unloading and loading it keeps the settings it has. The settings under `restart` wait for the next start. The console's
+[config editor](../console.md#reloading-a-model) has a button for it, and the page's route is `POST /api/config/reload`:
+
+| Field | Meaning |
+| --- | --- |
+| `model` | the model, or one of its adapters |
+| `revision` | optional: the file's, as `/api/config/read` gave it; 409 when the file is another one by now |
+| `wait_s` | how long the running replies may take, 0 to 3600 seconds, 600 by default. After that nothing changes |
+| `cancel` | `true`, with `model` alone: end a reload that still waits |
+
+It answers 202 once the reload is under way, 200 with `unchanged` when the file says nothing new for the model, and 409 while another
+reload runs, while the server is paused or its GPUs are given away, and for changes only a restart takes, named in `restart`.
+A model whose checks failed at the start gets a 503 with the reason: only a restart checks it again.
+
+1. **Checks.** The file has to pass the checks of a start.
+2. **Waiting.** Requests that run or wait for the model finish with the old settings. New ones wait, count for `max-queue` and
+   `queue-timeout`, and go on with the new settings. Other models serve as before. Unloading and sleep are refused meanwhile.
+3. **Loading.** The engine checks the cards and its flags; what it refuses leaves the model as it is, still loaded. Then the old engine
+   ends, which frees its VRAM and RAM, and the new one loads. In-memory conversations are lost; those [on disk](../running.md#conversations-on-disk---conversation-cache-disk-mib)
+   are used again where the settings still fit. Counters, history and prices go on.
+4. **If the load fails,** the old settings are put back and the model is loaded with them again, or at its next request when the server
+   was paused meanwhile (`restored` is then `true` and `loaded` `false`). Should that fail too, both errors are reported and the
+   model's next request tries again. The file keeps the change: **the next restart uses it, and may not start with it.**
+
+A model that is not loaded takes the settings at once, and its next load is the first to test them: if that fails, correct the file and
+reload again. `GET /v1/status` has the last reload as `config_reload`: `model`, `phase` (`checking`, `waiting`, `loading`, `restoring`, then
+`done`, `failed` or `cancelled`), `settings`, `restart`, `since`, `requests` while it waits, `loaded`, `restored` and `error`.
+
 ## Requests and turns
 
 A request's `model` is the alias or the file's name on every API. A model or adapter alias takes precedence over a matching
@@ -148,8 +195,8 @@ waits are in one queue, by [priority](../running.md#request-priority), then firs
   time is never refused. A [named key](api-keys.md#priority) does not stop that either, as its limit leaves every higher number free.
 - `queue-timeout` is the most seconds a request waits. Then it leaves the queue and is answered with a `503` and `Retry-After`. A
   streamed request that already got keep-alive comments ends with an error event instead.
-- A request that waits for a swap and then for a slot waits once: it holds one place in the queue, and its seconds count from
-  its arrival. A request that has started is never ended by either limit.
+- A request that waits for a [reload](#reloading-a-model), then for a swap and then for a slot waits once: it holds one place in
+  the queue, and its seconds count from its arrival. A request that has started is never ended by either limit.
 - The error is OpenAI's shape (`"code": "rate_limit_exceeded"` or `"queue_timeout"`), and Anthropic's on `/v1/messages`
   (`rate_limit_error` or `overloaded_error`). The console prints `[server] queue    full: ...` or `[server] queue    timeout: ...`.
 - `/v1/status` and `/metrics` show `queue_limits` (the limits, the requests waiting, and the requests each limit answered), and the

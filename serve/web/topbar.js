@@ -9,6 +9,9 @@ const shortGpu = s => String(s || "").replace(/^NVIDIA\s+/i, "").replace(/^GeFor
 const shortCpu = s => String(s || "").replace(/\((R|TM)\)/gi, "").replace(/\s+\d+-Core Processor$/i, "")
   .replace(/\s+CPU\s+@.*$/i, "").replace(/\s+Processor$/i, "").replace(/\s+/g, " ").trim();
 
+// the server's {version, commit} as one label
+const buildOf = b => b && b.version ? [`v${b.version}`, b.commit || ""].filter(Boolean).join(" \u00b7 ") : "";
+
 /* ---- the GPUs a model runs on, as rows of the hardware list; the whole list when the state does not say which. The engine names its
    own by PCI address, a pool has one GPU for each replica, and a model's gpu_ids are nvidia-smi's numbers, as the list's are ---- */
 const busKey = bus => String(bus || "").split(/[:.]/).map(x => parseInt(x, 16)).join(":");
@@ -41,7 +44,7 @@ const OWN_KEYS = 'input, textarea, select, [contenteditable], .top, #chat, .chat
 
 /* ---- a redraw that replaces elements: the focused control's successor, the one with the same key, takes the focus over. `scroll`:
    it may be scrolled into view ---- */
-const FOCUS_KEYS = ["k", "t", "id", "open", "th", "tl", "wk"];
+const FOCUS_KEYS = ["k", "t", "id", "open", "th", "tl", "wk", "sp"];
 function keepFocus(el, write, scroll = false) {
   const f = document.activeElement, key = f && el.contains(f) ? FOCUS_KEYS.find(k => f.dataset[k] != null) : null;
   write();
@@ -115,7 +118,7 @@ const BTBar = (function () {
   };
 
   let top = null, page = "console", M = null, locked = false, seen = false, lastName = "", last = "";
-  let restart = 0;       // since when the config file on disk waits for a restart; 0: it does not
+  let restart = 0;       // since when the config file on disk has something that is not in use; 0: it has not
   let open = null, copied = false, copiedModel = null, copiedBuild = false, copyTimer = 0, modelCopyTimer = 0, buildCopyTimer = 0;
   // a load or unload in flight: one post per click, the control says so until the models list shows it took (the model loading
   // or loaded, or no longer loaded); a failed post restores the controls and the bar says so
@@ -222,7 +225,6 @@ const BTBar = (function () {
   /* what the Bench panel and card show: the loaded model, its GPUs, the host and the engine build */
   // the build, as the tag copies it: v0.10.0 (2b6848c5cb); for the card: v0.10.0 · 2b6848c5cb (the commit when the binary names one)
   const buildText = b => `v${b.version}${b.commit ? ` (${b.commit})` : ""}`;
-  const buildOf = b => b && b.version ? [`v${b.version}`, b.commit || ""].filter(Boolean).join(" \u00b7 ") : "";
   // the Share card's figures: the state's best decode and best prefill since the server started
   function shareData() {
     if (!M || !M.live) return null;
@@ -261,13 +263,14 @@ const BTBar = (function () {
       const cp = copiedModel === m.id;
       // "Copied" lies over the facts line, which keeps its place, so the row does not move
       const done = cp ? `<span class="fx cp">${esc(t("topbar.copied"))}</span>` : "";
+      const reload = (M.config_changes || {}).reload || {}, old = !m.parent && Object.hasOwn(reload, m.id) && reload[m.id], runs = old ? t("reload.row", { names: old.join(", ") }) : "";   // the file sets these otherwise
       const line = facts ? `<span class="fxw"><span class="fx${cp ? " gone" : ""}">${facts}</span>${done}</span>` : done;
       const rowName = m.parent ? `${m.id} (${t("topbar.adapter")})` : m.id;
       const tail = m.parent ? `<span class="ad${m.status.value === "loaded" ? " on" : ""}">${esc(t("topbar.adapter"))}</span>` : `${r.power ? ib(m.id, r.power, ICO.power) : ""}${r.sleep ? ib(m.id, r.sleep, ICO.sleep) : ""}`;
       const copyLabel = esc(`${m.id}, ${t("topbar.copyModelTitle")}`);
-      return `<div class="mi md${m.parent ? " sub" : ""}" role="group" title="${esc([rowName, tip, more].filter(Boolean).join("\n"))}" aria-label="${esc(`${rowName}, ${tip}`)}">`
+      return `<div class="mi md${m.parent ? " sub" : ""}" role="group" title="${esc([rowName, tip, more, runs].filter(Boolean).join("\n"))}" aria-label="${esc([rowName, tip, runs].filter(Boolean).join(", "))}">`
         + `<button type="button" class="tx${cp ? " ok" : ""}" data-k="rcopy:${esc(m.id)}" data-act="rcopy" data-id="${esc(m.id)}" title="${copyLabel}" aria-label="${copyLabel}">`
-        + `<span class="nm"><span>${esc(m.id)}</span><i class="ci">${cp ? ICO.check : ICO.copy}</i></span>${line}</button>${tail}</div>`;
+        + `<span class="nm"><span>${esc(m.id)}</span><i class="ci">${cp ? ICO.check : ICO.copy}</i></span>${line}${runs ? `<span class="old">${esc(t("reload.row")).replace("{names}", () => old.map(k => `<code>${esc(k)}</code>`).join(", "))}</span>` : ""}</button>${tail}</div>`;
     }).join("");
     return pp(" mdl r", rows, t("topbar.models"), "dialog");
   }
@@ -303,10 +306,10 @@ const BTBar = (function () {
     const menu = (k, label, svg, pop) => `<div class="dd"${open === k ? " data-open" : ""}>${icon(k, label, svg, `data-dd="${k}" aria-haspopup="menu" aria-expanded="${open === k}"`)}${open === k ? pop(v) : ""}</div>`;
     const chatOpen = typeof BTChat !== "undefined" && !!BTChat && BTChat.isOpen();
     return `<a class="brand" href="./" data-view="console" data-k="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></a>${verTag()}<span class="sep"></span>`
-      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console" data-k="nav:console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="api-monitor" data-view="requests" data-k="nav:requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a></nav>`
+      + `<nav class="nav" aria-label="${esc(t("topbar.pages"))}"><a href="./" data-view="console" data-k="nav:console"${cur("console")}>${esc(t("topbar.console"))}</a><a href="model-catalog" data-view="models" data-k="nav:models"${cur("models")}>${esc(t("topbar.models"))}</a><a href="api-monitor" data-view="requests" data-k="nav:requests"${cur("requests")}>${esc(t("topbar.requests"))}${n}</a></nav>`
       + `<span class="grow"></span><div class="dd model"${open === "model" ? " data-open" : ""}>${modelBtn}${open === "model" ? modelPop(v) : ""}</div><span class="sep"></span>`
       + `<div class="tools">${icon("chat", t("topbar.chat"), ICO.chat, `data-act="chat" aria-expanded="${chatOpen}" aria-controls="chat"`)}${menu("share", t("topbar.share"), ICO.share, sharePop)}`
-      + (restart ? icon("restart", t("topbar.restart"), ICO.restart, 'data-act="config" aria-haspopup="dialog"', Date.now() - restart < 500 ? " rs in" : " rs") : "")
+      + (restart ? icon("restart", t(M.config_changes.invalid ? "reload.invalid" : "topbar.restart"), ICO.restart, 'data-act="config" aria-haspopup="dialog"', Date.now() - restart < 500 ? " rs in" : " rs") : "")
       + `${icon("config", t("cfg.title"), ICO.cog, 'data-act="config" aria-haspopup="dialog"')}${menu("more", t("topbar.menu"), ICO.dots, morePop)}</div>`;
   }
 
@@ -386,7 +389,7 @@ const BTBar = (function () {
   // the state object, as streamed; null when the server is offline or locked
   function update(state, isLocked) {
     M = state; locked = !!isLocked; seen = true;
-    restart = M && M.config_restart ? restart || Date.now() : 0;
+    restart = M && M.config_changes ? restart || Date.now() : 0;
     if (M) settle(M.models || []);
     render();
   }

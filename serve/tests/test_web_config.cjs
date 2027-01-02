@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const { CFG_OLD, cfgPaint, cfgDiff, cfgLines, cfgAdded, cfgField, cfgIn, cfgOut, cfgDraft, cfgHolds, cfgKeyAt } = require("../web/config.js");
+const { cfgPending, cfgReload, cfgFailed, CFG_OLD, cfgPaint, cfgDiff, cfgLines, cfgAdded, cfgField, cfgIn, cfgOut, cfgDraft, cfgHolds, cfgKeyAt } = require("../web/config.js");
 
 // every line keeps its letters: the field lies over them
 const plain = h => h.replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&amp;/g, "&");
@@ -66,6 +66,49 @@ assert.equal(at('{ "engine": { "kv": "in|'), null); assert.equal(at('{ "ser|'), 
   for (const ground of ["--bg", "--surface", "--basalt-800"]) assert.ok(ratio("var(--err)", `var(${ground})`) >= 4.5, ground);
 }
 
+// what waits for a reload or a restart: each model and the whole server, the settings by name; nothing for a file that can't be read
+{
+  const t = k => k, html = cfgPending({ reload: { "a<b>": ["kv", "spec"], B: ["<i>"] }, restart: ["port"], invalid: false }, t);
+  assert.match(html, /^<dl><div><dt><bdi>a&lt;b&gt;<\/bdi><\/dt><dd><code>kv<\/code><code>spec<\/code><\/dd><\/div>.*<code>&lt;i&gt;<\/code>.*reload\.server<\/bdi><\/dt><dd><code>port<.*<p>reload\.how<\/p>$/);
+  assert.ok(!cfgPending({ reload: { B: ["kv"] }, restart: [], invalid: false }, t).includes("reload.server"));
+  assert.equal(cfgPending(null, t) + cfgPending({ reload: {}, restart: [], invalid: true }, t), "");
+  assert.ok(!html.includes("<button"), "a browser that may not reload has no button");
+  // a button for each model; the one that waits for its replies can be cancelled, and no other starts meanwhile
+  const two = { reload: { "a<b>": ["kv"], B: ["kv"] }, restart: ["port"], invalid: false }, buttons = job => [...cfgPending(two, (k, p) => k + (p ? p.name : ""), job).matchAll(/data-a="(\w+)" data-m="([^"]+)" aria-label="([^"]+)"( aria-disabled)?/g)].map(m => m.slice(1, 5).join("|"));
+  assert.deepEqual(buttons({ running: false }), ["reload|a&lt;b&gt;|reload.modela&lt;b&gt;|", "reload|B|reload.modelB|"]);
+  for (const phase of ["checking", "waiting"]) assert.deepEqual(buttons({ running: true, model: "B", phase }), ["reload|a&lt;b&gt;|reload.modela&lt;b&gt;| aria-disabled", "cancel|B|reload.stopB|"]);
+  assert.deepEqual(buttons({ running: true, model: "B", phase: "loading" }), ["reload|a&lt;b&gt;|reload.modela&lt;b&gt;| aria-disabled", "reload|B|reload.modelB| aria-disabled"]);
+  const words = (phase, more) => cfgReload({ model: "M", phase, ...more }, (k, p) => `${k} ${p.name} ${p.n}`);
+  assert.deepEqual([words("waiting", { requests: 2 }), words("done", { loaded: true })[1], words("done", { loaded: false })[1], words("failed")[0]],
+    [["busy", "reload.waiting M 2"], "reload.done M undefined", "reload.next M undefined", "bad"]);
+  const failed = cfgFailed({ model: "M", error: "<x>", restored: true }, true, t);
+  assert.match(failed, /&lt;x&gt;.*reload\.kept reload\.warn.*data-a="back"/);
+  assert.match(cfgFailed({ model: "M", error: "x", restored: false }, false, t), /reload\.down reload\.warn<\/p><\/div>$/);
+}
+
+// The bar: an arrow while something waits, and the settings on the row of the model that runs with older ones, not on its adapter's.
+{
+  const fs = require("node:fs"), bar = { innerHTML: "", addEventListener(type, fn) { this[type] = fn; }, querySelector: () => null, contains: () => false };
+  const ctx = { document: { addEventListener() {}, querySelectorAll: () => [], activeElement: null }, location: { host: "h" }, CSS: { escape: x => x }, sessionStorage: { getItem: () => null }, addEventListener() {}, setTimeout() {}, clearTimeout() {},
+    BTI18N: { t: (k, p) => k + (p ? JSON.stringify(p) : " {names}"), onChange() {}, names: {}, lang: "en" }, BTLock: { key: () => "" }, BTBuddy: { hidden: () => false } };
+  require("node:vm").runInNewContext(fs.readFileSync(require.resolve("../web/topbar.js"), "utf8") + "\nglobalThis.BTBar = BTBar;", ctx);
+  const state = { live: { state: "idle", slots: {} }, engine: {}, models: [{ id: "A", status: { value: "loaded" } }, { id: "T", parent: "A", status: { value: "loaded" } }, { id: "B", status: { value: "unloaded" } }] };
+  ctx.BTBar.init(bar, "console");
+  ctx.BTBar.update(state);
+  bar.click({ target: { closest: () => ({ dataset: { dd: "model" }, getAttribute: () => null }) } });
+  assert.ok(!/data-k="restart"|reload\./.test(bar.innerHTML));
+  ctx.BTBar.update({ ...state, config_changes: { reload: { B: ["<kv>", "spec"], T: ["x"] }, restart: [], invalid: false } });
+  assert.match(bar.innerHTML, /data-k="restart"[^>]*title="topbar\.restart /);
+  assert.equal(bar.innerHTML.match(/class="old"/g).length, 1, bar.innerHTML);
+  assert.match(bar.innerHTML, /aria-label="B, [^"]*reload\.row[^"]*&lt;kv&gt;, spec[^"]*".*<span class="old">reload\.row <code>&lt;kv&gt;<\/code>, <code>spec<\/code></);
+  ctx.BTBar.update({ ...state, config_changes: { reload: {}, restart: [], invalid: true } });
+  assert.match(bar.innerHTML, /data-k="restart"[^>]*title="reload\.invalid /);
+  ctx.BTBar.update(state);
+  assert.ok(!/data-k="restart"|reload\./.test(bar.innerHTML), "the file was changed back");
+  ctx.BTBar.update({ ...state, models: [{ id: "constructor", status: { value: "loaded" } }], config_changes: { reload: {}, restart: ["port"], invalid: false } });
+  assert.ok(bar.innerHTML.includes('data-id="constructor"') && !bar.innerHTML.includes('class="old"'), "a name every object has");
+}
+
 // Drive the dialog with a local copy of the file. Its old lines belong to the display only.
 (async () => {
   const vm = require("node:vm"), fs = require("node:fs");
@@ -74,22 +117,24 @@ assert.equal(at('{ "engine": { "kv": "in|'), null); assert.equal(at('{ "ser|'), 
     addEventListener(k, fn) { this[k] = fn; }, setAttribute() {}, focus() { document.activeElement = this; },
     setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
   });
-  const field = el(), nodes = { textarea: field, ".cem": el(), ".cec": el(), ".cel": el(), ".ceh": el(), ".csv": el(), ".cst": el() };
+  const field = el(), nodes = { textarea: field, ".cem": el(), ".cec": el(), ".cel": el(), ".ceh": el(), ".csv": el(), ".cst": el(), ".cpd": el() };
   const pane = { ...el(), querySelector: s => nodes[s] }, host = { ...el(), firstElementChild: pane }, main = {};
   const document = { ...el(), body: { ...el(), append() {} }, createElement: () => host, querySelectorAll: () => [main], querySelector: () => null };
   const original = '{\n  "engine": {\n    "kv": "fp16"\n  }\n}', edit = original.replace("fp16", "int8");
   const file = { file: "/models/config.json", text: original, revision: "v1", why: "", keys: { engine: ["kv", "kv_cache"] } };
   const calls = [], applied = [];
-  let problems = [], discard = false, card = null;
-  const ctx = { document, innerWidth: 1200, addEventListener() {}, setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
+  let poll = null, offline = false, problems = [], discard = false, card = null, saves = 0, waits = { reload: { A: ["kv"] }, restart: [], invalid: false };
+  const ctx = { document, innerWidth: 1200, addEventListener() {}, setTimeout() {}, clearTimeout() {}, setInterval(fn) { poll = fn; }, clearInterval() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }), BTI18N: { t: k => k, onChange() {} },
     BTViews: { console: { confirm: () => discard } },
     BTChat: { auth: () => ({}), card: () => card, change: p => ({ changes: p.changes }), apply: m => applied.push(m) },
     fetch: async (url, opts) => {
       const body = JSON.parse(opts.body);
       calls.push([url, body]);
-      if (url === "api/config/save") { file.text = body.text; file.revision = "v2"; }
-      const result = url === "api/config/check" ? { revision: file.revision, problems, text: body.target ? original : body.text } : { ...file };
+      if (url === "api/config/save") { file.text = body.text; file.revision = `v${++saves + 1}`; file.changes = waits; }
+      if (url === "api/config/reload") { file.reload = { model: body.model, phase: body.cancel ? "cancelled" : "waiting", requests: 1, revision: body.revision }; return { ok: true, json: async () => file.reload }; }
+      if (offline && url === "api/config/read") throw new Error("offline");
+      const result = url === "api/config/check" ? { revision: file.revision, problems, text: body.target ? original : body.text } : body.revision === file.revision ? { revision: file.revision, changes: file.changes, previous: file.previous, reload: file.reload } : body.previous ? { text: original } : { ...file };
       return { ok: true, json: async () => result };
     },
   };
@@ -137,6 +182,7 @@ assert.equal(at('{ "engine": { "kv": "in|'), null); assert.equal(at('{ "ser|'), 
   ]);
   assert.equal(field.value, edit);
   assert.match(nodes[".cst"].innerHTML, /cfg.saved/);
+  assert.ok(!nodes[".cpd"].hidden && nodes[".cpd"].innerHTML.includes("<code>kv</code>"), "what the save leaves for a restart");
 
   // The server returns a preview for a chat change. Save is delegated to the card.
   card = { card: { state: "open", p: { target: "engine", changes: { kv: "fp16" } } } };
@@ -150,5 +196,59 @@ assert.equal(at('{ "engine": { "kv": "in|'), null); assert.equal(at('{ "ser|'), 
   type(original); discard = true; click("close"); await settle();
   assert.ok(host.hidden && !main.inert);
   assert.equal(calls.filter(([url]) => url === "api/config/save").length, 1, "discard leaves the file alone");
+
+  // A save the running server already agrees with, or one the command line wins over, asks for no restart.
+  waits = null;
+  ctx.BTConfig.open(); await settle();
+  assert.match(nodes[".cst"].innerHTML, /chat.cfgRestart/);
+  type(original);
+  assert.ok(nodes[".cpd"].hidden, "an edit has the room");
+  await key("s", { ctrlKey: true });
+  assert.match(nodes[".cst"].innerHTML, /reload.same/);
+  assert.ok(nodes[".cpd"].hidden);
+
+  // The note is about the file as it was saved: it stays while that is so, and goes when the disk says otherwise.
+  const says = word => assert.match(nodes[".cst"].innerHTML, word);
+  await poll(); says(/reload.same/);
+  file.changes = { reload: {}, restart: ["port"], invalid: false };
+  await poll(); says(/reload.restart/);
+  file.changes = null;
+  type(edit); await key("s", { ctrlKey: true }); says(/reload.same/);
+  Object.assign(file, { text: "{", revision: "disk", changes: { reload: {}, restart: [], invalid: true } });
+  await poll(); says(/reload.invalid/);
+  assert.equal(field.value, "{");
+
+  // A save whose answer can't be read says nothing about the running server.
+  waits = { reload: { A: ["kv"] }, restart: [], invalid: false };
+  file.changes = null;
+  await poll(); type(original); offline = true;
+  await key("s", { ctrlKey: true }); says(/cfg.saved/);
+  offline = false;
+  await poll(); says(/chat.cfgRestart/);
+  assert.ok(!nodes[".cpd"].hidden);
+
+  // Reload: started for the file on screen, followed to its end, cancelled, and after a failure the way back is an unsaved edit.
+  const press = (a, m) => pane.click({ target: { closest: () => ({ dataset: { a, m }, getAttribute: () => null }) } });
+  type(edit); waits = { reload: { A: ["kv"] }, restart: [], invalid: false }; await key("s", { ctrlKey: true });
+  press("reload", "A"); await settle(); await settle();
+  assert.deepEqual(calls.find(([url]) => url === "api/config/reload")[1], { model: "A", revision: file.revision });
+  says(/reload.waiting/); assert.match(nodes[".cpd"].innerHTML, /data-a="cancel" data-m="A"/);
+  press("cancel", "A"); await settle(); await settle(); says(/reload.cancelled/);
+  press("reload", "A"); await settle(); await settle();
+  file.reload = { ...file.reload, phase: "done", loaded: true }; file.changes = null;
+  await poll(); says(/reload.done/); assert.ok(nodes[".cpd"].hidden);
+  file.changes = waits; await poll(); press("reload", "A"); await settle(); await settle();
+  file.reload = { ...file.reload, phase: "failed", error: "no room", restored: true }; file.previous = true;
+  await poll(); says(/reload.failed/); assert.match(nodes[".cpd"].innerHTML, /no room.*data-a="back"/);
+  press("back"); await settle();
+  assert.equal(cfgDraft(field.value), original); says(/cfg.unsaved/);
+  await key("s", { ctrlKey: true }); says(/cfg.saved/);
+  await poll(); assert.ok(!nodes[".cpd"].innerHTML.includes("no room"), "it was about the file before");
+  file.reload = null;
+  click("close");
+  file.changes = { reload: {}, restart: [], invalid: true };
+  ctx.BTConfig.open(); await settle();
+  assert.match(nodes[".cst"].innerHTML, /reload.invalid/);
+  assert.ok(nodes[".cpd"].hidden);
   console.log("ok");
 })().catch(e => { console.error(e); process.exit(1); });

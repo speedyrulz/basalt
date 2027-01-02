@@ -31,7 +31,7 @@ from serve.util.console import tagged
 from serve.util.ui_state import stream_state
 from serve.handler_body import HTTP_HEAD_S, BadBody, _json_object, body_reading
 from serve.handler_chat import ChatRoutes, json_bytes
-from serve.handler_pages import CONFIG_ROUTES, CONTROL_BODY_MAX, KEY_ROUTES, page_routes
+from serve.handler_pages import CONTROL_BODY_MAX, KEY_ROUTES, PAGE_ROUTES, page_routes
 from serve.handler_raw import RawRoutes, stream_request
 from serve.handler_server import Server, _server, listen_socket, serve_http
 from serve.api.openapi import docs_page, spec as openapi_spec
@@ -60,6 +60,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         watch_done = None                                   # stops this request's disconnect watcher
         cancel = None                                       # set when the client left
         turn = None                                         # this request's router turn
+        held = 0                                            # the bytes this request holds in the response store
+        waited = None                                       # the turn it waited with before that one (router.enter)
+        inside = None                                       # the model it is counted in on (router.enter)
         sse_open = False                                    # the stream's headers went out
         live = None                                         # this request's entry in router.live (answer now)
         caller = None                                       # who sent this request (_authorized)
@@ -94,6 +97,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if v:
                     return v
             return None
+
+        def _response_store(self):
+            return shared.response_store
 
         def _pin_session(self) -> bool:
             """Per-request opt-in (`x-session-conversations: 1`): keep this session pinned to a single slot."""
@@ -188,8 +194,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.rfile.raw.deadline = time.monotonic() + HTTP_HEAD_S
 
         def _foreign_page(self) -> bool:
-            """Without an API key, refuse a /v1 or MODEL_PATHS POST from another site's page: its Origin must be
-            allowed (no Origin is fine) and, with one, the body must be JSON."""
+            """Without an API key, refuse a model or stored-response request from another site's page: its Origin must be
+            allowed (no Origin is fine) and, with one, a POST's body must be JSON."""
             origin = self.headers.get("Origin")
             if shared.api_key or not origin:
                 return False
@@ -201,7 +207,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                                  f"web pages of {origin} may not use this server without an API key; start the server with --api-key KEY, "
                                  f"or add the page's host with --allowed-host (or its origin with --cors-origin)"}})
                 return True
-            if not self._is_json_content_type():
+            if self.command == "POST" and not self._is_json_content_type():
                 self._json(415, {"error": {"message": "send application/json"}})
                 return True
             return False
@@ -263,7 +269,24 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                             break
                     prefix = "".join(chunks)
             self.turn = router.join(self.svc, generation=live is not None, session=live.session if live else None,
-                                    prefix=prefix, forced=forced, priority=priority)
+                                    prefix=prefix, forced=forced, priority=priority, after=self.waited)
+            self._wait_turn(stream)
+            self.svc = on_replica(self.svc, self.turn.replica)
+
+        def _enter(self, find, stream: bool = False) -> bool:
+            """Set `self.svc` to the service `find()` gives and count this request in on it, once no hold keeps new requests out
+            of its model; the name is looked up again after a wait, which may have given it another service. False: no such model."""
+            while (svc := find()) is not None:
+                self.svc, self.turn = svc, router.enter(svc, self.waited)
+                if self.turn is None:
+                    self.inside = svc
+                    return True
+                self.waited = self.turn
+                self._wait_turn(stream)
+            self.svc = None
+            return False
+
+        def _wait_turn(self, stream: bool) -> None:
             if not router.wait(self.turn, 0):
                 cancel, beat = self._client_cancel(), time.monotonic()
                 while not router.wait(self.turn, router.poll_s(self.turn, TURN_POLL_S)):
@@ -278,7 +301,6 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                             self.wfile.flush()
                         except OSError:
                             raise ClientGone from None
-            self.svc = on_replica(self.svc, self.turn.replica)
 
         def _split_page(self, origin) -> bool:
             """On the API listener of split ports: `origin` is this server's own page, on the web port."""
@@ -297,7 +319,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             else:
                 return
             self.send_header("Access-Control-Allow-Origin", allow)
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             # echo the requested headers: "*" does not cover Authorization
             asked = (self.headers.get("Access-Control-Request-Headers") or "").strip()
             if not asked or len(asked) > 4096 or not _CORS_HEADER_RE.fullmatch(asked):
@@ -330,8 +352,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self.wfile.flush()
 
         def _queue_refused(self, e) -> None:
-            """A queue limit's answer, in the shape of the API called: 429 for a full queue, 503 for a wait that ran
-            out; a stream that already sent its keep-alives gets it as its error event."""
+            """The answer of a queue limit, or of the response store with no room for one more conversation, in the shape of
+            the API called: 429 for a full one, 503 for a wait that ran out; a stream that already sent its keep-alives
+            gets it as its error event."""
             full = isinstance(e, QueueFull)
             if request_path(self.path) == "/v1/messages":
                 body = {"type": "error", "error": {"type": "rate_limit_error" if full else "overloaded_error",
@@ -463,13 +486,13 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if path in ("/docs", "/redoc"):
                 return self._html(docs_page(path).encode())
             asked, mark, query = self.path.partition("?")
-            if path == "/api-monitor" and asked.endswith("/"):  # the page's own files are named beside it, not under it
+            if path in ("/api-monitor", "/model-catalog") and asked.endswith("/"):  # the page's own files are named beside it, not under it
                 self.send_response(307)
                 up = len(asked) - len(asked.rstrip("/"))
-                self.send_header("Location", "../" * up + "api-monitor" + mark + query)     # relative: a proxy may add a prefix
+                self.send_header("Location", "../" * up + path[1:] + mark + query)     # relative: a proxy may add a prefix
                 self.send_header("Content-Length", "0")
                 return self.end_headers()
-            if path in ("", "/api-monitor"):                # one shell serves both views; it is inert without the data, so it needs no key
+            if path in ("", "/api-monitor", "/model-catalog"):  # one shell serves every view; it is inert without the data, so it needs no key
                 asset = web_files.page(api_script)          # api_script: split ports, before any script, where the client APIs are
                 if asset is None:
                     return self._json(404, {"error": {"message": "not found"}})
@@ -484,6 +507,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if rid is not None and data is None:
                     return self._json(404, {"error": {"message": "request not found"}})
                 return self._json(200, data)
+            if path in ("/api/model-catalog", "/api/model-catalog/downloads"):
+                return self._catalog_get(path)
             if path == "/metrics":
                 if self._authorized():
                     qs = parse_qs(urlsplit(self.path).query)
@@ -515,6 +540,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             elif path in ("/api/docs/search", "/api/docs/read", "/api/salty/config"):
                 if self._authorized():
                     self._salty(path)
+            elif path == "/api/bench":
+                if self._authorized():
+                    self._bench_runs()
             elif path == "/api/keys":
                 if self._authorized():
                     self._keys()
@@ -553,6 +581,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             elif path == "/v1/status":
                 if self._authorized():
                     self._v1_status()
+            elif path.startswith("/v1/responses/"):
+                if self._authorized() and not self._foreign_page():
+                    self._stored_response(path)
             elif path in POST_ONLY_PATHS:
                 self._json(405, {"error": {"type": "invalid_request_error",
                                            "message": f"{path} answers a POST, not a GET"}}, headers={"Allow": "POST"})
@@ -562,6 +593,21 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(404, {"error": {"message": "not found"}})
                 elif self._authorized():
                     self._unsupported(family)
+
+        def do_DELETE(self):
+            path = request_path(self.path)
+            served = _serves(path, surface)
+            if served and not self._authorized():
+                return
+            self._drain_body()
+            family = unimplemented_family(path)
+            if served and path.startswith("/v1/responses/"):
+                if not self._foreign_page():
+                    self._stored_response(path)
+            elif served and family is not None:
+                self._unsupported(family)
+            else:
+                self._json(404, {"error": {"message": "not found"}})
 
         @starting_guard
         def do_POST(self):
@@ -591,8 +637,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self._json(409 if r == "busy" else 200, {"status": r})
                 return
             if path == "/load":                              # load ahead of a request
-                self.svc = router.shown()
                 try:
+                    self._enter(router.shown)
                     self._take_turn()
                     router.load(self.svc)
                     self._json(200, {"status": "loaded"})
@@ -615,8 +661,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     req, stream_lines = _json_object(self._body(body_limit) or b"{}"), None
                 if path in ("/api/salty/propose", "/api/salty/save"):
                     return self._salty_change(path, req)
-                if path in CONFIG_ROUTES:
-                    return self._config_text(path.rpartition("/")[2], req)
+                if path in PAGE_ROUTES:
+                    return self._page_post(path, req)
+                if path == "/api/bench":
+                    return self._bench_store(req)
                 if path in KEY_ROUTES:
                     return self._keys_change(path, req)
                 if path in ("/sleep", "/wake"):
@@ -654,22 +702,24 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(200, {"status": "paused"} if result == "paused"
                                 else {"status": "paused", "unload": result})
                     return
-                if path.startswith("/v1/responses/"):        # nothing is stored
-                    self._json(404, responses_error_body("this server keeps no responses (stateless); send the "
-                                                         "whole conversation to POST /v1/responses", code="not_found"))
+                if path.startswith("/v1/responses/"):        # cancel and the like
+                    self._json(404, responses_error_body(f"nothing answers POST {path}: a stored response has GET and DELETE only",
+                                                         code="not_found"))
                     return
                 if path in ("/v1/load", "/v1/unload", "/models/load", "/models/unload"):
                     if req.get("model") is not None:
                         router.await_model(req["model"])
-                    target = router.shown() if req.get("model") is None else router.service_for(req["model"])
+                    find = router.shown if req.get("model") is None else lambda: router.service_for(req["model"])
+                    unload = path in ("/v1/unload", "/models/unload")
+                    target = find() if unload else self.svc if self._enter(find) else None
                     if target is None:
                         self._json(404, {"error": {"message": "model not found"}})
                         return
                     self.svc = target = base_of(target)
-                    if path in ("/v1/unload", "/models/unload"):
+                    if unload:
                         result = router.unload(target)
                         if result == "busy":
-                            raise ModelBusy("a request is running or queued")
+                            raise ModelBusy(getattr(result, "reason", None) or "a request is running or queued")
                     elif target in router.pools or target.loading:                 # a load in progress: wait for it like any request
                         self._take_turn()
                         router.load(target)
@@ -691,18 +741,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(200, {"status": result, **target.v1_status(), "engine": build["version"] if build else None})
                     return
                 if path in ("/api/pricing", "/api/totals-reset"):
-                    # A model change since the dialog opened must not redirect an edit to another account.
-                    if "model" in req:
-                        name = req["model"]
-                        if not isinstance(name, str) or not name.strip():
-                            raise ValueError("model: a non-empty model name")
-                        router.await_model(name)
-                        shown = next((s for s in list(router.services) if s.model == name), None)
-                        if shown is None:
-                            self._json(404, {"error": {"message": "model not found"}})
-                            return
-                    else:
-                        shown = router.shown()
+                    shown = self._account(req)
+                    if shown is None:
+                        return
                 if path == "/api/pricing":
                     updates: dict[str, float | None] = {}
                     for field in ("cost_input_per_million", "cost_output_per_million",
@@ -785,13 +826,17 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     "/tokenize", "/detokenize", "/apply-template", "/v1/completions", "/v1/completions/stream",
                     "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount")
                 router.await_model(requested)                # a model still being registered is waited for, bounded
-                self.svc = router.shown() if raw_model_optional else router.service_for(requested)
-                if self.svc is None and router.one_name and isinstance(requested, str) and requested.strip():
-                    # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
-                    # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never
-                    # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
-                    self.svc = router.shown()
-                if self.svc is None:
+
+                def find():
+                    svc = router.shown() if raw_model_optional else router.service_for(requested)
+                    if svc is None and router.one_name and isinstance(requested, str) and requested.strip():
+                        # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
+                        # as Strata and llama.cpp's single-model servers do. The reply names the served model, never
+                        # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
+                        svc = router.shown()
+                    return svc
+                if not self._enter(find, bool(req.get("stream")) and path in (
+                        "/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/completions")):
                     self._unknown_model(path, requested)
                     return
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
@@ -885,7 +930,13 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.monitor.finish()
             if self.turn is not None:
                 router.leave(self.turn)
-                self.turn = None
+            self.turn = self.waited = None
+            if self.inside is not None:
+                router.exit(self.inside)
+                self.inside = None
+            if self.held:
+                shared.response_store.release(self.held)
+                self.held = 0
             if self.watch_done is not None:
                 self.watch_done.set()
             if self.live is not None:

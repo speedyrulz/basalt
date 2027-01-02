@@ -6,11 +6,14 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from serve.api_keys import KeysChanged
 from serve.api.responses import error_body as responses_error_body
-from serve.engine.errors import EngineDied, EngineStuck, GpuBusy
+from serve.bench_history import facts_of, measured, others_ran, setup_hash
+from serve.engine.errors import EngineDied, EngineStuck, GpuBusy, ModelBusy, ServerPaused
 from serve.config_edit import Conflict
+from serve.config_text import NeedsRestart
 from serve.docs_api import INDEX as DOCS_INDEX, DocsError
 from serve.service_core import LOG_FIRST_LINES, LOG_MAX_LINES
 from serve.handler_body import BadBody
+from serve.handler_catalog import CATALOG_ROUTES, catalog_routes
 from serve.security import may_save, on_this_machine, own_page
 from serve.startup import RETRY_AFTER_S
 from serve.totals import totals_with_cost
@@ -22,11 +25,14 @@ CONFIG_ROUTES = {
     "/api/config/check": "a config can be checked",
     "/api/config/merge": "a config edit can be merged",
     "/api/config/save": "the config can be changed",
+    "/api/config/reload": "a model's changed settings can be taken",
 }
 KEY_ROUTES = {
     "/api/keys/create": "API keys can be made",
     "/api/keys/revoke": "API keys can be revoked",
 }
+# The console's JSON POST routes: the config editor's and the model catalog's.
+PAGE_ROUTES = {**CONFIG_ROUTES, **CATALOG_ROUTES}
 CONTROL_BODY_MAX = 64 << 10                 # the body limit for control routes (/load, /unload, /api/pricing, ...)
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
 CAPABILITIES = ["answer_now", "logprobs", "documents"]
@@ -34,7 +40,7 @@ CAPABILITIES = ["answer_now", "logprobs", "documents"]
 
 def page_routes(router, shared):
     """The mixin over make_handler's router and shared."""
-    class PageRoutes:
+    class PageRoutes(catalog_routes(router, shared)):
         """The Handler methods behind the console's own routes and the model lookups."""
 
         def _health(self):
@@ -90,8 +96,14 @@ def page_routes(router, shared):
             status = router.shown().v1_status() if router.services else {"service": "basalt"}
             startup = {"startup": router.registry.status()} if router.registry is not None else {}
             build = router.build()
+            editor = getattr(shared, "config_text", None)
+            changes = editor.changes() if editor is not None else None
+            config = {"config": changes} if changes is not None else {}
+            reloader = getattr(shared, "reloader", None)
+            if reloader is not None and (job := reloader.status()):
+                config["config_reload"] = job
             self._json(200, {**status, "engine": build["version"] if build else None, "models": router.models(), "swap": router.swap_status(), **startup,
-                             **router.extra_fields()})
+                             **config, **router.extra_fields()})
 
         def _props(self):
             name = parse_qs(urlsplit(self.path).query).get("model", [None])[0]
@@ -186,6 +198,41 @@ def page_routes(router, shared):
                     return False
             return True
 
+        def _account(self, req: dict):
+            """The configured model whose figures a control names, else the one shown; None once a 404 is sent. A model
+            change since the page's dialog opened must not redirect an edit to another account."""
+            if "model" not in req:
+                return router.shown()
+            name = req["model"]
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("model: a non-empty model name")
+            router.await_model(name)
+            svc = next((s for s in list(router.services) if s.model == name), None)
+            if svc is None:
+                self._json(404, {"error": {"message": "model not found"}})
+            return svc
+
+        def _bench_runs(self) -> None:
+            """GET /api/bench?model=NAME: the model's stored benchmark runs, newest first, and how the newest compares."""
+            name = parse_qs(urlsplit(self.path).query).get("model", [None])[0]
+            svc = router.shown() if name is None else next((s for s in list(router.services) if s.model == name), None)
+            if svc is None:
+                return self._json(404, {"error": {"message": "model not found"}})
+            self._json(200, {"model": svc.model, **svc.bench.view()})
+
+        def _bench_store(self, req: dict) -> None:
+            """POST /api/bench {model?, rev, took_s, rows}: keep a run the page has just finished. The server adds the time,
+            the build, the setup and whether anything else ran."""
+            result = measured(req)
+            svc = self._account(req)
+            if svc is None:
+                return
+            facts = facts_of(router, svc)
+            self._json(200, {"model": svc.model, **svc.bench.add({
+                "at": int(time.time()), "build": router.build(), "facts": facts,
+                "setup": setup_hash(svc.bench.setup, facts["cards"], svc.vram_reserve),
+                "shared": others_ran(router, result["took_s"]), **result})})
+
         def _logs(self):
             """GET /api/logs?after=<id>&limit=<n>: the newest lines after that id, and the newest id."""
             query = parse_qs(urlsplit(self.path).query)
@@ -243,6 +290,12 @@ def page_routes(router, shared):
                                                   "code": "model_not_found"}})
             self._json(200, row)
 
+        def _page_post(self, path: str, req: dict) -> None:
+            """The console's own JSON POST routes: the config editor's and the model catalog's."""
+            if path in CONFIG_ROUTES:
+                return self._config_text(path.rpartition("/")[2], req)
+            self._catalog_post(path, req)
+
         def _salty(self, path: str) -> None:
             """The read-only routes of the console chat's tools: the docs (search, read) and what the server was started with
             (the --config file and the command line, secrets dropped)."""
@@ -295,13 +348,14 @@ def page_routes(router, shared):
                 return self._json(500, {"error": {"message": f"the config file can't be written: {e.strerror or e}"}})
             keys = ", ".join(c["key"] for c in done["changes"])
             print(f"[server] {done['file']}: {keys} changed from the console, the file before is {done['backup']} "
-                  "(used at the next start)", flush=True)
+                  "(used after a reload of the model or a restart)", flush=True)
             self._json(200, done)
 
         def _config_text(self, what: str, req: dict) -> None:
-            """The console's config editor, all POSTs of the server's own page: read {revision?} gives the file as text; check {text}
+            """The console's config editor, all POSTs of the server's own page: read {revision?} gives the file as text, {previous: true} the version before; check {text}
             its problems by line, or {target, changes or remove} the text a change of Salty's makes; merge {base, text, picks?} an
-            edit put on the file as it is now, or with one of Salty's changes too; save {text, revision} writes it, 409 when the file is another one by now."""
+            edit put on the file as it is now, or with one of Salty's changes too; save {text, revision} writes it, 409 when the file is
+            another one by now; reload, see _config_reload."""
             editor = getattr(shared, "config_text", None)
             if editor is None:
                 return self._json(409, {"error": {"message": "this server's settings are not known"}})
@@ -310,7 +364,11 @@ def page_routes(router, shared):
             here = on_this_machine(self.client_address, self.headers)
             local = may_save(self.client_address, self.headers, shared.api_key, shared.host_names)
             if what == "read":
-                return self._json(200, editor.read(req.get("revision"), local))
+                if req.get("previous") is True:
+                    return self._json(200, editor.previous(local))
+                reloader = getattr(shared, "reloader", None)
+                job = reloader.status() if reloader is not None and local else None
+                return self._json(200, {**editor.read(req.get("revision"), local), "reload": job})
             if what == "check" and "target" in req:
                 return self._json(200, editor.preview(req["target"], req.get("changes"), req.get("remove") is True, local))
             if what == "check":
@@ -318,21 +376,23 @@ def page_routes(router, shared):
             if what == "merge":
                 change = (req["target"], req.get("changes"), req.get("remove") is True) if "target" in req else None
                 return self._json(200, editor.merge(req.get("base"), req.get("text"), req.get("picks"), local, change))
-            if what != "save":
+            if what not in ("save", "reload"):
                 return self._json(404, {"error": {"message": "not found"}})
             if not local:
                 return self._json(403, {"error": {"message": "without an API key the config can be changed only from a "
                                                              "browser on the server's own machine or its private network"}})
             if router.registering:                       # the start still reads the file for its models
-                return self._json(503, {"error": {"message": "the server is still starting: save again in a moment"}})
+                return self._json(503, {"error": {"message": "the server is still starting: try again in a moment"}})
+            if what == "reload":
+                return self._config_reload(req)
             try:
                 done = editor.save(req.get("text"), req.get("revision"), here)
             except Conflict as e:
                 return self._json(409, {"error": {"message": str(e)}})
             except OSError as e:
                 return self._json(500, {"error": {"message": f"the config file can't be written: {e.strerror or e}"}})
-            print(f"[server] {done['file']}: edited in the console, the file before is {done['backup']} (used at the next start)",
-                  flush=True)
+            print(f"[server] {done['file']}: edited in the console, the file before is {done['backup']} "
+                  "(used after a reload of the model or a restart)", flush=True)
             self._json(200, done)
 
         def _keys(self) -> None:
@@ -381,6 +441,25 @@ def page_routes(router, shared):
                 return self._json(404, {"error": {"message": "no API key has this id"}})
             print(tagged("keys", f"{'created' if create else 'revoked'} {key.id} {key.name!r}"), flush=True)
             self._json(200, {**key.shown(), "key": secret} if create else key.shown(), {"Cache-Control": "no-store"})
+
+        def _config_reload(self, req: dict) -> None:
+            """POST /api/config/reload {model, revision?, wait_s?}: that model takes its changed settings from the file (serve/reload.py);
+            202 once it is under way, and /v1/status says how it goes. {model, cancel: true} ends one that still waits."""
+            cancel = req.get("cancel", False)
+            if not isinstance(req.get("model"), str) or not isinstance(cancel, bool) or not isinstance(req.get("revision", ""), str) \
+                    or set(req) - ({"model", "cancel"} if cancel else {"model", "cancel", "revision", "wait_s"}):
+                raise ValueError('send {"model": NAME}, with "revision" and "wait_s" if wanted, or {"model": NAME, "cancel": true}')
+            try:
+                if cancel:
+                    return self._json(200, shared.reloader.cancel(req["model"]))
+                done = shared.reloader.start(req["model"], req.get("revision"), **({"wait_s": req["wait_s"]} if "wait_s" in req else {}))
+            except LookupError as e:
+                return self._json(404, {"error": {"message": str(e)}})
+            except NeedsRestart as e:
+                return self._json(409, {"error": {"message": str(e)}, "restart": e.names})
+            except (Conflict, ModelBusy, GpuBusy, ServerPaused) as e:
+                return self._json(409, {"error": {"message": str(e)}})
+            self._json(202 if done["status"] == "started" else 200, done)
 
         def _unsupported(self, family: str) -> None:
             """The 501 for an OpenAI family this server does not implement, naming what it does serve."""

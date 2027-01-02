@@ -565,6 +565,9 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
   const dlg = getEl("#ask-dlg");
   dlg.showModal = () => {};
   dlg.querySelector = s => controls[s] ||= makeEl();
+  box.BTViews.console.confirm({ title: "models.deleteAsk", yes: "models.delete", no: "models.cancel", params: { file: "A-1.basalt" } });
+  assert.equal(controls.h3.textContent, "Delete \u2068A-1.basalt\u2069 from disk?");
+  assert.equal(controls.p.hidden, true);
   for (const result of ["yes", ""]) {
     const answer = box.BTViews.console.confirm({ title: "cfg.leave", yes: "cfg.discard", no: "cfg.edit" });
     assert.equal(dlg.returnValue, "");
@@ -573,7 +576,7 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
     assert.equal(await answer, result === "yes");
   }
   box.BTViews.console.confirm({ title: "keys.revokeName", params: { name: "laptop" }, note: "keys.revokeNote", yes: "keys.revoke", no: "keys.keep" });
-  assert.deepEqual([controls.h3.textContent, controls.p.textContent], ["Revoke laptop?", ctx.BTI18N.t("keys.revokeNote")]);
+  assert.deepEqual([controls.h3.textContent, controls.p.textContent], ["Revoke \u2068laptop\u2069?", ctx.BTI18N.t("keys.revokeNote")]);
   box.BTViews.console.confirm({ title: "cfg.leave", yes: "cfg.discard", no: "cfg.edit" });
   assert.equal(controls.p.textContent, "", "the note of one question is not left for the next");
 

@@ -12,18 +12,18 @@ from serve.handler import serve
 from serve.tests.test_api_keys import TempKeys
 from serve.tests.test_serve_split import _free_port, _service
 
-ALLOWED = {("GET", p) for p in ("/v1/models", "/models", "/v1/models/x", "/models/x", "/props")} | {("POST", p) for p in (
+ALLOWED = {("GET", p) for p in ("/v1/models", "/models", "/v1/models/x", "/models/x", "/props", "/v1/responses/x")} | {("DELETE", "/v1/responses/x")} | {("POST", p) for p in (
     "/v1/chat/completions", "/v1/completions", "/v1/completions/stream", "/v1/messages", "/v1/messages/count_tokens",
     "/v1/v1/messages", "/v1/v1/messages/count_tokens", "/v1/responses", "/v1/answer_now", "/tokenize", "/detokenize",
     "/apply-template", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount")}
-PUBLIC = {"/", "/api-monitor", "/openapi.json", "/docs", "/redoc", "/health", "/api/health", "/api/extra/version"}
+PUBLIC = {"/", "/api-monitor", "/model-catalog", "/openapi.json", "/docs", "/redoc", "/health", "/api/health", "/api/extra/version"}
 UNSERVED = set(handler_routes.NOT_IMPLEMENTED_FAMILIES)
 
 
 def routes() -> set[str]:
-    """Every path the handler names: in its two dispatchers and in the route tables. A prefix stands with a name below it."""
+    """Every path the handler names: in its dispatchers and in the route tables. A prefix stands with a name below it."""
     tree = ast.parse(Path(handler.__file__).read_text(encoding="utf-8"))
-    found = {n.value for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name in ("do_GET", "do_POST")
+    found = {n.value for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name in ("do_GET", "do_POST", "do_DELETE")
              for n in ast.walk(f) if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.startswith("/")}
     for table in vars(handler_routes).values():
         if isinstance(table, (frozenset, dict, tuple)):
@@ -54,7 +54,7 @@ class EveryRoute(TempKeys):
         self.assertTrue({"/load", "/metrics", "/slots", "/api/keys", "/api/keys/create", "/api/config/save", "/v1/trace",
                          "/api/state/stream", "/v1/models/x", "/status", "/v1/status"} <= paths)
         for port in filter(None, ports):
-            for method in ("GET", "POST"):
+            for method in ("GET", "POST", "DELETE"):
                 for path in sorted(paths):
                     with self.subTest(port="web" if port == web else "api", method=method, path=path):
                         bare, _ = self.request(port, method, path, None)

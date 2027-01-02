@@ -71,10 +71,10 @@ class Startup(unittest.TestCase):
             with mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stderr", err), mock.patch.object(sys, "stdout", sys.stdout), \
                     mock.patch.object(server, "signal"), \
                     mock.patch("serve.engine.modelfile.model_config", side_effect=lambda spec, binary: {
-                        "args": [], "engine_bin": str(eng), "log": None, "tokenizer": tok, "model_name": spec.alias or Path(spec.path).name}), \
+                        "args": list(spec.engine_words), "engine_bin": str(eng), "log": None, "tokenizer": tok, "model_name": spec.alias or Path(spec.path).name}), \
                     mock.patch("serve.start_models.model_plan", side_effect=plan or (lambda *a: {"devices": "0", "cards": [{"smi": 0}]})) as p, \
                     mock.patch.object(server, "flag_refused", side_effect=refused or (lambda *a: False)), \
-                    mock.patch.object(server, "engine_flags_of", return_value={"--kv", "--max-context", "--spec", "--pool-workers"}), \
+                    mock.patch.object(server, "engine_flags_of", return_value={"--kv", "--max-context", "--spec", "--pool-workers", "--ram-reserve-mib"}), \
                     mock.patch.object(server, "Registry", Spy), mock.patch.object(server.threading, "Thread", thread), \
                     mock.patch.object(server.time, "sleep", sleep), \
                     mock.patch.object(server, "serve", side_effect=listen or (lambda *a, **k: mock.MagicMock())):
@@ -83,6 +83,36 @@ class Startup(unittest.TestCase):
                 except SystemExit as e:
                     code = e.code
         return code, err.getvalue(), p.call_args_list, made[0] if made else None
+
+    def wait_for(self, what):
+        end = time.monotonic() + 10
+        while not what() and time.monotonic() < end:
+            time.sleep(0.01)
+
+    def run_reloads(self, cfg, then, plan=None, name="a"):
+        """main() with `then(router, reload)` at the end of the registration, where `reload(**entry)` puts settings into the
+        first model's entry of the file, reloads `name` and gives how that ended. Returns the plan calls."""
+        from serve.startup import Registry
+        finish, routers, ended = Registry.finish, [], []
+
+        def reload(**entry):
+            shared = routers[0].shared
+            path = Path(shared.config_editor.path)
+            now = json.loads(path.read_text())
+            now["models"][0].update(entry)
+            path.write_text(json.dumps(now))
+            shared.reloader.start(name)
+            self.wait_for(lambda: not shared.reloader.job.running)
+            return shared.reloader.status()
+
+        def at_the_end(registry):
+            finish(registry)
+            then(routers[0], reload)
+            ended.append(True)
+        with mock.patch.object(Registry, "finish", at_the_end):
+            code, err, plans, _ = self.run_main(cfg, plan=plan, listen=lambda router, **k: routers.append(router) or mock.MagicMock())
+        self.assertEqual((code, ended), (0, [True]), err)
+        return plans
 
     def test_open_is_armed_even_if_the_engine_finishes_before_start_load_returns(self):
         events = []
@@ -97,6 +127,84 @@ class Startup(unittest.TestCase):
             code, err, _, _ = self.run_main({"models": [{"model": "a.basalt"}]}, argv=("--open",), lazy=False)
         self.assertEqual(code, 0, err)
         self.assertEqual(events, ["load", "open", "return"])
+
+    def test_a_reload_builds_the_model_from_the_file_as_a_start_does(self):
+        """Two models, the first one's entry changed after the start: its new engine has the new words and the checks of a
+        start, what they refuse leaves it as it is, and the whole server's settings stay."""
+        from serve import server
+        seen = {}
+
+        def then(router, reload):
+            seen["old"] = router.registry.slots[0].svc
+            seen["done"] = reload(**{"max-context": 16384, "idle-unload": 50})
+            seen["new"] = router.registry.slots[0].svc
+            seen["pending"] = router.shared.config_text.pending()
+            seen["refused"] = reload(gpu="7")
+            seen["after"] = router.registry.slots[0].svc
+
+        def plan(*args):
+            if args[2] == "7":
+                raise ValueError("no GPU 7")
+            return {"devices": "0", "cards": [{"smi": 0}]}
+        plans = self.run_reloads({"engine": {"kv": "fp8"}, "models": [
+            {"model": "a.basalt", "alias": "a", "max-context": 32768}, {"model": "b.basalt", "alias": "b"}]}, then, plan)
+        self.assertEqual((seen["done"]["phase"], seen["done"]["loaded"], seen["pending"]), ("done", False, None), seen)
+        self.assertEqual([c.args[3] for c in plans][2], ["--kv", "fp8", "--max-context", "16384"])
+        self.assertIsNot(seen["new"], seen["old"])
+        self.assertTrue(seen["old"].stopping.is_set())
+        self.assertEqual((seen["refused"]["phase"], seen["refused"].get("restored")), ("failed", None))
+        self.assertIn("no GPU 7", seen["refused"]["error"])
+        self.assertIs(seen["after"], seen["new"])
+        self.assertFalse(any(seen["old"].engine in engines for engines in server._LOG_ENGINES.values()))
+
+    def test_a_reloaded_model_has_the_timers_the_floor_and_the_lines_of_a_start(self):
+        import io
+        from serve import server
+        asked, seen = [], {}
+
+        def then(router, reload):
+            old, seen["floor before"] = router.registry.slots[0].svc, router.ram_floor_mib
+            self.wait_for(lambda: old in asked)
+            seen["status"] = reload(**{"ram-reserve-mib": 4096})
+            new, seen["floor"] = router.registry.slots[0].svc, router.ram_floor_mib
+            self.wait_for(lambda: new in asked)
+            time.sleep(0.2)                             # past a last look of the old one's timer, which was under way
+            asked.clear()
+            self.wait_for(lambda: asked.count(new) > 1)
+            seen["old asks"], seen["new asks"] = old in asked, new in asked
+            new.engine.max_context = 4096
+            with mock.patch.object(server.sys, "stdout", io.StringIO()) as out:
+                new.on_loaded()
+            seen["said"] = out.getvalue()
+        with mock.patch.object(server.Router, "unload", lambda router, svc, idle_for=None: asked.append(svc) or "not loaded"), \
+                mock.patch("serve.start_checks.suspend.available", return_value=True), \
+                mock.patch.object(server, "meminfo_mib", return_value=65536):
+            self.run_reloads({"server": {"model-cache-mib": 1000}, "models": [
+                {"model": "a.basalt", "alias": "a", "idle-unload": 1}, {"model": "b.basalt", "alias": "b"}]}, then)
+        self.assertEqual(seen["status"]["phase"], "done", seen)
+        self.assertEqual((seen["new asks"], seen["old asks"]), (True, False))
+        self.assertEqual((seen["floor before"], seen["floor"]), tuple(r + server.RAM_FLOOR_BEAT_MIB for r in (server.RAM_RESERVE_DEFAULT_MIB, 4096)))
+        self.assertIn("loaded a, ctx=4096", seen["said"])
+
+    def test_a_reload_keeps_the_models_name_and_a_card_of_its_own(self):
+        """What the pack calls itself now, and cards that would leave no two models side by side, are refused before the
+        engine in use ends."""
+        seen = {}
+
+        def then(router, reload):
+            old = router.registry.slots[0].svc
+            with mock.patch("serve.engine.modelfile.model_config", side_effect=lambda spec, binary: {
+                    "args": [], "engine_bin": binary, "log": None, "tokenizer": {"vocab.json": b"{}", "merges.txt": b"", "token_type.json": b"[]"},
+                    "model_name": "renamed"}):
+                seen["name"] = reload(kv="int8")
+            seen["cards"] = reload(gpu="1")
+            seen["same"] = router.registry.slots[0].svc is old and not old.stopping.is_set()
+        self.run_reloads({"server": {"max-loaded-models": 2}, "models": [{"model": "a.basalt", "gpu": "0"}, {"model": "b.basalt", "gpu": "1"}]},
+                         then, lambda *a: {"devices": a[2], "cards": [{"smi": int(a[2])}]}, name="a.basalt")
+        for key, why in (("name", "the model's name is renamed now"), ("cards", "no two models run on separate cards")):
+            self.assertEqual((seen[key]["phase"], seen[key].get("restored")), ("failed", None), seen)
+            self.assertIn(why, seen[key]["error"])
+        self.assertTrue(seen["same"])
 
     def test_every_entry_is_checked_with_its_own_words(self):
         code, _, calls, _ = self.run_main({"engine": {"pool-workers": 8},

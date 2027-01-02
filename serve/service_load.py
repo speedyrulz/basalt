@@ -596,7 +596,7 @@ class ServiceLoad:
             print(f"[server] {name or 'model'} sleeps after {self.idle_sleep_s:g} s idle", flush=True)
 
         def loop():
-            while True:
+            while not self.stopping.is_set():
                 time.sleep(max(1.0, min(30.0, self.idle_sleep_s / 4)))
                 try:
                     self.sleep(idle_for=self.idle_sleep_s)
