@@ -66,6 +66,8 @@ function boot({ keys = [], unavailable = null } = {}) {
 
 process.exitCode = 1;                                          // a wait that never ends would leave without a word: only the end is a pass
 (async () => {
+  // the page loads the dialog and its looks
+  for (const tag of ['<script defer src="web/keys.js"></script>', '<link rel="stylesheet" href="web/keys.css">']) assert.ok(web("index.html").includes(tag), tag);
   // the list: two keys with their own dates and use, newest first, a revoked one apart; names and models are text, never markup
   {
     const use = { model: "M<1>", requests: 3, prompt: 20, written: 5, cost_usd: 0.5, last: 1700090000 };

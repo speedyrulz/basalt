@@ -127,7 +127,6 @@ for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) 
   const html = web("index.html");
   for (const id of ["view-console", "foot-console", "view-requests", "foot-requests"]) assert.ok(html.includes(`id="${id}"`), id);
   assert.ok(html.indexOf("web/shell.js") > html.indexOf("web/monitor.js") && html.indexOf("web/monitor.js") > html.indexOf("web/app.js"));
-  assert.ok(html.includes('<script defer src="web/keys.js"></script>') && html.includes('<link rel="stylesheet" href="web/keys.css">'), "the menu's API keys dialog");
   const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(ids.filter((x, i) => ids.indexOf(x) !== i), [], "element ids are unique across both views");
   const bar = web("topbar.js");
