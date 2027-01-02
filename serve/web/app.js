@@ -492,20 +492,20 @@ function openSupport() {
 }
 $("#support").onclick = openSupport;
 
-/* ---- a yes or no in the same dialog: `title`, `yes` and `no` are dictionary keys. Resolves to true for yes; no has the focus, and
+/* ---- a yes or no in the same dialog: `title`, `note`, `yes` and `no` are dictionary keys, `params` what the title names. Resolves to true for yes; no has the focus, and
    Escape and a click outside mean no ---- */
-function confirm({ title, yes, no }) {
+function confirm({ title, params, note, yes, no }) {
   let d = $("#ask-dlg");
   if (!d) {
     d = document.createElement("dialog"); d.id = "ask-dlg"; d.className = "price ask";
-    d.innerHTML = `<form method="dialog"><div class="price-head"><h3 id="ask-t"></h3></div><div class="price-foot"><span class="grow"></span>`
+    d.innerHTML = `<form method="dialog"><div class="price-head"><h3 id="ask-t"></h3><p id="ask-n"></p></div><div class="price-foot"><span class="grow"></span>`
       + `<button class="price-ghost" value="yes"></button><button class="price-save" value="" autofocus></button></div></form>`;
-    d.setAttribute("aria-labelledby", "ask-t");
+    d.setAttribute("aria-labelledby", "ask-t"); d.setAttribute("aria-describedby", "ask-n");
     document.body.append(d);
     d.onclick = e => { if (e.target === d) d.close(""); };
     d.onkeydown = e => e.stopPropagation();                 // what lies under it does not hear its Escape
   }
-  [["h3", title], [".price-ghost", yes], [".price-save", no]].forEach(([sel, key]) => { d.querySelector(sel).textContent = BTI18N.t(key); });
+  [["h3", title], ["p", note], [".price-ghost", yes], [".price-save", no]].forEach(([sel, key]) => { d.querySelector(sel).textContent = key ? BTI18N.t(key, params) : ""; });
   d.returnValue = "";
   d.showModal();
   return new Promise(done => { d.onclose = () => done(d.returnValue === "yes"); });

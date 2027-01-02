@@ -65,8 +65,9 @@ function stream(path, receive, status, getKey) {
     try {
       status("connecting");
       const r = await fetch(path(), { signal: own.signal, cache: "no-store", headers: key ? { Authorization: `Bearer ${key}` } : {} });
+      const refused = await BTLock.refusal(r);
       if (own.signal.aborted) return;
-      if (r.status === 401) { status("locked"); return; }
+      if (refused !== null) { status("locked", refused); return; }
       if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
       reader = r.body.getReader();
       const decoder = new TextDecoder(), parse = createLogParser(data => { receive(data); status("live"); });
@@ -275,7 +276,8 @@ const BTBar = (function () {
       + `<span class="tx">${esc(BTI18N.names[c])}</span>${c === BTI18N.lang ? ICO.check : ""}</button>`).join("");
     return pp(" r", `<div class="lab">${esc(t("topbar.address"))}</div><div class="fld"><span>${esc(location.host)}</span>`
       + `<button type="button" data-k="copy" data-act="copy" class="${copied ? "ok" : ""}" aria-label="${esc(t("topbar.copyAddress"))}" title="${esc(t("topbar.copyAddress"))}">${copied ? ICO.check : ICO.copy}</button></div>`
-      + `<div class="hr"></div><button type="button" class="mi lng" role="menuitemcheckbox" aria-checked="${!BTBuddy.hidden()}" data-k="buddy" data-act="buddy"><span class="tx">${esc(t("topbar.buddy"))}</span>${BTBuddy.hidden() ? "" : ICO.check}</button>`
+      + `<div class="hr"></div><button type="button" class="mi lng" role="menuitem" aria-haspopup="dialog" data-k="keys" data-act="keys"><span class="tx">${esc(t("keys.title"))}</span></button>`
+      + `<button type="button" class="mi lng" role="menuitemcheckbox" aria-checked="${!BTBuddy.hidden()}" data-k="buddy" data-act="buddy"><span class="tx">${esc(t("topbar.buddy"))}</span>${BTBuddy.hidden() ? "" : ICO.check}</button>`
       + `<div class="hr"></div><div class="lab">${ICO.globe}<span>${esc(t("topbar.language"))}</span></div><div style="height:6px"></div>${langs}`, t("topbar.menu"));
   }
   function sharePop(v) {
@@ -322,7 +324,8 @@ const BTBar = (function () {
   function copyText(text) {
     return (async () => {
       try { if (navigator.clipboard && isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (_) { /* below */ }
-      const ta = document.createElement("textarea"); ta.value = text; ta.style.cssText = "position:fixed;opacity:0"; document.body.append(ta); ta.select();
+      const ta = document.createElement("textarea"); ta.value = text; ta.style.cssText = "position:fixed;opacity:0";
+      (document.querySelector("dialog[open]") || document.body).append(ta); ta.select();      // a modal dialog keeps the focus from what is outside it
       let ok = false;
       try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
       ta.remove();
@@ -357,6 +360,7 @@ const BTBar = (function () {
     else if (a === "buddy") { BTBuddy.hide(!BTBuddy.hidden()); shut(); }
     else if (a === "chat") { open = null; render(); BTChat.toggle(); }
     else if (a === "config") { open = null; render(); BTConfig.open(); }
+    else if (a === "keys") { shut(); BTKeys.open(); }
     else if (a === "best") { const d = shareData(); if (d) { shut(); BTShare.open(d); } }
     else if (a === "bench") { shut(); BTBench.open(rig); }
   }
@@ -394,7 +398,7 @@ const BTBar = (function () {
   // the server is locked or offline). Opens it; the returned function opens it again, e.g. once a key is accepted.
   function follow(onState) {
     const connect = stream(() => "api/state/stream", data => { BTLock.hide(); update(data); if (onState) onState(data); },
-      s => { if (s === "locked" || s === "offline") { if (s === "locked") BTLock.show(!!key()); else BTLock.hide(); update(null, s === "locked"); if (onState) onState(null); } }, key);
+      (s, refused) => { if (s === "locked" || s === "offline") { if (s === "locked") BTLock.show(refused); else BTLock.hide(); update(null, s === "locked"); if (onState) onState(null); } }, key);
     connect();
     return connect;
   }

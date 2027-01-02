@@ -1,8 +1,8 @@
 # The web console
 
 The server's address opens the console. The live numbers and the tabs are on [the stats page](running.md#the-stats-page);
-this page covers the rest: the top bar, the chat, Salty, the Benchmark, the Share card, pricing and totals and the Requests
-page. With `--web-port`, the console and the Requests page answer on the page's own port, not the API's
+this page covers the rest: the top bar, the chat, Salty, the Benchmark, the Share card, pricing and totals, the API keys and the
+Requests page. With `--web-port`, the console and the Requests page answer on the page's own port, not the API's
 ([its own port](running.md#the-page-on-its-own-port---web-port)).
 
 ## The top bar
@@ -17,10 +17,11 @@ the icons: Chat, Share, the cogwheel and the `...` menu.
   the reason, while the model has a request running or queued. With several loaded, the control counts them.
 - **The cogwheel** opens the [config editor](#the-config-editor). A yellow arrow beside it says that the config file sets something
   the server did not start with; it goes with the next restart, or when the file is changed back.
-- **`...`:** the server's address, with a copy button, Show Salty (he stands in the [chat](#salty)), and the language, one of the
+- **`...`:** the server's address, with a copy button, [API keys](#api-keys), Show Salty (he stands in the [chat](#salty)), and the language, one of the
   console's languages. The choice changes every label, the chat's included, and nothing the model reads.
 - **The API key:** a server started with `api-key` shows a lock screen until the key is pasted; the console keeps it for the
-  browser tab and sends it in the `Authorization` header, never in the address.
+  browser tab and sends it in the `Authorization` header, never in the address. A [named key](configuration/api-keys.md) can't open the
+  console, and the lock screen says so.
 
 The footer has the totals (below) and a heart that opens Support Basalt: the project's sponsorship links, and a community
 benchmark run as the way to help without money. It never opens by itself.
@@ -194,6 +195,20 @@ totals to change. Omitting it selects the model shown when the server handles th
 
 If access to the totals file is denied, the server warns once and tries again after each completed request.
 The next successful save includes the counts accumulated while the file was unavailable.
+
+## API keys
+
+API keys in the `...` menu lists the [named keys](configuration/api-keys.md): each one's name, when it was made and last used, and
+its requests, tokens and, with prices set, cost on each model. Revoked keys stay in a list of their own, so their use keeps its name.
+
+- **Create key** makes one under the name you type and shows it once, with a copy button. The page forgets it at Done or when the
+  dialog closes, and asks first if it was not copied. While a key is being made the dialog stays open. A lost key can't be shown
+  again: revoke it and make another.
+- **Priority** is the most urgent one the key's requests may have: Urgent (-1) goes ahead of other waiting requests, Background (1)
+  behind them. It can't be changed later. The [API](configuration/api-keys.md#priority) takes other numbers too.
+- **Revoke** asks with the key's name, then ends that key alone, from its next request on. It can't be undone.
+- **Without the server's own key** (`--api-key`), or without a file to keep keys in, the dialog says what the start needs.
+- **Last used and the counts** are kept with the model's [totals](#pricing-and-totals) and go back to none when those are reset.
 
 ## The Requests page
 

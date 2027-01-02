@@ -349,11 +349,14 @@ def page_routes(router, shared):
                             svc.cost_cache_write_per_million, svc.cost_cache_hit_per_million)})
             self._json(200, {"keys": rows, "unavailable": self._keys_unavailable()}, {"Cache-Control": "no-store"})
 
-        def _keys_unavailable(self) -> str | None:
+        def _keys_unavailable(self) -> dict | None:
+            """Why no named key can be made, as an error's code and message; None when one can."""
             if not shared.api_key:
-                return "named API keys need the server's own key: start it with --api-key or --api-key-file"
+                return {"code": "no_server_key", "message": "named API keys need the server's own key: start it with --api-key "
+                                                            "or --api-key-file"}
             if shared.named_keys.path is None:
-                return "there is no file to keep API keys in: start the server with --keys-file FILE or a --config file"
+                return {"code": "no_keys_file", "message": "there is no file to keep API keys in: start the server with "
+                                                           "--keys-file FILE or a --config file"}
             return None
 
         def _keys_change(self, path: str, req: dict) -> None:
@@ -365,7 +368,7 @@ def page_routes(router, shared):
                                  else 'send {"id": ID}')
             why = self._keys_unavailable()
             if why:
-                return self._json(409, {"error": {"message": why}})
+                return self._json(409, {"error": why})
             try:
                 key, secret = (shared.named_keys.create(req["name"], req.get("priority", 0)) if create
                                else (shared.named_keys.revoke(req["id"]), None))

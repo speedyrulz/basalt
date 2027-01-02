@@ -41,7 +41,7 @@ function makeEl(id = "") {
   };
 }
 
-function bootMonitor({ fetchImpl, i18nOverride, bar, phone = false } = {}) {
+function bootMonitor({ fetchImpl, i18nOverride, bar, lock, phone = false } = {}) {
   const els = new Map();
   const getEl = sel => {
     if (!els.has(sel)) els.set(sel, makeEl(sel.startsWith("#") ? sel.slice(1) : ""));
@@ -75,7 +75,7 @@ function bootMonitor({ fetchImpl, i18nOverride, bar, phone = false } = {}) {
     setTimeout: () => 1,
     clearTimeout() {},
     fetch: fetchImpl || (() => new Promise(() => {})),
-    BTLock: { key: () => "k", show() {}, hide() {} },
+    BTLock: { key: () => "k", refusal: async () => null, show() {}, hide() {}, ...lock },
     ...(bar ? { BTBar: bar } : {}),
     BTI18N: i18nOverride ? { ...baseI18n, ...i18nOverride } : baseI18n,
     document: {
@@ -284,6 +284,26 @@ const reqRecord = (id, extra = {}) => ({
     old.resolve(list(reqRecord("old"))); await flush();
     assert.match(m.getEl("#rows").innerHTML, /data-id="new"/);
     assert.doesNotMatch(m.getEl("#rows").innerHTML, /data-id="old"/);
+    m.view.stop();
+  }
+
+  // A named key: the list and Clear both hand the refusal to the lock screen, and a refused Clear drops nothing.
+  {
+    const vmLock = { BTI18N: { onChange() {}, t: k => k }, sessionStorage: { getItem: () => "named" } };
+    vm.runInNewContext(web("lock.js") + "\nglobalThis.refusal = BTLock.refusal;", vmLock);
+    const shown = [], sent = [];
+    const no = () => { const r = { ok: false, status: 403, json: async () => ({ error: { code: "admin_key_required", message: "x" } }) }; return { ...r, clone: () => r }; };
+    let named = true;
+    const m = bootMonitor({ lock: { refusal: vmLock.refusal, show: note => shown.push(note) },
+      fetchImpl: async url => { sent.push(url); return named ? no() : okJson(url === "api/monitor" ? { requests: [reqRecord("r1")], capacity: 10, in_flight: 0 } : reqRecord("r1")); } });
+    m.view.start(); await flush();
+    assert.deepEqual([sent, shown], [["api/monitor"], ["keys.locked"]]);
+    named = false; m.view.unlocked(); await flush();
+    assert.match(m.getEl("#rows").innerHTML, /data-id="r1"/);
+    named = true; sent.length = shown.length = 0;
+    m.getEl("#clear").dispatch("click", {}); await flush();
+    assert.deepEqual([sent, shown], [["api/monitor/clear"], ["keys.locked"]]);
+    assert.match(m.getEl("#rows").innerHTML, /data-id="r1"/);
     m.view.stop();
   }
 

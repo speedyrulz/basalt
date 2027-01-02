@@ -1,6 +1,7 @@
 """What each named API key used: counted beside the totals, kept with them, and shown by GET /api/keys alone."""
 import json
 import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -69,9 +70,13 @@ class KeyUsage(TempKeys):
         self.assertEqual([r["cost_usd"] for r in rows], [a1[0] + again[0], a2[1]])       # each model at its own prices
         totals = self.call("/metrics?model=one")["totals"]
         self.assertEqual((totals["requests"], totals["written"]), (4, a1[1] + again[1] + b[1] + own[1]))
+        used = {k["name"]: [u["last"] for u in k["usage"]] for k in self.call("/api/keys")["keys"]}
+        for last in (*used["ann-laptop"], *used["bob-phone"]):
+            self.assertTrue(0 <= time.time() - last < 60, last)
         self.keys.revoke(self.bob.id)
         self.start()                                         # a new process reads the same files
         self.assertEqual(self.usage(), want)                 # a revoked key's use keeps its name
+        self.assertEqual({k["name"]: [u["last"] for u in k["usage"]] for k in self.call("/api/keys")["keys"]}, used)
         self.call("/api/totals-reset", {"model": "one"})
         self.assertEqual(self.usage(), {("ann-laptop", "two"): want["ann-laptop", "two"]})
         self.assertNotIn("keys", totals_load_file(self.one.totals_path))
@@ -125,7 +130,9 @@ class KeyUsage(TempKeys):
             self.assertEqual(key_totals_saved({"requests": 3, "keys": keys}), {})
         self.assertEqual(key_totals_saved({}), {})
         got = key_totals_saved({"keys": {"key_a": {"requests": 2, "prompt": "many", "written": float("nan"), "since": 5, "x": 1}}})
-        self.assertEqual(got, {"key_a": {"requests": 2, "prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0}})
+        self.assertEqual(got, {"key_a": {"requests": 2, "prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0, "last": 0}})
+        for last, want in ((7.9, 7), (float("inf"), 0), ("7", 0), (True, 0), (None, 0)):
+            self.assertEqual(key_totals_saved({"keys": {"key_a": {"last": last}}})["key_a"]["last"], want)
 
 
 if __name__ == "__main__":
