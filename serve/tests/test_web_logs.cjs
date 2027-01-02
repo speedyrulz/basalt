@@ -565,6 +565,9 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
   const dlg = getEl("#ask-dlg");
   dlg.showModal = () => {};
   dlg.querySelector = s => controls[s] ||= makeEl();
+  box.BTViews.console.confirm({ title: "models.deleteAsk", yes: "models.delete", no: "models.cancel", params: { file: "A-1.basalt" } });
+  assert.equal(controls.h3.textContent, "Delete \u2068A-1.basalt\u2069 from disk?");
+  assert.equal(controls.p.hidden, true);
   for (const result of ["yes", ""]) {
     const answer = box.BTViews.console.confirm({ title: "cfg.leave", yes: "cfg.discard", no: "cfg.edit" });
     assert.equal(dlg.returnValue, "");

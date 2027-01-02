@@ -492,9 +492,9 @@ function openSupport() {
 }
 $("#support").onclick = openSupport;
 
-/* ---- a yes or no in the same dialog: `title`, `note`, `yes` and `no` are dictionary keys, `params` what the title names. Resolves to true for yes; no has the focus, and
-   Escape and a click outside mean no ---- */
-function confirm({ title, params, note, yes, no }) {
+/* ---- a yes or no in the same dialog: `title`, `yes`, `no` and the optional `note` under the title are dictionary keys, `params` the
+   values in the title and the note. Resolves to true for yes; no has the focus, and Escape and a click outside mean no ---- */
+function confirm({ title, yes, no, note, params }) {
   let d = $("#ask-dlg");
   if (!d) {
     d = document.createElement("dialog"); d.id = "ask-dlg"; d.className = "price ask";
@@ -505,7 +505,11 @@ function confirm({ title, params, note, yes, no }) {
     d.onclick = e => { if (e.target === d) d.close(""); };
     d.onkeydown = e => e.stopPropagation();                 // what lies under it does not hear its Escape
   }
-  [["h3", title], ["p", note], [".price-ghost", yes], [".price-save", no]].forEach(([sel, key]) => { d.querySelector(sel).textContent = key ? BTI18N.t(key, params) : ""; });
+  // a value (a file name, a folder) keeps its own direction in a right-to-left sentence
+  const values = Object.fromEntries(Object.entries(params || {}).map(([k, v]) => [k, `\u2068${v}\u2069`]));
+  [["h3", title], ["p", note], [".price-ghost", yes], [".price-save", no]].forEach(([sel, key]) => {
+    d.querySelector(sel).textContent = key ? BTI18N.t(key, values) : ""; });
+  d.querySelector("p").hidden = !note;
   d.returnValue = "";
   d.showModal();
   return new Promise(done => { d.onclose = () => done(d.returnValue === "yes"); });

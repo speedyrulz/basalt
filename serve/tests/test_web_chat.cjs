@@ -316,7 +316,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
 {
   const vm = require("node:vm");
   const webDir = path.join(__dirname, "../web");
-  const chatSrc = fs.readFileSync(path.join(webDir, "chat.js"), "utf8");
+  const chatSrc = ["chat-images.js", "chat-saved.js", "chat.js"].map(f => fs.readFileSync(path.join(webDir, f), "utf8")).join("\n");
   const focusSrc = /const FOCUS_KEYS[\s\S]*?\n}\r?\n/.exec(fs.readFileSync(path.join(webDir, "topbar.js"), "utf8"))[0];
   const markedSrc = fs.readFileSync(path.join(webDir, "marked.js"), "utf8");
   const enSrc = fs.readFileSync(path.join(webDir, "i18n-en.js"), "utf8");
@@ -327,16 +327,17 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   const makeI18n = (lang = "en", tag = "en-US", suffix = "") => ({
     lang,
     tag,
-    onChange() {}, apply() {},
+    onChange(f) { this.changed = f; }, apply() {},
     t: (k, p) => {
       let s = (enDict.strings[k] || k) + suffix;
       if (p) s = s.replace(/\{(\w+)\}/g, (m, x) => (p[x] != null ? p[x] : m));
       return s;
     },
     num: (v, d) => v.toLocaleString(tag, { minimumFractionDigits: d || 0, maximumFractionDigits: d || 0 }),
+    date: ts => new Date(ts).toLocaleDateString(tag),
   });
 
-  function bootChat({ initialMsgs = [], btLock, sessionStorage, onFetch } = {}) {
+  function bootChat({ initialMsgs = [], btLock, sessionStorage, onFetch, browser = {} } = {}) {
     const makeNode = (tag = "div") => {
       const classes = new Set(), attrs = {}, listeners = {};
       return {
@@ -402,6 +403,10 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
             ".cu": makeNode("span"),
             ".bub": makeNode("button"),
             ".cno": makeNode("p"),
+            ".cpp": makeNode("div"),
+            "[data-attach]": makeNode("button"),
+            '.cbox input[type="file"]': makeNode("input"),
+            ...Object.fromEntries([".svd", ".svl", ".svd input", ".svq", ".svf", ".svc", ".svm", ".svh", "[data-saved]", '[data-sv="keep"]', '[data-sv="all"]'].map(s => [s, makeNode()])),
           };
         }
         return n;
@@ -413,7 +418,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     const rafs = [], timers = new Map(), clock = { now: 50 };
     let rafId = 0, parseCount = 0;
     const ctx = {
-      document, console, TextDecoder, TextEncoder, AbortController,
+      document, console, window: { addEventListener() {} }, TextDecoder, TextEncoder, AbortController,
       performance: { now: () => clock.now },
       setTimeout(fn, ms) { const id = timers.size + 1; timers.set(id, { fn, ms }); return id; }, clearTimeout(id) { timers.delete(id); },
       CSS: { escape: x => x },
@@ -425,6 +430,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
       BTBuddy: { attach(el, parts) { this.parts = parts; }, update(v) { this.last = v; this.moods.push(v.mood); }, typed() {}, hidden: () => false, moods: [], last: null },   // Salty: what the chat tells him
       fetch: onFetch || (async () => ({ ok: true, status: 200, json: async () => ({ results: [] }) })),
     };
+    Object.assign(ctx, browser);
     if (btLock !== undefined) ctx.BTLock = btLock;
     vm.runInNewContext(focusSrc, ctx);
     vm.runInNewContext(markedSrc, ctx);
@@ -860,6 +866,8 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   }
 
   await require("./test_web_chat_extra.cjs")(bootChat);
+  await require("./test_web_chat_images.cjs")(bootChat);
+  await require("./test_web_chat_saved.cjs")(bootChat);
 }
 
 console.log("ok");

@@ -15,9 +15,11 @@ import os
 import re
 from collections import Counter
 
-from serve.config import ENGINE_FLAGS, SERVER_FLAGS, config_name, model_settings, read_config, secret_name
+from serve import adapters
+from serve.config import ENGINE_FLAGS, SERVER_FLAGS, check_engine_flags, config_name, model_settings, secret_name
 from serve.config_check import problems, raising_parser
 from serve.config_edit import BY_HAND, ENGINE_KEYS, ENTRY_KEYS, SERVER_KEYS, ConfigEditor, Conflict, _Block
+from serve.config_effective import Effective, differences, effective
 from serve.start_checks import check_start, model_file_problems
 from serve.util.config_json import without_comments
 
@@ -26,7 +28,7 @@ SALT, BOOT = os.urandom(16), os.urandom(4).hex()    # dots and revisions of an e
 # a key and its value: a string, a list or a bare word
 PAIR = re.compile(r'("((?:[^"\\\n]|\\.)*)"\s*:\s*)("(?:[^"\\\n]|\\.)+"|\[[^\]]*\]|[^\s,"\[\]{}/]+)')
 # what the config may hold in each block, for the page to complete
-KEYS = {"server": sorted(SERVER_KEYS), "engine": sorted(ENGINE_KEYS), "entry": sorted(ENTRY_KEYS)}
+KEYS = {"server": sorted(SERVER_KEYS), "engine": sorted(ENGINE_KEYS), "entry": sorted((*ENTRY_KEYS, *adapters.ENTRY_KEYS))}
 # the JSON reader's words, for a person
 SYNTAX = {"Expecting ',' delimiter": "a comma is missing after this", "Expecting ':' delimiter": "a colon is missing after the key",
           "Expecting value": "a value is missing here", "Extra data": "the file already ended before this",
@@ -172,7 +174,7 @@ def _settled(parts: list[tuple], picks: list[bool]) -> tuple[str, list | None]:
 def _reads(text: str) -> bool:
     try:
         return isinstance(json.loads(without_comments(text)), dict)
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
 
 
@@ -221,13 +223,13 @@ class _Lines:
 
 
 def unknown(lines: _Lines) -> dict[str, str]:
-    """{place: words} of every key that no flag has, with the closest one its block takes."""
+    """{place: words} of every key that is no setting, with the closest one its block takes."""
     out = {}
     for block, (_, keys) in lines.blocks.items():
         known = KEYS["entry" if block.startswith("models[") else block] if block in ("server", "engine") or "[" in block else []
         for key in keys if known else ():
             name = config_name(key)
-            if name not in SERVER_FLAGS and name not in ENGINE_FLAGS and not name.replace("-", "").startswith("apikey"):
+            if name not in SERVER_FLAGS and name not in ENGINE_FLAGS and name not in known and not name.replace("-", "").startswith("apikey"):
                 near = difflib.get_close_matches(name, known, 1, 0.6)
                 out[f"{block}.{key}"] = "not a setting" + (f"; did you mean {near[0]}?" if near else "")
     return out
@@ -248,29 +250,56 @@ def _by_hand(text: str) -> Counter:
 class ConfigText:
     def __init__(self, editor: ConfigEditor):
         self.editor = editor
-        self.started = self._settings()
-        self._seen: tuple | None = None                 # what pending() last read: (the file's stat, its answer)
+        self.running: Effective | None = None           # what the server's models run with; None until they are registered
+        self.lacks: set[tuple] = set()                  # (model file, flag) of each "engine" flag its model does not have
+        self._seen: tuple | None = None                 # what changes() last read: (the file's stat, _compared() of it)
 
-    def _settings(self):
-        """What the file on disk sets, comments aside; None when it can't be read."""
-        try:
-            return read_config(self.editor.path) if self.editor.path else None
-        except ValueError:
+    def runs(self, settings: list[tuple]) -> None:
+        """The start's settings (model_settings), which the file is compared with from now on."""
+        self.lacks = {(m.model, flag) for m, *_ in settings for flag in m.skipped}
+        self._seen = None
+        self.running = effective(settings)
+
+    def changes(self) -> dict | None:
+        """What the file sets that the server does not run with, by name: `reload` {model: names} of each model's own settings,
+        `restart` names of the whole server's; `invalid` alone for a file the next start would refuse. None when there is nothing
+        to compare. Asked with every state frame: the file is read only when its stat is another one, the model files are looked
+        for each time, and the engine is never run, so an "engine" flag added since the start counts for every model."""
+        if self.running is None or not self.editor.path:
             return None
-
-    def pending(self) -> bool:
-        """Whether the file sets other things than the server started with, so a restart would change them. Asked with every
-        state frame: the file is read only when its stat is another one."""
-        if self.started is None:
-            return False
         try:
             st = os.stat(self.editor.path)
             now = (st.st_mtime_ns, st.st_size, st.st_ino)
         except OSError:
             now = ()
-        if self._seen is None or self._seen[0] != now:
-            self._seen = (now, self._settings() != self.started)
-        return self._seen[1]
+        seen = self._seen
+        if seen is None or seen[0] != now:
+            seen = self._seen = (now, self._compared())
+        if seen[1] is None or model_file_problems(seen[1][0]):
+            return {"reload": {}, "restart": [], "invalid": True}
+        _, (models, server) = seen[1]
+        names = [entry[0] for entry in self.editor.served()]      # a model without an alias has its name once its file is read
+        return {"reload": {names[i]: keys for i, keys in models.items()}, "restart": server, "invalid": False}
+
+    def _compared(self) -> tuple | None:
+        """(the file's settings, their differences); None for a file with an error, by the checks _problems() makes. A word that
+        reads as a flag and is none, a mistyped name or a value, is one too."""
+        try:
+            text = self.editor._read()[0]
+            if problems(self.editor.path, None, text):
+                return None
+            settings = model_settings(raising_parser(), self.editor.cli, lambda path, group: (path, group[0]) in self.lacks, text)
+            check_start(settings)
+            for _, _, words, _ in settings:
+                check_engine_flags(words, {f"--{k}" for k in ENGINE_FLAGS}, "")
+        except ValueError:
+            return None
+        return settings, differences(self.running, effective(settings))
+
+    def pending(self) -> dict | None:
+        """changes() when there are any."""
+        found = self.changes()
+        return found if found and any(found.values()) else None
 
     def _disk(self) -> tuple[str, str]:
         """(the file's text with plain line ends, as a page's field holds it, its revision for the page)"""
@@ -296,7 +325,7 @@ class ConfigText:
         if not self.editor.path:
             return {"why": "no-file"}
         text, now = self._disk()
-        out = {"revision": now, "restart": self.started is not None and self._settings() != self.started}
+        out = {"revision": now, "changes": self.pending()}
         if revision == now:
             return out
         why = "" if local and self.editor.writable() else "read-only" if local else "remote"
@@ -311,6 +340,8 @@ class ConfigText:
             comma = e.msg == "Expecting ',' delimiter"      # the reader stops at the next word: the comma belongs before it
             at = len(without_comments(text)[:e.pos].rstrip()) - 1 if comma else e.pos
             return [{"line": text.count("\n", 0, max(at, 0)) + 1, "message": SYNTAX.get(e.msg, e.msg)}]
+        except RecursionError:
+            return [{"line": 0, "message": "nested too deep"}]
         lines = _Lines(text) if isinstance(raw, dict) else None
         found = [(p["path"], p["message"]) for p in problems(self.editor.path, self.editor.engine_bin, text)]
         strange = unknown(lines) if lines else {}
