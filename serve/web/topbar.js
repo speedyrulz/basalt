@@ -260,7 +260,7 @@ const BTBar = (function () {
       const cp = copiedModel === m.id;
       // "Copied" lies over the facts line, which keeps its place, so the row does not move
       const done = cp ? `<span class="fx cp">${esc(t("topbar.copied"))}</span>` : "";
-      const old = !m.parent && ((M.config_changes || {}).reload || {})[m.id], runs = old ? t("reload.row", { names: old.join(", ") }) : "";   // the file sets these otherwise
+      const reload = (M.config_changes || {}).reload || {}, old = !m.parent && Object.hasOwn(reload, m.id) && reload[m.id], runs = old ? t("reload.row", { names: old.join(", ") }) : "";   // the file sets these otherwise
       const line = facts ? `<span class="fxw"><span class="fx${cp ? " gone" : ""}">${facts}</span>${done}</span>` : done;
       const rowName = m.parent ? `${m.id} (${t("topbar.adapter")})` : m.id;
       const tail = m.parent ? `<span class="ad${m.status.value === "loaded" ? " on" : ""}">${esc(t("topbar.adapter"))}</span>` : `${r.power ? ib(m.id, r.power, ICO.power) : ""}${r.sleep ? ib(m.id, r.sleep, ICO.sleep) : ""}`;

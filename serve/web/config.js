@@ -147,17 +147,20 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
     if (!r.ok) throw Object.assign(new Error((j.error || {}).message || `HTTP ${r.status}`), { status: r.status });
     return j;
   }
-  // read the file; an edit under way is never replaced: it is put on the new file
+  // read the file; an edit under way is never replaced: it is put on the new file. True when `file` is the server's answer
   async function read(force) {
     const was = draft;
     try {
       const got = await post("read", { revision: force || !file ? null : file.revision });
       if (lost) { lost = false; say(""); }
-      if (got.text === undefined && got.why !== "no-file") file.changes = got.changes;
-      else if (draft !== was || dirty()) return merge();
+      const same = got.text === undefined && got.why !== "no-file";
+      if (!same && (draft !== was || dirty())) { await merge(); return false; }
+      if (!dirty() && (!same || JSON.stringify(got.changes) !== JSON.stringify(file.changes))) say("");     // it was about the file as it was
+      if (same) file.changes = got.changes;
       else { file = got; draft = got.text || ""; check = null; past = []; ahead = []; }
-    } catch (e) { if (!file || force) { lost = true; say(e.message, true); } }
-    draw();
+      draw();
+      return true;
+    } catch (e) { if (!file || force) { lost = true; say(e.message, true); } draw(); return false; }
   }
   // the edit on the file as it is now; where both changed the same lines the person picks. True when the draft took the change
   async function merge() {
@@ -272,11 +275,10 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
     busy = true; draw();
     try {
       const lines = cfgAdded(cfgDiff(file.text, text)), got = await post("save", { text, revision: file.revision });
-      busy = false; file.text = text;
+      busy = false; file.text = text; file.changes = null;
       if (carried && carried.m.card.state === "open" && cfgHolds(carried.rows, carried.text, text)) BTChat.applied(carried.m, got.backup);
       carried = null;
-      await read(true);
-      say(t(file.changes ? "cfg.saved" : "reload.same"));
+      say(t(await read(true) && !file.changes ? "reload.same" : "cfg.saved"));
       mark(lines); if (salty) preview();
     } catch (e) {
       busy = false;

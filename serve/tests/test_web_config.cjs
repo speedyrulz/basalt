@@ -93,6 +93,8 @@ assert.equal(at('{ "engine": { "kv": "in|'), null); assert.equal(at('{ "ser|'), 
   assert.match(bar.innerHTML, /data-k="restart"[^>]*title="reload\.invalid /);
   ctx.BTBar.update(state);
   assert.ok(!/data-k="restart"|reload\./.test(bar.innerHTML), "the file was changed back");
+  ctx.BTBar.update({ ...state, models: [{ id: "constructor", status: { value: "loaded" } }], config_changes: { reload: {}, restart: ["port"], invalid: false } });
+  assert.ok(bar.innerHTML.includes('data-id="constructor"') && !bar.innerHTML.includes('class="old"'), "a name every object has");
 }
 
 // Drive the dialog with a local copy of the file. Its old lines belong to the display only.
@@ -109,8 +111,8 @@ assert.equal(at('{ "engine": { "kv": "in|'), null); assert.equal(at('{ "ser|'), 
   const original = '{\n  "engine": {\n    "kv": "fp16"\n  }\n}', edit = original.replace("fp16", "int8");
   const file = { file: "/models/config.json", text: original, revision: "v1", why: "", keys: { engine: ["kv", "kv_cache"] } };
   const calls = [], applied = [];
-  let problems = [], discard = false, card = null, saves = 0, waits = { reload: { A: ["kv"] }, restart: [], invalid: false };
-  const ctx = { document, innerWidth: 1200, addEventListener() {}, setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
+  let poll = null, offline = false, problems = [], discard = false, card = null, saves = 0, waits = { reload: { A: ["kv"] }, restart: [], invalid: false };
+  const ctx = { document, innerWidth: 1200, addEventListener() {}, setTimeout() {}, clearTimeout() {}, setInterval(fn) { poll = fn; }, clearInterval() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }), BTI18N: { t: k => k, onChange() {} },
     BTViews: { console: { confirm: () => discard } },
     BTChat: { auth: () => ({}), card: () => card, change: p => ({ changes: p.changes }), apply: m => applied.push(m) },
@@ -118,7 +120,8 @@ assert.equal(at('{ "engine": { "kv": "in|'), null); assert.equal(at('{ "ser|'), 
       const body = JSON.parse(opts.body);
       calls.push([url, body]);
       if (url === "api/config/save") { file.text = body.text; file.revision = `v${++saves + 1}`; file.changes = waits; }
-      const result = url === "api/config/check" ? { revision: file.revision, problems, text: body.target ? original : body.text } : { ...file };
+      if (offline && url === "api/config/read") throw new Error("offline");
+      const result = url === "api/config/check" ? { revision: file.revision, problems, text: body.target ? original : body.text } : body.revision === file.revision ? { revision: file.revision, changes: file.changes } : { ...file };
       return { ok: true, json: async () => result };
     },
   };
@@ -190,6 +193,26 @@ assert.equal(at('{ "engine": { "kv": "in|'), null); assert.equal(at('{ "ser|'), 
   await key("s", { ctrlKey: true });
   assert.match(nodes[".cst"].innerHTML, /reload.same/);
   assert.ok(nodes[".cpd"].hidden);
+
+  // The note is about the file as it was saved: it stays while that is so, and goes when the disk says otherwise.
+  const says = word => assert.match(nodes[".cst"].innerHTML, word);
+  await poll(); says(/reload.same/);
+  file.changes = { reload: {}, restart: ["port"], invalid: false };
+  await poll(); says(/chat.cfgRestart/);
+  file.changes = null;
+  type(edit); await key("s", { ctrlKey: true }); says(/reload.same/);
+  Object.assign(file, { text: "{", revision: "disk", changes: { reload: {}, restart: [], invalid: true } });
+  await poll(); says(/reload.invalid/);
+  assert.equal(field.value, "{");
+
+  // A save whose answer can't be read says nothing about the running server.
+  waits = { reload: { A: ["kv"] }, restart: [], invalid: false };
+  file.changes = null;
+  await poll(); type(original); offline = true;
+  await key("s", { ctrlKey: true }); says(/cfg.saved/);
+  offline = false;
+  await poll(); says(/chat.cfgRestart/);
+  assert.ok(!nodes[".cpd"].hidden);
   click("close");
   file.changes = { reload: {}, restart: [], invalid: true };
   ctx.BTConfig.open(); await settle();
