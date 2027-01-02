@@ -5,7 +5,7 @@ import json
 import re
 
 from serve.engine.errors import ServerStarting
-from serve.handler_pages import KEY_ROUTES, PAGE_ROUTES
+from serve.handler_pages import CONFIG_ROUTES, KEY_ROUTES, PAGE_ROUTES
 
 
 # Routes that answer only a POST. A GET on one is a client that probed the address (a connectivity check from an
