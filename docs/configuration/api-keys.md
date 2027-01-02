@@ -26,15 +26,16 @@ on, and a reply already running finishes.
 
 ## What a named key can do
 
-- **Allowed:** chat completions, completions, messages, token counting, responses, the tokenizer and Kobold routes, the model list,
-  `/props` (without the model file's path) and `/v1/answer_now`.
+- **Allowed:** chat completions, completions, messages, token counting, responses and its own [stored ones](stored-responses.md), the
+  tokenizer and Kobold routes, the model list, `/props` (without the model file's path) and `/v1/answer_now`.
 - **Without the reason:** when a model did not start or load, or its engine stopped, a named key reads only that in the model list and in
   the 503. The reason can name files on the server: it is in the answers to the server's own key and in the server window.
 - **Refused:** everything else, with a 403 and the code `admin_key_required`: the console and its data, logs, `/metrics`, `/slots`,
   the config, loading and unloading, the keys.
 
 Keys are kept apart. Two keys that send the same session id, `x-client-request-id` or image `uuid` do not meet, and another key's
-request is unknown to `/v1/answer_now`. The server's own key can answer now for every request. A named key counts as another machine for
+request is unknown to `/v1/answer_now`. The server's own key can answer now for every request. A [stored response](stored-responses.md)
+is found only with the key it was made with, not with the server's own key either. A named key counts as another machine for
 [image sources](image-sources.md) wherever it connects from, so it reads no local file unless `--image-dir` allows it.
 
 All keys share the model and its prompt cache: how fast a prompt is read, and the cached tokens in its usage, can show that someone sent

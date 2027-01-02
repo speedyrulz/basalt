@@ -5,11 +5,12 @@ import json
 import time
 import uuid
 from contextlib import closing
+from urllib.parse import parse_qs, urlsplit
 
 from serve.api import responses as responses_api
 from serve.api.responses import error_body as responses_error_body
 from serve.api.anthropic import anthropic_collect, anthropic_events
-from serve.engine.errors import EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy
+from serve.engine.errors import EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy, QueueFull
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
@@ -34,6 +35,27 @@ def json_bytes(obj) -> bytes:
 
 class ChatRoutes:
     """The Handler methods behind /v1/chat/completions, /v1/responses and /v1/messages."""
+
+    def _stored_response(self, path: str) -> None:
+        """GET or DELETE /v1/responses/{id}: one of this caller's own stored replies. Anyone else's is not found, as an id that
+        never was."""
+        store, rid = self._response_store(), path.removeprefix("/v1/responses/")
+        why = f"response {rid[:80]!r} not found"
+        if store is None:
+            why = "this server keeps no responses (--responses-store-mib is off)"
+        elif self.command == "GET" and parse_qs(urlsplit(self.path).query).get("stream", [""])[0].lower() in ("true", "1"):
+            return self._json(400, responses_error_body("a stored response is not streamed: leave stream out", param="stream",
+                                                        code="unsupported_parameter"))
+        elif self.command == "GET":
+            try:
+                with store.reading(self.caller.digest, rid) as answer:
+                    if answer is not None:
+                        return self._json(200, answer)
+            except QueueFull as e:
+                return self._queue_refused(e)
+        elif store.delete(self.caller.digest, rid):
+            return self._json(200, {"id": rid, "object": "response", "deleted": True})
+        self._json(404, responses_error_body(why, code="not_found"))
 
     def _openai(self, req):
         messages, tools, kw = self.svc.dialect.openai_to_messages(req)
@@ -102,7 +124,7 @@ class ChatRoutes:
     def _responses(self, req):
         """POST /v1/responses (serve/api/responses.py); after the stream starts, errors are response.failed."""
         try:
-            ids, thinking, tools, max_new, asm, req, force, session, commit = self._responses_prepare(req)
+            ids, thinking, tools, max_new, asm, req, force, session, commit, keep = self._responses_prepare(req)
         except ResponsesError as e:
             return self._json(e.status, e.body())
         except ModelBusy as e:
@@ -127,7 +149,11 @@ class ChatRoutes:
                     elif kind == "done":
                         done = x
             if done is not None and done["finish"] != "cancel" and not cancel.is_set():
-                yield from asm.finish(done)
+                last = asm.finish(done)
+                # stored before the client reads the end, so its next request finds it
+                if keep is not None and not keep(responses_api.collect(last)):
+                    last[-1]["response"]["store"] = False
+                yield from last
 
         generation = events()
         try:
@@ -207,15 +233,19 @@ class ChatRoutes:
             pass
 
     def _responses_prepare(self, req):
-        responses_api.check_request(req, allow_unset_limit=bool(self.svc.max_output_tokens))
+        store = self._response_store()
+        responses_api.check_request(req, stores=store is not None, allow_unset_limit=bool(self.svc.max_output_tokens))
+        before, keep = 0, None
+        if store is not None:
+            req, before, keep, self.held = store.expand(self.caller.digest, req)
         session = self._session_id(req)
-        messages = responses_api.input_messages(req, self.svc.dialect.late_system)
+        messages = responses_api.input_messages(req, self.svc.dialect.late_system, before)
         items = req.get("input")
         if (not getattr(self.svc, "foreign_compaction_noted", False) and isinstance(items, list)
                 and any(item.get("type") in responses_api.COMPACTION_ITEMS for item in items)):
             self.svc.foreign_compaction_noted = True
             print("[server] warning: /v1/responses skipped compaction history it cannot decode", flush=True)
-        tools, names, skipped = responses_api.request_tools(req)
+        tools, names, skipped = responses_api.request_tools(req, before)
         tools, choice = responses_api.allowed_tool_choice(req.get("tool_choice"), tools, names)
         try:
             prompt_tools, tools, force = self.svc.chat_tools(choice, tools, req.get("tools"))
@@ -279,8 +309,8 @@ class ChatRoutes:
         _debug_req("responses", req, messages, tools, max_new, thinking, len(ids))
         include = req.get("include") if isinstance(req.get("include"), list) else []
         asm = responses_api.Assembler(req, self.svc.model, len(ids), names,
-                                      "reasoning.encrypted_content" in include, rid=self.live.id)
-        return ids, thinking, tools, max_new, asm, req, force, session, commit
+                                      "reasoning.encrypted_content" in include, rid=self.live.id, stored=keep is not None)
+        return ids, thinking, tools, max_new, asm, req, force, session, commit, keep
 
     def _anthropic(self, req):
         messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked, self.svc.dialect.late_system)

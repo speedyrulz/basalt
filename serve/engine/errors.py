@@ -98,7 +98,8 @@ class ServerPaused(RuntimeError):
 
 
 class QueueFull(RuntimeError):
-    """The router's queue holds `max-queue` waiting requests already, so this one is refused (a 429 with Retry-After)."""
+    """The router's queue holds `max-queue` waiting requests already, or open requests hold all the room for
+    stored conversations (serve/api/response_store.py), so this one is refused (a 429 with Retry-After)."""
 
 
 class QueueTimeout(RuntimeError):

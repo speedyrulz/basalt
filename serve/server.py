@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
 from serve import ROOT, model_catalog, service  # noqa: E402
 from serve.api_keys import NamedKeys, keys_path_of  # noqa: E402
+from serve.api.response_store import ResponseStore  # noqa: E402
 from serve.config import (build_parser,  # noqa: E402
                           engine_build_of, engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text)
@@ -458,6 +459,10 @@ def main() -> int:
         print("[server] error: --api-key is empty (give a key, or leave it out)", file=sys.stderr)
         return 2
     shared.max_payload = a.max_payload_mib << 20
+    if a.responses_store_mib < 0:
+        fail(f"--responses-store-mib {a.responses_store_mib} must be at least 0 (off)")
+    if a.responses_store_mib:
+        shared.response_store = ResponseStore(a.responses_store_mib << 20, shared.max_payload)
     shared.health_loading_503 = a.health_loading == "503"
     if a.api_key_file:
         if a.api_key:
@@ -513,6 +518,8 @@ def main() -> int:
         print(tagged("cors", ",".join(shared.cors_origins)), flush=True)
         if "*" in shared.cors_origins and not shared.api_key:
             print(tagged("warning", "any web page can use the model (--api-key KEY)"), flush=True)
+    if shared.response_store is not None:
+        print(tagged("responses", f"stored in memory, up to {a.responses_store_mib} MiB (--responses-store-mib)"), flush=True)
     if image_sources.url_hosts or image_sources.dirs or image_sources.remote_only:
         print(tagged("images", f"from other machines{' and this one' if image_sources.remote_only else ''}: "
                                f"url-hosts={','.join(a.image_url_host) or '-'} "
