@@ -114,14 +114,14 @@ class Fit:
         a, _, file, cli = self._settings(text, lambda path, group: path == a.model and flag_refused(a.engine_bin, path, group, run))[place]
         return req.get("model"), a, file + cli
 
-    def _hold(self):
+    def _hold(self, owner=OWNER, reason=REASON):
         if self.reloader is None:
-            return self.router.hold_server(OWNER, REASON)
+            return self.router.hold_server(owner, reason)
         with self.reloader.lock:                        # a reload that only checks its file so far holds nothing yet
             job = self.reloader.job
             if job is not None and job.running:
                 raise ModelBusy(f"{job.model} is being reloaded; try again once it is done")
-            return self.router.hold_server(OWNER, REASON)
+            return self.router.hold_server(owner, reason)
 
     def _loaded(self, name: str | None, need: frozenset) -> tuple[dict | None, list[str]]:
         """What the engines and image encoders hold that end for a start of the entry `name` (None: a new one) on the cards `need`,

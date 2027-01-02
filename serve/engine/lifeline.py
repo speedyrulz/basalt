@@ -9,6 +9,7 @@ none of that runs: SIGKILL, a crash, a closed console, also while the model is s
 * Windows: the child joins a job object that kills its members when the last handle closes; the only handle is ours.
 * Everywhere: the child gets its own process group, so a terminal Ctrl+C reaches the server only, which then ends
   the engine the clean way.
+* A program that starts processes itself runs under serve/engine/tree.py (`popen_tree`), which ends all of them.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 WINDOWS = os.name == "nt"
 LINUX = sys.platform.startswith("linux")
@@ -175,6 +177,25 @@ def popen(args, **kw) -> subprocess.Popen:
         strip = not any(k in ("LC_CTYPE", b"LC_CTYPE") for k in env)
         args = _with_death_signal(args, os.getpid(), strip)
     return _remember(_the_anchor().call(lambda: subprocess.Popen(args, **kw)))
+
+
+def popen_tree(args, **kw) -> subprocess.Popen:
+    """``popen`` for a program that starts processes of its own: they end with it, with ``end_tree`` and with the server."""
+    args = [sys.executable, "-I", "-S", str(Path(__file__).with_name("tree.py")), *args]
+    child = popen(args, stdin=subprocess.PIPE, **kw) if WINDOWS else \
+        _remember(subprocess.Popen(args, stdin=subprocess.PIPE, process_group=0, **kw))
+    child.alive, child.stdin = child.stdin, None        # communicate() would close it at once
+    return child
+
+
+def end_tree(child: subprocess.Popen, grace: float = 30.0) -> bool:
+    """End a ``popen_tree`` program with all it started. Whether all of it is gone within ``grace`` seconds."""
+    child.alive.close()
+    try:
+        child.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
 
 
 def reap(grace: float = 5.0) -> int:

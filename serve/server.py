@@ -60,6 +60,7 @@ from serve.handler import Server, listen_socket, serve  # noqa: E402
 from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file, api_key_of,  # noqa: E402
                             exposed_without_key, lan_addresses, origins_of, url_host)
 from serve.router import Router  # noqa: E402
+from serve.tune import Tuner  # noqa: E402
 from serve.reload import Reloader  # noqa: E402
 from serve.startup import Registry, Shared  # noqa: E402
 from serve.service_sleep import meminfo_mib  # noqa: E402
@@ -684,6 +685,7 @@ def main() -> int:
     shared.reloader = Reloader(router, shared.config_text, settled=settled, retire=retire_model,
                                build=lambda old, new: rebuild_model(router, old, new, engine_bin, logs, known_cards))
     shared.fit = Fit(router, shared.config_editor, shared.reloader)
+    shared.tuner = Tuner(router, shared.fit)
 
     def register() -> None:
         """Check each model with the engine and put its Service on the router, in the config's order. A model that fails
@@ -854,7 +856,7 @@ def main() -> int:
         if not rc:
             print("[server] stopping (Ctrl+C again to force)", flush=True)
         services = list(router.services)
-        closers = [router.stop, httpd.shutdown]
+        closers = [router.stop, shared.tuner.close, httpd.shutdown]
         for s in router.engines:
             closers += [getattr(s.engine, "close", None), s.vision.close if s.vision else None]
         closers += [s.daily.save for s in services]     # last, with the requests that ended meanwhile

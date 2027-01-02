@@ -806,6 +806,11 @@ def bench_args(path: str, engine_bin: str) -> list[str]:
     if known is None:
         raise ValueError(f"cannot run {engine_bin} --list-flags")
     check_engine_flags(words, known, "engine")
+    return bench_words(args, words)
+
+
+def bench_words(args, words: list[str]) -> list[str]:
+    """The model, its cards and its engine `words` as basalt-bench takes them."""
     out = ["--model", args.model]
     for flag, value in (("--gpu", args.gpu), ("--gpu-mode", args.gpu_mode), ("--gpu-share", args.gpu_share)):
         if value is not None:
