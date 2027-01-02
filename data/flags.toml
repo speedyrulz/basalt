@@ -562,6 +562,9 @@ api-key.doc = {type = "string", default = "none", text = "Require this key on `/
 api-key-file.flag = {value = "FILE", default = "", scope = "command-line", by_hand = true}
 api-key-file.help = "read that key from the first line of FILE, which keeps it out of the process list; command line only"
 api-key-file.doc = {type = "path", default = "none", text = "Read that key from the first line of this file, which keeps it out of the process list. Not with `api-key`. Command line only."}
+keys-file.flag = {value = "FILE", default = "", scope = "command-line", by_hand = true}
+keys-file.help = "the file that holds the named API keys, which can use the models and nothing else (default: <config>.keys.json next to the config); needs --api-key"
+keys-file.doc = {type = "path", default = "`<config>.keys.json` next to the config", text = "File that holds the [named API keys](api-keys.md), which can use the models and nothing else. Active keys in it need `api-key`. With no config file and no `keys-file`, none can be made. Command line only."}
 allowed-host.flag = {value = "NAME", action = "append", by_hand = true}
 allowed-host.help = "also answer to this Host name (repeatable; \"*\" turns the check off)"
 allowed-host.doc = {type = "string, repeatable", default = "none", text = "Also answer to this `Host` name; `\"*\"` turns the check off."}
@@ -574,6 +577,9 @@ session-headers.doc = {type = "comma-separated header names", default = "none", 
 max-payload-mib.flag = {value = "MIB", type = "int", default = 256}
 max-payload-mib.help = "the largest request body the server reads, in MiB; a bigger one gets a 413 (default 256)"
 max-payload-mib.doc = {type = "MiB", default = "`256`", text = "Largest request body the server reads; a bigger one gets a 413."}
+responses-store-mib.flag = {value = "MIB", type = "int", default = 0}
+responses-store-mib.help = "keep /v1/responses replies in up to this many MiB of RAM, for previous_response_id, GET and DELETE (default 0: off)"
+responses-store-mib.doc = {type = "MiB", default = "off", text = "Keep `/v1/responses` replies in up to this much RAM, so a request can continue one with `previous_response_id`. Gone after an hour or a restart. [stored responses](stored-responses.md)"}
 debug.flag = {action = "switch", by_hand = true}
 debug.help = "log one line per request and the raw model text after each reply, and the engine's decode-gap warnings (--gap-warnings)"
 debug.doc = {type = "switch", default = "off", text = "One log line per request, and the raw model text."}

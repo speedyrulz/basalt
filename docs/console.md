@@ -1,13 +1,13 @@
 # The web console
 
 The server's address opens the console. The live numbers and the tabs are on [the stats page](running.md#the-stats-page);
-this page covers the rest: the top bar, the chat, Salty, the Benchmark, the Share card, pricing and totals and the Requests
-page. With `--web-port`, the console and the Requests page answer on the page's own port, not the API's
+this page covers the rest: the top bar, the chat, Salty, the Benchmark, the Share card, pricing and totals, the API keys, the Models
+page and the Requests page. With `--web-port`, the console and both pages answer on the page's own port, not the API's
 ([its own port](running.md#the-page-on-its-own-port---web-port)).
 
 ## The top bar
 
-From the left: the version, the two pages (Console and Requests, with a count of the requests running), the model control, then
+From the left: the version, the three pages (Console, Models and Requests, with a count of the requests running), the model control, then
 the icons: Chat, Share, the cogwheel and the `...` menu.
 
 - **The model control** names the model, with its state as the colour of its outline; its menu lists every configured model with a power icon (load or
@@ -18,10 +18,11 @@ the icons: Chat, Share, the cogwheel and the `...` menu.
   A yellow line names the settings the config file has [changed](#what-is-not-in-use-yet) and the model does not run with yet.
 - **The cogwheel** opens the [config editor](#the-config-editor). A yellow arrow beside it says that the config file sets something
   the server does not run with, or has an error; it goes with a [reload](#reloading-a-model) or a restart, or when the file is changed back.
-- **`...`:** the server's address, with a copy button, Show Salty (he stands in the [chat](#salty)), and the language, one of the
+- **`...`:** the server's address, with a copy button, [API keys](#api-keys), Show Salty (he stands in the [chat](#salty)), and the language, one of the
   console's languages. The choice changes every label, the chat's included, and nothing the model reads.
 - **The API key:** a server started with `api-key` shows a lock screen until the key is pasted; the console keeps it for the
-  browser tab and sends it in the `Authorization` header, never in the address.
+  browser tab and sends it in the `Authorization` header, never in the address. A [named key](configuration/api-keys.md) can't open the
+  console, and the lock screen says so.
 
 The footer has the totals (below) and a heart that opens Support Basalt: the project's sponsorship links, and a community
 benchmark run as the way to help without money. It never opens by itself.
@@ -31,7 +32,9 @@ benchmark run as the way to help without money. It never opens by itself.
 Chat in the top bar opens a drawer on the right, a test bench for the loaded model: one conversation, streamed from
 `POST /v1/chat/completions`. Enter sends, Shift+Enter starts a new line, Stop ends a reply, `+` starts a new chat and Escape
 closes the drawer. The conversation and both toggles are kept for the browser tab, so a reload keeps them and a new tab starts
-fresh; a conversation over the few megabytes a browser keeps says so, and a reload then loses its newest messages.
+fresh; a conversation over the few megabytes a browser keeps says so, and a reload then loses its newest messages, unless it is
+a saved chat: that one is read back from there, without Salty's tool calls and cards. To keep chats for longer, turn on
+[saved chats](#saved-chats). While the page is locked for want of an API key, the drawer is hidden.
 
 - **Thinking on or off:** sends `enable_thinking` to the chat template; off also sends `reasoning_effort: "none"`. A reply's
   thinking folds into a Thinking row above the answer.
@@ -39,12 +42,52 @@ fresh; a conversation over the few megabytes a browser keeps says so, and a relo
   conversation's user and assistant text.
 - **Reply statistics:** when the server reports the prompt size, the line under the reply shows input and output tokens
   for the last request, alongside the generation rate and time to first token.
+- **Pictures:** for a model that reads images, attach them with the button in the message field, paste them or drop them on the
+  chat. At most 8 go in a message, from files of at most 32 MiB each, in any bitmap format the browser can decode (SVG is not
+  taken). The browser scales each down to 2048 pixels on its long side and writes it again as PNG (from a PNG) or JPEG, so the
+  file's metadata, such as where a photo was taken, is not sent. Every picture in the chat goes along with each message as a
+  `data:` URL ([image sources](configuration/image-sources.md)), so a long chat of them can reach `max-payload-mib`.
+- **Removing a sent picture:** each one has a remove button. The model then gets `[image omitted: removed from the chat]` in its
+  place. This is also the way on when the server refuses a picture, which every later message would send again.
+- **A model without image input:** the button is dim and says so ([`vision`](configuration/index.md#vision) turns image input on
+  for a model that has it). Pictures already in the chat stay on screen, and the model gets
+  `[image omitted: this model reads no images]` for each.
+- **Pictures and a reload:** they are in the page's memory only. A reload keeps the text, lists the pictures it lost by name and
+  tells the model that they are gone.
 - **The context meter:** `~used / context`, a rough estimate from the characters of the conversation, the draft and, with
-  Salty on, his prompt and tools.
+  Salty on, his prompt and tools. Characters say nothing about a picture, so a chat with pictures shows at least the tokens of the
+  last reply that got them, as the server counted them, and a `+` while there are pictures no reply has counted yet.
 - **Several models loaded:** the header is a menu of them. The chat talks to the one picked while it stays loaded, else the
   first one loaded and awake; an asleep model wakes for the request, and a model parked in RAM is not offered.
 - Each reply ends with its tokens, decode rate and time to first token. One cut off at its token limit, or by a connection
   that ended early, says so under its text.
+
+### Saved chats
+
+The clock icon in the chat's header opens the saved chats in the conversation's place. Saving is off until you turn on **Keep
+chats in this browser** there; that also saves the chat on screen. From then on a chat is saved with each message you send and
+each reply that ends.
+
+- **Where they are:** in the browser's own storage (IndexedDB) for the console's address and port, never on the server. Another
+  browser, or the console opened under another name or port, has its own list. Clearing the site's data deletes them, and a browser
+  short of space may too: it is no backup.
+- **Who can read them:** they are not encrypted. Anyone who uses the browser profile can, and so can any other program served later
+  at the same address and port. The API key is not stored with them.
+- **What is saved:** your messages, the answers and their thinking, and the reply statistics. Of a picture only its name stays, and
+  the model is told that it is gone, as after a reload. Salty's tool calls, their results and his config cards are left out: they
+  quote the config file and the command line. His answers stay, with what they quote.
+- **Open, search, delete:** a click opens a chat, which goes on where it ended. When the chat on screen is not saved, opening
+  another takes a second press. The search looks through the messages and the pictures' names, whatever the case and the accents.
+  Deleting one chat, or all, takes a second press within four seconds. A deleted chat too long for the tab does not survive a
+  reload.
+- **Turning it off** stops the saving at once and asks whether to delete what is stored, or says so when that can't be read.
+- **One chat in two tabs:** the tab that saves second keeps its version as a second chat, and says so. A chat deleted while it is
+  open in a tab stays deleted; what is added to it there is not saved.
+- **Markdown:** the download icon writes one `.md` file, each message in a fenced block as it was typed or generated, so nothing in
+  a message acts as Markdown or HTML of the file.
+- **When it can't save:** a full storage, or a browser that allows none, is named under the message field and in the list, and the
+  chat goes on unsaved; nothing is deleted to make room. A damaged chat is listed as unreadable and can only be deleted. Chats
+  stored by a newer Basalt are left as they are.
 
 ## Salty
 
@@ -184,7 +227,32 @@ idle server. A generation row reports decode tokens a second and, with a drafter
 verify pass; rates come from the server's `timings`, else from the wall clock, and the panel says so.
 
 It is one pass, a quick look at this machine. A number to publish comes from `basalt-bench`
-([community runs](community.md)). The result stays with the tab; Salty's `live_state` includes it.
+([community runs](community.md)). The latest result stays with the tab; Salty's `live_state` includes it.
+
+### Benchmark history
+
+The server keeps each finished run, and the line under the result card says how it compares with the last run of another build.
+History, on the card and in the Benchmark panel, lists the runs with one sentence on the newest: decode (the geometric mean of
+its three rows) and prefill, in percent. It states the difference, never a cause. Each run is a single pass and speeds vary from
+run to run, so run it again before you trust a difference.
+
+- **What is compared:** runs with the same setup and the same benchmark prompts. The setup is the model file (name and size), the
+  cards, the engine settings as you wrote them in the config and on the command line, `gpu`, `gpu-mode`, `gpu-share`, `vision`,
+  `max-running`, `more-samplers`, the sampling defaults, and the VRAM reserve when `POST /v1/vram` has changed it since the
+  start. A default that changes with an update is part of the build. With other settings the page says so and gives no
+  percentage; the older figures stay in the list.
+- **What is not:** a run during which this server handled other requests, one without the server's `timings`, and one of an
+  unknown build. Another program on the machine is not noticed. A changed power limit or driver is named beside the figures.
+- **What is kept:** the time, the build, a hash of the setup, the cards with their power limits and driver, the KV type, slots
+  and context, and the figures; no prompt, answer or key. The newest 200 runs of each model stay.
+- **Where:** beside the [totals file](#pricing-and-totals), as `<config>.totals.bench.jsonl`, or `<config>.totals.<model>.bench.jsonl` with
+  several models; a `totals-file` name that does not end in `.json` stays whole (`run.a.bench.jsonl`). With `totals-file`
+  set to `none`, or no config and no `totals-file`, the runs last until the server stops, and the page says so. To clear the history, stop the server and delete the file; Reset totals leaves it.
+- **A damaged file:** lines that do not read are left out with a warning, and the file as it was is kept as `.bench.bad.jsonl`, a later
+  one as `.bench.bad2.jsonl` and so on. What a newer build added to a run is not damage: the run stays without it. A file that
+  cannot be read is left alone. After a failed write the next run tries again and writes the missed ones too.
+
+The page calls `GET /api/bench?model=` and `POST /api/bench` (`model`, `rev`, `took_s`, `rows`); the POST only from the server's own page.
 
 ## Share card
 
@@ -220,6 +288,52 @@ totals to change. Omitting it selects the model shown when the server handles th
 
 If access to the totals file is denied, the server warns once and tries again after each completed request.
 The next successful save includes the counts accumulated while the file was unavailable.
+
+## API keys
+
+API keys in the `...` menu lists the [named keys](configuration/api-keys.md): each one's name, when it was made and last used, and
+its requests, tokens and, with prices set, cost on each model. Revoked keys stay in a list of their own, so their use keeps its name.
+
+- **Create key** makes one under the name you type and shows it once, with a copy button. The page forgets it at Done or when the
+  dialog closes, and asks first if it was not copied. While a key is being made the dialog stays open. A lost key can't be shown
+  again: revoke it and make another.
+- **Revoke** asks with the key's name, then ends that key alone, from its next request on. It can't be undone.
+- **Without the server's own key** (`--api-key`), or without a file to keep keys in, the dialog says what the start needs.
+- **Last used and the counts** are kept with the model's [totals](#pricing-and-totals) and go back to none when those are reset.
+
+## The Models page
+
+Models in the top bar (`/model-catalog`) lists every model in [models.json](models/models.json) with the packs this machine has for
+it, and under them the packs in the same folders that belong to no listed model. A pack the config names loads and unloads from
+its row.
+
+- **Download:** the server looks the model's pack up on Hugging Face, then the page shows the file, its size, the folder and the
+  space free there, and starts when you confirm. Pause keeps what is there and Resume goes on from it; Cancel drops it. One
+  download runs at a time.
+- **A download that failed, or that a restart ended:** Download goes on from the partial file as long as the repository still has the
+  same file, whatever else changed there. After a failure the page also shows the size of the partial file and can drop it; until then
+  the model folder cannot change. When the disk is too full, the message names the partial files in the folder, which can be deleted
+  by hand.
+- **What is checked:** the size, the hash and the bytes all come from one commit of the repository. The file gets its name only
+  when its SHA-256 is the one Hugging Face publishes for it; bytes that do not match are dropped. A file without a
+  published hash is not downloaded, and the page says so; neither is a pack with a part missing in its repository. A download
+  that would not fit the disk does not start.
+- **While a pack downloads,** its bytes are in `NAME.basalt.part`, and `NAME.basalt.lock` keeps another Basalt server from writing
+  the same pack; neither counts as a pack. A folder whose file system has no file locks takes no download.
+- **Gated repositories:** set `HF_TOKEN` in the server's environment. The token goes to huggingface.co alone, never to the storage it
+  redirects to.
+- **Add to config:** writes a model entry for the pack, by the rules of [changing the config](#changing-the-config). The server loads
+  the pack after its next start.
+- **Delete:** after a question that names the file, or every file of a pack in parts, deletes the pack and its entries in the config. A
+  loaded model has to be unloaded first.
+- **Model folder:** where downloads go, by default the folder of the first pack in the config. The page keeps the choice in
+  `serve-settings.json` beside the config.
+- **Who can do it:** downloading, deleting and changing the folder work only from the server's own page: with an
+  [API key](configuration/index.md#server), for whoever has the key; without one, only in a browser on the server's own machine.
+  Others on the private network can see the page and, as with other config changes, add a pack to the config.
+
+The page calls `POST /api/model-catalog/download/check` (`model`), which answers with the `revision` that
+`POST /api/model-catalog/download` (`model`, `revision`) needs, and `POST /api/model-catalog/delete` (`path`, and the file's name as `confirm`).
 
 ## The Requests page
 

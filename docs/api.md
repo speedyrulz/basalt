@@ -8,13 +8,15 @@ then have no UI to draw). The browser checks the scripts and stylesheet against 
 check that both pages still render.
 
 - The document names the generation routes (`/v1/chat/completions`, `/v1/completions`, `/v1/completions/stream`,
-  `/v1/messages` and `/v1/messages/count_tokens`, `/v1/responses`), the model list (`/v1/models`, `/v1/models/{model}`), the
+  `/v1/messages` and `/v1/messages/count_tokens`, `/v1/responses`, `/v1/responses/{response_id}`), the model list (`/v1/models`, `/v1/models/{model}`), the
   tokenizer (`/tokenize`, `/detokenize`), the server's own figures (`/health`, `/metrics`, `/props`, `/slots`,
   `/status`, `/v1/status`) and the controls (`/v1/load`, `/v1/unload`, `/sleep`, `/wake`, `/pause`, `/v1/vram`,
   `/v1/trace`, `/v1/cache/clear`, `/v1/answer_now`), with the llama.cpp and KoboldCpp compatibility routes
   (`/apply-template`, `/api/v1/generate`, `/api/extra/generate/stream`, `/api/extra/tokencount`).
 - When the engine reports timings, `/v1/responses` includes `timings` next to `usage` in a plain reply.
   In a stream, `timings` sits next to `response` on the `response.completed` or `response.incomplete` event.
+- `/v1/responses` keeps nothing unless the server was started with `--responses-store-mib`. Then `previous_response_id` continues a
+  reply and `GET` and `DELETE /v1/responses/{id}` read and remove it: [stored responses](configuration/stored-responses.md).
 - On `/v1/responses`, replay a `custom_tool_call` with its text `input` and return a `custom_tool_call_output`
   with the same `call_id`. For client-side tool search, replay the `tool_search_call` and a `tool_search_output`
   listing the tools or namespaces found. Keep `tool_search` in `tools` to make discovered tools available
@@ -88,7 +90,8 @@ check that both pages still render.
   `"length"` can describe the next step and run out of tokens before the call starts. Treat that step as incomplete.
   If `fit-max-tokens` shortened the output cap, compact the conversation before retrying. If the requested
   `max_tokens` was too small, raise it within the available context. Keep the results of tools already run.
-- Authentication follows the server's `--api-key`: `Authorization: Bearer KEY` or `x-api-key`. The document and
+- Authentication follows the server's `--api-key`: `Authorization: Bearer KEY` or `x-api-key`. A
+  [named API key](configuration/api-keys.md) works the same way on the model routes and gets a 403 everywhere else. The document and
   the two pages need no key; they carry none of the server's state.
 - On `/v1/chat/completions`, `/v1/responses`, `/v1/messages` and `/v1/messages/count_tokens`, an image part may
   name a `uuid`. On Responses use `input_image` in a message or in a function or custom tool's output.

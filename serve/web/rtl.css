@@ -9,6 +9,7 @@ html[dir="rtl"] :not(.wordmark) { letter-spacing: 0 !important; text-transform: 
 html[dir="rtl"] .ch, html[dir="rtl"] .cx-chart, html[dir="rtl"] .strip, html[dir="rtl"] .map, html[dir="rtl"] .lbar,
 html[dir="rtl"] pre, html[dir="rtl"] code, html[dir="rtl"] .shr { direction: ltr; }
 html[dir="rtl"] pre, html[dir="rtl"] code { text-align: left; unicode-bidi: isolate; }
+html[dir="rtl"] .shr .note { direction: rtl; }
 html[dir="rtl"] .price-in { direction: ltr; }   /* a price reads $0, with the sign before the figure */
 /* a figure, unit or model name inside Arabic text takes its own direction from its first letter, so "21.3 / 23.9 GiB" stays in order */
 html[dir="rtl"] span, html[dir="rtl"] b, html[dir="rtl"] small, html[dir="rtl"] dd { unicode-bidi: plaintext; text-align: right; }
@@ -37,6 +38,8 @@ html[dir="rtl"] .sb-tbl .h, html[dir="rtl"] .sb-tbl .t, html[dir="rtl"] .sb-tbl 
 html[dir="rtl"] .sb-tbl .h.l, html[dir="rtl"] .sb-tbl .t { text-align: right; }
 html[dir="rtl"] .ticker, html[dir="rtl"] .mon-row { text-align: right; }
 html[dir="rtl"] .heart { margin-right: 0; margin-left: -4px; }
+html[dir="rtl"] .mprog i { transform-origin: right center; }
+html[dir="rtl"] .mcard:not([open]) summary::after { transform: rotate(135deg); }   /* folded points the way the text runs */
 html[dir="rtl"] .support-link svg { margin-left: 0; margin-right: auto; }
 html[dir="rtl"] .mon-idx { border-right: 0; border-left: 1px solid var(--line-soft); padding-right: 0; padding-left: 16px; }
 html[dir="rtl"] .mon-caret { margin-left: 0; margin-right: 2px; }
@@ -44,7 +47,7 @@ html[dir="rtl"] .mon-tools dl { padding-left: 0; padding-right: 18px; border-lef
 html[dir="rtl"] #chat { right: auto; left: 0; border-left: 0; border-right: 1px solid var(--line); box-shadow: 18px 0 36px -14px rgba(0, 0, 0, .85); transform: translateX(-100%); }
 html[dir="rtl"] #chat.open { transform: none; }
 html[dir="rtl"] #chat .x, html[dir="rtl"] .bnp .xb { margin-right: 0; margin-left: -6px; }
-html[dir="rtl"] #chat .x.nw { margin-right: 0; margin-left: -8px; }
+html[dir="rtl"] #chat :is(.x.nw, .x.sv) { margin-right: 0; margin-left: -8px; }
 html[dir="rtl"] #chat .pk .pp { left: auto; right: -12px; }
 html[dir="rtl"] #chat .bb ul, html[dir="rtl"] #chat .bb ol { padding-left: 0; padding-right: 20px; }
 html[dir="rtl"] #chat .bb th, html[dir="rtl"] #chat .bb td { text-align: right; }
@@ -60,6 +63,10 @@ html[dir="rtl"] .mon-tx :is(.txt, .mon-turn div, pre, p, li, blockquote) { unico
 html[dir="rtl"] .big { direction: ltr; unicode-bidi: isolate; text-align: right; }
 html[dir="rtl"] #chat .st { unicode-bidi: plaintext; text-align: right; }
 html[dir="rtl"] #chat .cfg code span { unicode-bidi: isolate; text-align: left; }   /* config lines read left to right */
+html[dir="rtl"] #chat .att + input + textarea { padding-left: 12px; padding-right: 2px; }
+html[dir="rtl"] #chat :is(.cpi, .cps) button { right: auto; left: 2px; }
+html[dir="rtl"] #chat .svo { padding: 10px 0 10px 6px; }
+html[dir="rtl"] #chat .svw > span { unicode-bidi: normal; }
 html[dir="rtl"] #chat .cfb { padding: 0 12px 0 8px; }
 html[dir="rtl"] #chat .cfs { padding: 0 0 0 4px; }
 /* the config file reads left to right, its bar and its problems right to left */
