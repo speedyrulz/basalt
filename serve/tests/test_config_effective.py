@@ -133,7 +133,7 @@ class Changes(unittest.TestCase):
         model.touch()
         self.path.write_text(json.dumps(self.models({"model": "a.basalt", "alias": "A"})))
         words = ["--engine-bin", "/no/basalt", "--config", str(self.path)]
-        tab = ConfigText(ConfigEditor(str(self.path), words, served=lambda: [("A", "a.basalt")]))
+        tab = ConfigText(ConfigEditor(str(self.path), words, served=lambda: [("A", "a.basalt", "/models/a.basalt")]))
         tab.runs(model_settings(raising_parser(), words))
         self.assertIsNone(tab.pending())
         model.unlink()
