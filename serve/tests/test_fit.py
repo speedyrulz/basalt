@@ -283,6 +283,7 @@ class Held(Engine, Base):
 
     def start(self, gone=None):
         """A plan that runs until `wait` goes, and where its end is put."""
+        self.wait_until(lambda: self.router.drained(None))       # the last reply's request has left
         self.wait.touch()
         out, before = {}, len(self.procs)
 
