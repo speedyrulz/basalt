@@ -13,7 +13,7 @@ from unittest import mock
 from serve import config_edit
 from serve.session_dates import SessionDates
 from serve.totals import totals_load_file, totals_write_file
-from serve.util.atomic_file import _MAX_ATTEMPTS, create_temp_file
+from serve.util.atomic_file import _MAX_ATTEMPTS, create_temp_file, write_file
 
 
 class AtomicTempFile(unittest.TestCase):
@@ -122,6 +122,26 @@ class AtomicTempFile(unittest.TestCase):
             self.assertEqual(m.call_count, 1)
         self.assertEqual(target.read_bytes(), b"{}")
         self.assertEqual(list(self.root.iterdir()), [target])
+
+    @unittest.skipIf(os.name == "nt", "Windows can't sync a folder")
+    def test_the_new_name_is_synced_after_the_bytes(self):
+        target, done = self.root / "k.json", []
+        fsync, replace = os.fsync, os.replace
+
+        def watched_sync(fd):
+            done.append("folder" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
+            fsync(fd)
+
+        def watched_replace(tmp, path):
+            done.append("rename")
+            replace(tmp, path)
+        with mock.patch("serve.util.atomic_file.os.fsync", side_effect=watched_sync), \
+             mock.patch("serve.util.atomic_file.os.replace", side_effect=watched_replace):
+            self.assertTrue(write_file(target, b"new", prefix=".t-"))
+            self.assertEqual(done, ["file", "rename", "folder"])
+            done.clear()
+            self.assertTrue(write_file(target, b"newer", prefix=".t-", sync=False))
+            self.assertEqual(done, ["rename"])
 
 
 if __name__ == "__main__":

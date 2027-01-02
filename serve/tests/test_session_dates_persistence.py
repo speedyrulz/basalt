@@ -63,7 +63,7 @@ class SessionDatesPersistence(unittest.TestCase):
     def test_failed_write_warns_once_and_retries_on_unchanged_seed(self):
         store = SessionDates(4, self.path)
         output = io.StringIO()
-        with mock.patch("serve.session_dates.os.replace", side_effect=OSError("read-only")):
+        with mock.patch("serve.util.atomic_file.os.replace", side_effect=OSError("read-only")):
             with redirect_stdout(output):
                 store.seed("s1", "2026-12-26")
                 store.seed("s1", "2026-12-26")
@@ -79,7 +79,7 @@ class SessionDatesPersistence(unittest.TestCase):
         store.seed("a", "2026-01-01")
         store.seed("b", "2026-01-02")
         store.seed("a", "2026-01-01")  # refresh a, so c displaces b
-        with mock.patch("serve.session_dates.os.replace", side_effect=OSError("read-only")):
+        with mock.patch("serve.util.atomic_file.os.replace", side_effect=OSError("read-only")):
             with redirect_stdout(io.StringIO()):
                 store.seed("c", "2026-01-03")
         saved = SessionDates(2, self.path)

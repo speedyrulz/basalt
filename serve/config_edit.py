@@ -15,9 +15,8 @@ import math
 import os
 import re
 import shlex
-import stat
 import subprocess
-from serve.util.atomic_file import create_temp_file
+from serve.util.atomic_file import write_file
 import threading
 import unicodedata
 from pathlib import Path
@@ -320,24 +319,9 @@ def find_target(target, models: list[dict], served: list[tuple[str, str]]) -> st
 # ---- the file ----
 
 def _put(path: str, data: bytes, like: os.stat_result) -> None:
-    """Write `path` atomically, readable by whoever could read the file `like` describes and by nobody else."""
-    fd, tmp = create_temp_file(os.path.dirname(os.path.abspath(path)), prefix=".basalt-config-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        now = os.stat(tmp)
-        if (now.st_uid, now.st_gid) != (like.st_uid, like.st_gid):
-            os.chown(tmp, like.st_uid, like.st_gid)     # a server run by another user keeps the file its owner's
-        os.chmod(tmp, stat.S_IMODE(like.st_mode))
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """Write `path` atomically, readable by whoever could read the file `like` describes and by nobody else: a server run by
+    another user keeps the file its owner's."""
+    write_file(path, data, prefix=".basalt-config-", like=like)
 
 
 def _entry_lines(entry: dict) -> str:

@@ -9,12 +9,13 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 from serve.adapted import AdaptedService, base_of, on_replica, route_chat
+from serve.api_keys import Caller, key_digest, scoped
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
 from serve import web_files
 from serve.api.documents import sources as document_sources
 from serve.config import _num
-from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
+from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStartError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
 from serve.security import (frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
                             peer_of, remote_reason)
@@ -30,7 +31,7 @@ from serve.util.console import tagged
 from serve.util.ui_state import stream_state
 from serve.handler_body import HTTP_HEAD_S, BadBody, _json_object, body_reading
 from serve.handler_chat import ChatRoutes, json_bytes
-from serve.handler_pages import CONFIG_ROUTES, CONTROL_BODY_MAX, page_routes
+from serve.handler_pages import CONFIG_ROUTES, CONTROL_BODY_MAX, KEY_ROUTES, page_routes
 from serve.handler_raw import RawRoutes, stream_request
 from serve.handler_server import Server, _server, listen_socket, serve_http
 from serve.api.openapi import docs_page, spec as openapi_spec
@@ -40,7 +41,7 @@ from serve.image_ids import owner as image_owner
 from serve.handler_routes import (
     BOTH_PATHS, DRAIN_BODY_S, HTTP_BODY_S, KEEP_ALIVE_S, MODEL_PATHS, NOT_IMPLEMENTED_FAMILIES, OWN_PAGE_ROUTES,
     POST_ONLY_PATHS, TURN_POLL_S, V1_V1_ALIASES, WEB_PATHS, WEB_PREFIXES, _CORS_HEADER_RE, _serves,
-    api_origin_script, request_path, starting_guard, unimplemented_family,
+    api_origin_script, named_key_may, request_path, starting_guard, unimplemented_family,
 )
 
 
@@ -61,6 +62,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         turn = None                                         # this request's router turn
         sse_open = False                                    # the stream's headers went out
         live = None                                         # this request's entry in router.live (answer now)
+        caller = None                                       # who sent this request (_authorized)
 
         # a request's session identity, the headers a load balancer names its flows by (tinyllb's order), then the
         # request body's own field; the slot the engine runs a conversation in follows it.  The grok build CLI names
@@ -74,6 +76,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
 
         def _session_id(self, req) -> str | None:
             """The conversation this request belongs to, or None when it names no session (admission is prompt-only)."""
+            return scoped(self.caller.key_id, self._client_session(req))
+
+        def _client_session(self, req) -> str | None:
+            """The session id as the client sent it."""
             extra = getattr(router.shared, "session_headers", ())
             headers = (*extra, *(h for h in self.SESSION_HEADERS if h not in extra)) if extra else self.SESSION_HEADERS
             for h in headers:
@@ -112,7 +118,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
 
         def _open_live(self, rid: str, req: dict, session=None) -> None:
             """Register this request under its response id (and the client's x-client-request-id) for answer now."""
-            self.live = router.live.open(rid, self._session_id(req) if session is None else session, (self.headers.get("x-client-request-id") or "").strip()[:256] or None)
+            self.live = router.live.open(rid, self._session_id(req) if session is None else session,
+                                         (self.headers.get("x-client-request-id") or "").strip()[:256] or None, self.caller.key_id)
 
         def parse_request(self):
             """Without an API key, check the Host header (DNS-rebinding protection); a key makes the check moot."""
@@ -134,12 +141,12 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         def _new_request(self) -> None:
             """A connection's next request starts as a first one: HTTP/1.0 that closes, unless a static answer keeps
             it open; the handler's own timeout per read (the class attribute, 60 s by default); no image session
-            of the last request. Its request line is read before this runs, under the deadline that _static set
+            or caller of the last request. Its request line is read before this runs, under the deadline that _static set
             (or setup's, for a first request)."""
             self.protocol_version = "HTTP/1.0"
             self.close_connection = True
             self.connection.settimeout(self.timeout)
-            self._image_session = None
+            self._image_session = self.caller = None
 
         def _static(self, asset, ctype: str, cache: str, headers=None) -> None:
             """A file or page of the console: 304 when the client has this version, else the body, gzip when the
@@ -220,8 +227,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             return False
 
         def _image_access(self):
-            """What this request may name as an image, from its own connection."""
-            why = "remote-only" if shared.image_sources.remote_only else remote_reason(self.client_address, self.headers)
+            """What this request may name as an image, from its own connection. A named key was given to someone else, who reads no
+            file as the server's user, on this machine neither."""
+            why = ("remote-only" if shared.image_sources.remote_only else "named-key" if self.caller.key_id
+                   else remote_reason(self.client_address, self.headers))
             return replace(shared.image_sources, local=not why, why=why, peer=peer_of(self.client_address))
 
         def _route_chat(self, messages):
@@ -358,9 +367,20 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self.end_headers()
             self.wfile.write(body)
 
+        def _reason(self, e) -> str:
+            """Why no model can answer, as this caller may read it: the full text can name the server's files and programs, so a
+            named key gets the state alone."""
+            if not self.caller.key_id:
+                return str(e)
+            if isinstance(e, ModelUnavailable):
+                return e.state
+            if isinstance(e, (EngineStartError, GpuBusy)):
+                return "the model did not load"
+            return "the engine stopped" if isinstance(e, EngineDied) else str(e)
+
         def _died(self, e) -> str:
             """An engine error's message; the restart hint applies while the server runs."""
-            return str(e) if router.stopping else f"{e}; the next request restarts it"
+            return self._reason(e) if router.stopping else f"{self._reason(e)}; the next request restarts it"
 
         def _drain_body(self) -> None:
             """Read and drop a body this route will not read, up to the control-body cap: a connection closed
@@ -382,14 +402,24 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.connection.settimeout(timeout)
 
         def _authorized(self) -> bool:
+            """Whether this request may have its route, answered if not. Sets `caller`."""
             if not shared.api_key:
+                self.caller = Caller()
                 return True
             auth = self.headers.get("Authorization", "")
             given = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
             if key_matches(given, shared.api_key):
+                self.caller = Caller(digest=key_digest(shared.api_key.encode()))
+                return True
+            self.caller = shared.named_keys.match(given)
+            if self.caller is not None and named_key_may(self.command, request_path(self.path)):
                 return True
             self._drain_body()
-            self._json(401, {"error": {"type": "authentication_error", "message": "missing or wrong API key"}})
+            if self.caller is None:
+                self._json(401, {"error": {"type": "authentication_error", "message": "missing or wrong API key"}})
+            else:
+                self._json(403, {"error": {"type": "permission_error", "code": "admin_key_required",
+                                           "message": "this API key can use the models only; this needs the server's own API key"}})
             return False
 
         def _html(self, body: bytes) -> None:
@@ -487,6 +517,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             elif path == "/api/bench":
                 if self._authorized():
                     self._bench_runs()
+            elif path == "/api/keys":
+                if self._authorized():
+                    self._keys()
             elif path == "/api/logs":
                 if self._authorized():
                     self._logs()
@@ -507,7 +540,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self._json(200, {"result": "KoboldCpp", "version": "1.122.1-basalt-raw"})
             elif path in ("/v1/models", "/models"):
                 if self._authorized():
-                    models = router.models()
+                    models = self._models()
                     # "data" is the OpenAI list shape; "models" is what newer Codex builds decode
                     self._json(200, {"object": "list", "data": models, "models": models})
             elif path.startswith("/v1/models/") or path.startswith("/models/"):
@@ -588,6 +621,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._config_text(path.rpartition("/")[2], req)
                 if path == "/api/bench":
                     return self._bench_store(req)
+                if path in KEY_ROUTES:
+                    return self._keys_change(path, req)
                 if path in ("/sleep", "/wake"):
                     if set(req) == {"model"}:                   # one model, as idle-sleep: its next request wakes it
                         router.await_model(req["model"])
@@ -695,9 +730,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     from serve.totals import totals_reset_file
                     with shown.status_lock:
                         prev = totals_reset_file(shown.totals_path)
-                        shown.totals = {"prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0}
-                        shown.requests_done = 0
-                        shown.totals_since = time.time()
+                        shown.clear_totals()
                         shown._save_totals()
                     self._json(200, {"status": "reset", "previous": str(prev) if prev else None})
                     return
@@ -706,7 +739,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     if rid is not None and not isinstance(rid, str):
                         raise ValueError("request_id: a string")
                     try:
-                        self._json(200, router.live.answer_now(rid, None if rid else self._session_id(req)))
+                        self._json(200, router.live.answer_now(rid, None if rid else self._client_session(req), self.caller.key_id))
                     except AnswerNowRefused as e:
                         self._json(e.status, e.body())
                     return
@@ -756,16 +789,17 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._unknown_model(path, requested)
                     return
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
-                    self.svc.monitor.begin(path, req)
+                    self.svc.monitor.begin(path, req, self.caller.name)
                 self.svc.request_ctx.path = path
                 self.svc.request_ctx.model = self.svc.model  # always the served name, never the requested one
+                self.svc.request_ctx.key = self.caller.key_id
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
                 with document_sources(self._image_access()):   # a document by URL or path follows the image rules
                     responses = path == "/v1/responses"
                     if responses or path in ("/v1/chat/completions", "/v1/messages", "/v1/messages/count_tokens"):
                         cache = self.svc.image_ids
                         if cache.requested(req, responses=responses):
-                            scope, self._image_session = image_owner(self.headers, shared.api_key)
+                            scope, self._image_session = image_owner(self.headers, self.caller.digest)
                             req = cache.request(req, scope, self.svc.vision, self._image_access(), responses=responses)
                     if path == "/v1/responses":
                         self._responses(req)
@@ -829,7 +863,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             except (QueueFull, QueueTimeout) as e:
                 self._queue_refused(e)
             except (GpuBusy, EngineStarting, ModelUnavailable) as e:
-                self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+                self._json(503, {"error": {"type": "server_error", "message": self._reason(e)}})
             except EngineDied as e:                          # before the answer started
                 self._json(503, {"error": {"type": "server_error", "message": self._died(e)}})
             except EngineStuck as e:                         # the engine could not be ended

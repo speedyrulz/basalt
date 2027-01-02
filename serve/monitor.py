@@ -228,7 +228,8 @@ class Monitor:
         self.lock = svc.status_lock
 
     # ------------------------------------------------------------------ lifecycle
-    def begin(self, path: str, req: dict):
+    def begin(self, path: str, req: dict, key: str = ""):
+        """A new record. `key`: the name of the named API key the request came with."""
         try:
             text, cut = _dump_bounded(req, indent=2)
         except (TypeError, ValueError):
@@ -248,6 +249,8 @@ class Monitor:
                   "wallclock_s": None, "first_token_s": None,
                   "_clock": time.perf_counter(), "_cleared": False,
                   "_bufs": {"output": _TextBuf(), "reasoning": _TextBuf(), "calls": []}}
+        if key:
+            record["key"] = key
         with self.lock:
             self.records.append(record)
         self.trace.record = record

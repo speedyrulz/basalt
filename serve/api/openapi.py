@@ -539,8 +539,8 @@ def spec(version: str | None = None) -> dict:
                                        "Control", "Compat")],
         "paths": _paths(),
         "components": {"schemas": _schemas(), "securitySchemes": {
-            "bearerAuth": {"type": "http", "scheme": "bearer", "description": "`--api-key KEY`"},
-            "apiKey": {"type": "apiKey", "in": "header", "name": "x-api-key", "description": "`--api-key KEY`"}}},
+            "bearerAuth": {"type": "http", "scheme": "bearer", "description": "`--api-key KEY`, or a named API key on the model routes"},
+            "apiKey": {"type": "apiKey", "in": "header", "name": "x-api-key", "description": "`--api-key KEY`, or a named API key on the model routes"}}},
     }
 
 

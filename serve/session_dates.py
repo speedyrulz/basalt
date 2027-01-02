@@ -9,11 +9,11 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
-import os
-from serve.util.atomic_file import create_temp_file
 import threading
 from datetime import date
 from pathlib import Path
+
+from serve.util.atomic_file import write_file
 
 
 class _Any:
@@ -72,19 +72,8 @@ class SessionDates:
             return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = create_temp_file(self.path.parent, prefix=f".{self.path.name}-", suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump({key.hex(): value for key, value in self._dates.items()}, f)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp, self.path)
-            except BaseException:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                raise
+            pins = {key.hex(): value for key, value in self._dates.items()}
+            write_file(self.path, json.dumps(pins).encode(), prefix=f".{self.path.name}-")
         except OSError:
             self._write_pending = True
             if not self._write_warning_emitted:

@@ -108,7 +108,7 @@ class ChatRoutes:
         except ModelBusy as e:
             return self._json(409, responses_error_body(str(e), "server_error", code="model_busy"))
         except (GpuBusy, EngineStarting, EngineStuck, EngineDied) as e:
-            return self._json(503, responses_error_body(str(e), "server_error", code="server_error"))
+            return self._json(503, responses_error_body(self._reason(e), "server_error", code="server_error"))
         cancel = self._client_cancel()
 
         def events():

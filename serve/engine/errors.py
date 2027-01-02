@@ -51,7 +51,12 @@ class ServerStarting(EngineStarting):
 
 
 class ModelUnavailable(RuntimeError):
-    """The model's start-up checks failed, so the server never registered it; the message says why (a 503)."""
+    """The model's start-up checks failed, so the server never registered it; the message says why (a 503). `state`: the
+    message without the reason."""
+
+    def __init__(self, name: str, reason: str | None):
+        self.state = f"{name} did not start"
+        super().__init__(f"{self.state}: {reason}")
 
 
 class ModelBusy(RuntimeError):

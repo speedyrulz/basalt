@@ -40,6 +40,7 @@ WHY_REMOTE = {"peer": "this client is not on the server's machine",
               "headers": "the request's headers are malformed",
               "host": "the request's Host is not a loopback name",
               "origin": "the request came from a web page",
+              "named-key": "the request came with a named API key",
               "remote-only": "the server treats every client as remote (--image-remote-only)"}
 _SCHEME = re.compile(r"[a-z][a-z0-9+.-]+://")     # two letters at least: `c://x` is a drive
 _ENTRY = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::([0-9]{1,5}))?")
