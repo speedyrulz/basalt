@@ -1,0 +1,34 @@
+/* ---------- the named API keys (keys.js): a dialog of the pricing one's kind, with the list scrolling between its head and its foot ---------- */
+.price.keys { width: min(560px, calc(calc(100 * var(--vw)) - 32px)); }
+.price.keys[open] { display: flex; flex-direction: column; max-height: calc(calc(100 * var(--vh)) - 32px); }
+.keys > * { flex: none; }
+.keys .why { margin: 18px 24px 0; padding: 12px 14px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--bg); font: 400 13px/1.5 var(--font-sans); color: var(--fg-2); }
+.keys code { font: 400 12.5px/1.5 var(--font-mono); color: var(--fg); }
+.keys .why code { white-space: nowrap; }
+.keys form { flex-flow: row wrap; align-items: flex-end; gap: 10px; padding: 18px 24px 0; }
+.keys form .price-f { flex: 1 1 200px; }
+.keys form .price-in input { padding: 0; font-family: var(--font-sans); }
+.keys form .price-save { min-height: 38px; }
+.keys :disabled { opacity: .55; cursor: default; }
+#k-made { margin: 18px 24px 0; padding: 14px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--bg); }
+#k-made h4 { margin: 0; font: 500 14px/1.4 var(--font-sans); overflow-wrap: anywhere; }
+#k-made p { margin: 4px 0 12px; font: 400 13px/1.45 var(--font-sans); color: var(--fg-2); }
+#k-key { display: block; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; user-select: all; }
+#k-made div { display: flex; gap: 8px; margin-top: 12px; }
+#k-list { flex: 0 1 auto; min-height: 96px; margin-top: 18px; padding: 0 24px; overflow: auto; outline-offset: -1px; }
+#k-list ul { margin: 0; padding: 0; list-style: none; }
+#k-list .row { padding: 12px 0; border-top: 1px solid var(--line-soft); }
+#k-list .h { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+#k-list .n { min-width: 0; padding: 7px 0; font: 500 14px/1.4 var(--font-sans); overflow-wrap: anywhere; }
+#k-list .h button { flex: none; }
+#k-list .h button:hover { color: var(--err); }
+#k-list .row p, #k-list .use li { display: flex; flex-wrap: wrap; gap: 2px 14px; font: 400 12px/1.5 var(--font-sans); color: var(--fg-3); }
+#k-list .use { margin-top: 4px; }
+#k-list .use li { color: var(--fg-2); font-variant-numeric: tabular-nums; }
+#k-list .m { font-family: var(--font-mono); overflow-wrap: anywhere; }
+#k-list .nil { padding: 8px 0; font: 400 13px/1.5 var(--font-sans); color: var(--fg-3); }
+#k-list summary { padding: 12px 0; border-top: 1px solid var(--line-soft); font: 500 13px/1.4 var(--font-sans); color: var(--fg-2); cursor: pointer; }
+#k-list summary:focus-visible { outline-offset: -2px; }   /* inside the list, whose edge would cut it */
+.keys .price-foot { margin-top: 12px; }
+.keys .price-msg { min-width: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.keys .price-foot button { flex: none; }

@@ -75,7 +75,7 @@ function bootMonitor({ fetchImpl, i18nOverride, bar, phone = false } = {}) {
     setTimeout: () => 1,
     clearTimeout() {},
     fetch: fetchImpl || (() => new Promise(() => {})),
-    BTLock: { key: () => "k", show() {}, hide() {} },
+    BTLock: { key: () => "k", refusal: async () => null, show() {}, hide() {} },
     ...(bar ? { BTBar: bar } : {}),
     BTI18N: i18nOverride ? { ...baseI18n, ...i18nOverride } : baseI18n,
     document: {
