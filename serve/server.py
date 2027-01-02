@@ -447,6 +447,9 @@ def main() -> int:
     except ValueError as e:
         fail(str(e))
     shared = Shared(logs)
+    if a.responses_store_mib > 0:
+        from serve.api.response_store import ResponseStore
+        shared.response_store = ResponseStore(a.responses_store_mib << 20)
     shared.image_sources = image_sources
     shared.settings_view = settings_view(a.config, sys.argv[1:])
     shared.build = engine_build_of(engine_bin) if engine_bin else None   # the console shows it before any model loads

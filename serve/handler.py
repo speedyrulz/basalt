@@ -95,6 +95,14 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return v
             return None
 
+        def _response_store(self):
+            return getattr(shared, "response_store", None)
+
+        def do_DELETE(self):
+            path = request_path(self.path)
+            if not _serves(path, surface) or not self._stored_response(path, delete=True):
+                self._json(404, responses_error_body("not found", code="not_found"))
+
         def _pin_session(self) -> bool:
             """Per-request opt-in (`x-session-conversations: 1`): keep this session pinned to a single slot."""
             return (self.headers.get("x-session-conversations") or "").strip() == "1"
@@ -188,8 +196,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.rfile.raw.deadline = time.monotonic() + HTTP_HEAD_S
 
         def _foreign_page(self) -> bool:
-            """Without an API key, refuse a /v1 or MODEL_PATHS POST from another site's page: its Origin must be
-            allowed (no Origin is fine) and, with one, the body must be JSON."""
+            """Without an API key, require an allowed Origin; browser POST bodies must also be JSON."""
             origin = self.headers.get("Origin")
             if shared.api_key or not origin:
                 return False
@@ -201,7 +208,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                                  f"web pages of {origin} may not use this server without an API key; start the server with --api-key KEY, "
                                  f"or add the page's host with --allowed-host (or its origin with --cors-origin)"}})
                 return True
-            if not self._is_json_content_type():
+            if self.command == "POST" and not self._is_json_content_type():
                 self._json(415, {"error": {"message": "send application/json"}})
                 return True
             return False
@@ -296,7 +303,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             else:
                 return
             self.send_header("Access-Control-Allow-Origin", allow)
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             # echo the requested headers: "*" does not cover Authorization
             asked = (self.headers.get("Access-Control-Request-Headers") or "").strip()
             if not asked or len(asked) > 4096 or not _CORS_HEADER_RE.fullmatch(asked):
@@ -434,6 +441,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         @starting_guard
         def do_GET(self):
             path = request_path(self.path)
+            if _serves(path, surface) and self._stored_response(path):
+                return
             if not _serves(path, surface):
                 self._drain_body()
                 return self._json(404, {"error": {"message": "not found"}})
