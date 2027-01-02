@@ -18,6 +18,18 @@ from serve.util.atomic_file import write_file
 TOTALS_KEYS = ("requests", "prompt", "reused", "written", "prompt_ms", "decode_ms")
 
 
+def new_totals() -> dict:
+    """The sums of a model's finished requests, or of one API key's on it, before the first."""
+    return {"prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0}
+
+
+def key_totals_saved(saved: dict) -> dict[str, dict]:
+    """The counts per named API key of a saved file, under each key's id; what is not a finite number counts as none."""
+    rows = saved.get("keys")
+    return {key: totals_add_saved({"requests": 0, **new_totals()}, {k: v for k, v in row.items() if k in TOTALS_KEYS})
+            for key, row in (rows.items() if isinstance(rows, dict) else ()) if isinstance(row, dict)}
+
+
 def totals_path_of(given: str, config: str | None) -> str | None:
     """Where the lifetime counters live: --totals-file, else '<config>.totals.json' next to the config.
     'none' or 'off' disables persistence. No config and no --totals-file: nowhere to keep them."""
@@ -78,8 +90,8 @@ def totals_add_saved(totals: dict, saved: dict) -> dict:
     return totals
 
 
-def totals_write_file(path: str | Path, totals: dict) -> None:
-    """Write the totals to a file atomically (via a temp file in the same directory)."""
+def totals_write_file(path: str | Path, totals: dict, key_totals: dict[str, dict] | None = None) -> None:
+    """Write the totals, and the counts per named API key if there are any, to a file atomically."""
     data = {"since": totals.get("since", time.time())}
     for key in TOTALS_KEYS:
         data[key] = totals.get(key, 0)
@@ -88,6 +100,8 @@ def totals_write_file(path: str | Path, totals: dict) -> None:
                 "cost_cache_write_per_million", "cost_cache_hit_per_million", "cost_usd"):
         if key in totals:
             data[key] = totals[key]
+    if key_totals:
+        data["keys"] = key_totals
     write_file(path, json.dumps(data, indent=2).encode(), prefix=".basalt-totals-", sync=False)
 
 

@@ -12,7 +12,7 @@ These routes take the server's own key and a JSON body. With `--web-port` they a
 |---|---|---|
 | `POST /api/keys/create` | `{"name": "laptop"}` | `id`, `name`, `created`, `revoked` and `key`, the key itself |
 | `POST /api/keys/revoke` | `{"id": "key_..."}` | the same without `key`; 404 for an unknown id |
-| `GET /api/keys` | | `keys`: every key ever made, without the keys themselves, and `unavailable`: why none can be made, or null |
+| `GET /api/keys` | | `keys`: every key ever made, without the keys themselves but with their [usage](#usage), and `unavailable`: why none can be made, or null |
 
 ```bash
 curl -s http://127.0.0.1:8080/api/keys/create -H "Authorization: Bearer $ADMIN_KEY" \
@@ -36,6 +36,14 @@ request is unknown to `/v1/answer_now`. The server's own key can answer now for 
 
 All keys share the model and its prompt cache: how fast a prompt is read, and the cached tokens in its usage, can show that someone sent
 the same beginning before. Plain HTTP carries keys readable on the network; put a TLS proxy in front where that matters.
+
+## Usage
+
+`GET /api/keys` gives each key's `usage`: one entry per model it used, with `requests`, `prompt`, `reused` and `written` tokens,
+`prompt_ms`, `decode_ms` and `cost_usd` at that model's prices. The counts start with the model's totals (`since`), are kept in the same
+file (`totals-file`) and are reset with them. Without one they last until a restart. The totals still count every request, so what the
+server's own key used is the total less the named keys. Only this route shows usage per key: `/metrics` and the console's live data name
+no key. The request monitor shows the name of the key a request came with.
 
 ## The keys file
 

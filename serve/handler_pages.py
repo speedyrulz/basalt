@@ -13,6 +13,7 @@ from serve.service_core import LOG_FIRST_LINES, LOG_MAX_LINES
 from serve.handler_body import BadBody
 from serve.security import may_save, on_this_machine, own_page
 from serve.startup import RETRY_AFTER_S
+from serve.totals import totals_with_cost
 from serve.util.console import tagged
 
 
@@ -327,8 +328,18 @@ def page_routes(router, shared):
             self._json(200, done)
 
         def _keys(self) -> None:
-            """GET /api/keys: the named API keys, the revoked ones too, and why none can be made, if so."""
-            rows = [{"id": k.id, "name": k.name, "created": k.created, "revoked": k.revoked} for k in shared.named_keys.keys]
+            """GET /api/keys: the named API keys, the revoked ones too, with each one's use of each model since that model's totals
+            began, and why none can be made, if so."""
+            rows = [{"id": k.id, "name": k.name, "created": k.created, "revoked": k.revoked, "usage": []}
+                    for k in shared.named_keys.keys]
+            for svc in list(router.services):
+                with svc.status_lock:
+                    used, since = {k: dict(v) for k, v in svc.key_totals.items()}, int(svc.totals_since)
+                for row in rows:
+                    if row["id"] in used:
+                        row["usage"].append({"model": svc.model, "since": since, **totals_with_cost(
+                            used[row["id"]], svc.cost_input_per_million, svc.cost_output_per_million,
+                            svc.cost_cache_write_per_million, svc.cost_cache_hit_per_million)})
             self._json(200, {"keys": rows, "unavailable": self._keys_unavailable()}, {"Cache-Control": "no-store"})
 
         def _keys_unavailable(self) -> str | None:
@@ -352,7 +363,8 @@ def page_routes(router, shared):
             except KeysChanged as e:
                 return self._json(409, {"error": {"message": str(e)}})
             except OSError as e:
-                return self._json(500, {"error": {"message": f"the API keys file can't be written, so nothing changed: {e.strerror or e}"}})
+                return self._json(500, {"error": {"message": "the API keys file can't be written, so nothing changed: "
+                                                             f"{e.strerror or e}"}})
             if key is None:
                 return self._json(404, {"error": {"message": "no API key has this id"}})
             print(tagged("keys", f"{'created' if create else 'revoked'} {key.id} {key.name!r}"), flush=True)

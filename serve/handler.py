@@ -723,9 +723,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     from serve.totals import totals_reset_file
                     with shown.status_lock:
                         prev = totals_reset_file(shown.totals_path)
-                        shown.totals = {"prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0}
-                        shown.requests_done = 0
-                        shown.totals_since = time.time()
+                        shown.clear_totals()
                         shown._save_totals()
                     self._json(200, {"status": "reset", "previous": str(prev) if prev else None})
                     return
@@ -784,9 +782,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._unknown_model(path, requested)
                     return
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
-                    self.svc.monitor.begin(path, req)
+                    self.svc.monitor.begin(path, req, self.caller.name)
                 self.svc.request_ctx.path = path
                 self.svc.request_ctx.model = self.svc.model  # always the served name, never the requested one
+                self.svc.request_ctx.key = self.caller.key_id
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
                 with document_sources(self._image_access()):   # a document by URL or path follows the image rules
                     responses = path == "/v1/responses"
