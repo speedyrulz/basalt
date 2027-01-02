@@ -51,7 +51,12 @@ class ServerStarting(EngineStarting):
 
 
 class ModelUnavailable(RuntimeError):
-    """The model's start-up checks failed, so the server never registered it; the message says why (a 503)."""
+    """The model's start-up checks failed, so the server never registered it; the message says why (a 503). `state`: what a
+    named key reads in its place, when the message holds more than it may see."""
+
+    def __init__(self, message: str, state: str | None = None):
+        super().__init__(message)
+        self.state = state or message
 
 
 class ModelBusy(RuntimeError):
@@ -93,7 +98,8 @@ class ServerPaused(RuntimeError):
 
 
 class QueueFull(RuntimeError):
-    """The router's queue holds `max-queue` waiting requests already, so this one is refused (a 429 with Retry-After)."""
+    """The router's queue holds `max-queue` waiting requests already, or open requests hold all the room for
+    stored conversations (serve/api/response_store.py), so this one is refused (a 429 with Retry-After)."""
 
 
 class QueueTimeout(RuntimeError):

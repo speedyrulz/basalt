@@ -72,7 +72,7 @@ class Reloader:
         with self.lock:
             if self.job is not None and self.job.running:
                 raise ModelBusy(f"{self.job.model} is being reloaded already")
-            self.router.may_hold()
+            self.router.may_hold(svc)
             index = next(i for i, slot in enumerate(self.router.registry.slots) if slot.svc is svc)
             change = self.text.reload_of(index, revision)
             if not change.names:

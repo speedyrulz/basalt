@@ -41,7 +41,7 @@ function makeEl(id = "") {
   };
 }
 
-function bootMonitor({ fetchImpl, i18nOverride, bar, phone = false } = {}) {
+function bootMonitor({ fetchImpl, i18nOverride, bar, lock, phone = false } = {}) {
   const els = new Map();
   const getEl = sel => {
     if (!els.has(sel)) els.set(sel, makeEl(sel.startsWith("#") ? sel.slice(1) : ""));
@@ -75,7 +75,7 @@ function bootMonitor({ fetchImpl, i18nOverride, bar, phone = false } = {}) {
     setTimeout: () => 1,
     clearTimeout() {},
     fetch: fetchImpl || (() => new Promise(() => {})),
-    BTLock: { key: () => "k", show() {}, hide() {} },
+    BTLock: { key: () => "k", refusal: async () => null, show() {}, hide() {}, ...lock },
     ...(bar ? { BTBar: bar } : {}),
     BTI18N: i18nOverride ? { ...baseI18n, ...i18nOverride } : baseI18n,
     document: {
@@ -285,6 +285,37 @@ const reqRecord = (id, extra = {}) => ({
     assert.match(m.getEl("#rows").innerHTML, /data-id="new"/);
     assert.doesNotMatch(m.getEl("#rows").innerHTML, /data-id="old"/);
     m.view.stop();
+  }
+
+  // A named key: the list and Clear both hand the refusal to the lock screen, and a refused Clear drops nothing.
+  {
+    const vmLock = { BTI18N: { onChange() {}, t: k => k }, sessionStorage: { getItem: () => "named" } };
+    vm.runInNewContext(web("lock.js") + "\nglobalThis.refusal = BTLock.refusal;", vmLock);
+    const shown = [], sent = [];
+    const no = () => { const r = { ok: false, status: 403, json: async () => ({ error: { code: "admin_key_required", message: "x" } }) }; return { ...r, clone: () => r }; };
+    let named = true;
+    const m = bootMonitor({ lock: { refusal: vmLock.refusal, show: note => shown.push(note) },
+      fetchImpl: async url => { sent.push(url); return named ? no() : okJson(url === "api/monitor" ? { requests: [reqRecord("r1")], capacity: 10, in_flight: 0 } : reqRecord("r1")); } });
+    m.view.start(); await flush();
+    assert.deepEqual([sent, shown], [["api/monitor"], ["keys.locked"]]);
+    named = false; m.view.unlocked(); await flush();
+    assert.match(m.getEl("#rows").innerHTML, /data-id="r1"/);
+    named = true; sent.length = shown.length = 0;
+    m.getEl("#clear").dispatch("click", {}); await flush();
+    assert.deepEqual([sent, shown], [["api/monitor/clear"], ["keys.locked"]]);
+    assert.match(m.getEl("#rows").innerHTML, /data-id="r1"/);
+    m.view.stop();
+  }
+
+  /* ---- a row names a priority other than 0 ---- */
+  {
+    const listData = { requests: [reqRecord("r1", { priority: -1 }), reqRecord("r2", { priority: 0 }), reqRecord("r3")], capacity: 50, in_flight: 0 };
+    const m = bootMonitor({ fetchImpl: async url => okJson(url === "api/monitor" ? listData : listData.requests[0]) });
+    m.view.start();
+    await flush();
+    const rows = m.getEl("#rows").innerHTML;
+    assert.equal(rows.split("priority").length, 2, "only the first row names its priority");
+    assert.ok(rows.split('data-id="r2"')[0].includes("· priority -1"), rows);
   }
 
   /* ---- 1. Bug 2: onKey guards inputs, textareas, selects, contenteditable, topbar, chat drawer, dialogs ---- */

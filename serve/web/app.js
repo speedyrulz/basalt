@@ -177,8 +177,9 @@ function sessionList(t) {
 // Stats: the tokens of the recent requests, the last request with the best since the server started, and the totals
 function drawStats(live, reqs) {
   html($("#p-stats"), `<div class="stats-tab"><div class="rq-side chart">${ctxHistory(reqs)}</div><div class="rq-side fixed">${lastList(reqs, M.best || {})}${cacheList(M.conversation, live)}</div>`
-    + `<div class="rq-side fixed">${sessionList(M.totals)}</div></div>`);
+    + `<div class="rq-side fixed">${sessionList(M.totals)}<button type="button" class="btn q sm dso" data-k="speeds">${esc(BTI18N.t('dailySpeeds.title'))}</button></div></div>`);
 }
+$("#p-stats").addEventListener("click", e => { if (e.target.closest('[data-k="speeds"]')) BTDailySpeeds.open((M && M.engine && M.engine.model) || ""); });
 
 /* ---- Hardware: 1-2 cards get the rich columns, 3-4 the compact ones, 5+ a table; the System column at the right ---- */
 const sbRow = (k, v, u, st) => `<div class="sb-row"><span class="k">${k}</span>${st ? `<span class="st">${st}</span>` : ""}<span class="num">${v}${u ? `<span class="u">${u}</span>` : ""}</span></div>`;
@@ -388,7 +389,7 @@ function draw() {
   if (!none) drawExperts(M, eng, reqs[0], pool ? 0 : Math.max(0, gpus.length - 1));
   drawTabs(live, listed, slots, total, gpus);
   // only the open pane is drawn; the others are drawn when opened
-  if (tab === "req") drawReq(live, listed, total);
+  if (tab === "req") drawReq(live, listed, total, slots);
   else if (tab === "stats") drawStats(live, reqs);
   else if (tab === "slots") drawSlots(slots, slots.map(s => tail((hist.slot_tok_s || [])[s.id])), reqs, total, pool, M.replicas || []);
   else if (tab === "hw") drawHw(M.hardware || {}, M.hardware_static || {}, hist, eng);
@@ -492,20 +493,24 @@ function openSupport() {
 }
 $("#support").onclick = openSupport;
 
-/* ---- a yes or no in the same dialog: `title`, `yes` and `no` are dictionary keys. Resolves to true for yes; no has the focus, and
-   Escape and a click outside mean no ---- */
-function confirm({ title, yes, no }) {
+/* ---- a yes or no in the same dialog: `title`, `yes`, `no` and the optional `note` under the title are dictionary keys, `params` the
+   values in the title and the note. Resolves to true for yes; no has the focus, and Escape and a click outside mean no ---- */
+function confirm({ title, yes, no, note, params }) {
   let d = $("#ask-dlg");
   if (!d) {
     d = document.createElement("dialog"); d.id = "ask-dlg"; d.className = "price ask";
-    d.innerHTML = `<form method="dialog"><div class="price-head"><h3 id="ask-t"></h3></div><div class="price-foot"><span class="grow"></span>`
+    d.innerHTML = `<form method="dialog"><div class="price-head"><h3 id="ask-t"></h3><p id="ask-n"></p></div><div class="price-foot"><span class="grow"></span>`
       + `<button class="price-ghost" value="yes"></button><button class="price-save" value="" autofocus></button></div></form>`;
-    d.setAttribute("aria-labelledby", "ask-t");
+    d.setAttribute("aria-labelledby", "ask-t"); d.setAttribute("aria-describedby", "ask-n");
     document.body.append(d);
     d.onclick = e => { if (e.target === d) d.close(""); };
     d.onkeydown = e => e.stopPropagation();                 // what lies under it does not hear its Escape
   }
-  [["h3", title], [".price-ghost", yes], [".price-save", no]].forEach(([sel, key]) => { d.querySelector(sel).textContent = BTI18N.t(key); });
+  // a value (a file name, a folder) keeps its own direction in a right-to-left sentence
+  const values = Object.fromEntries(Object.entries(params || {}).map(([k, v]) => [k, `\u2068${v}\u2069`]));
+  [["h3", title], ["p", note], [".price-ghost", yes], [".price-save", no]].forEach(([sel, key]) => {
+    d.querySelector(sel).textContent = key ? BTI18N.t(key, values) : ""; });
+  d.querySelector("p").hidden = !note;
   d.returnValue = "";
   d.showModal();
   return new Promise(done => { d.onclose = () => done(d.returnValue === "yes"); });

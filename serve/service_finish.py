@@ -4,7 +4,8 @@ from __future__ import annotations
 import threading
 import time
 
-from serve.service_core import done_line, prompt_tokens_seen, request_timings
+from serve.service_core import big_enough, done_line, prompt_tokens_seen, request_timings
+from serve.totals import new_key_totals
 
 
 _COUNTER_GROUPS = (("drafts_offered", "drafts_accepted"), ("hits", "lookups"), ("offloaded",), ("file_reads",))
@@ -13,7 +14,7 @@ _COUNTER_GROUPS = (("drafts_offered", "drafts_accepted"), ("hits", "lookups"), (
 class ServiceFinish:
     """Service's request accounting: what a request writes to the status, the totals, the history and the log."""
 
-    def _start_request(self, st, rate, par, wait_key, path, ids, max_new, api=None) -> None:
+    def _start_request(self, st, rate, par, wait_key, path, ids, max_new, priority: int, api=None) -> None:
         """The request leaves the queue and the engine starts reading its prompt."""
         with self.status_lock:
             self.status["queued"] -= 1
@@ -24,10 +25,11 @@ class ServiceFinish:
                       window_tokens=None, pass_counts={},
                       max_tokens=max_new, slot=None, reused=None, thread=threading.get_ident(),
                       api=api or ("anthropic" if path == "/v1/messages" else "openai"),
-                      model=getattr(self.request_ctx, "model", None) or self.model)
+                      model=getattr(self.request_ctx, "model", None) or self.model, priority=priority)
             if par:
                 self.live_reqs[id(st)] = (st, rate)
                 self.status.update(st)
+            self.accounting.daily.running.start(id(st))
             self.last_request_at = time.time()
             rate.clear()                    # drop the previous request's samples
 
@@ -92,6 +94,7 @@ class ServiceFinish:
                           flush=True)
                 if raw_ids:
                     print(f"[server] raw: {self.tok.decode(raw_ids)!r}", flush=True)
+            self.accounting.daily.running.end(id(st))
             st["busy"] = False
             st.pop("tail", None)                     # drop the tail once done
             st.pop("tool", None)
@@ -123,9 +126,17 @@ class ServiceFinish:
         seen = prompt_tokens_seen(len(ids), last)   # less than len(ids) when cancelled mid-read
         account = self.accounting
         account.requests_done += 1
+        counts = [account.totals]
+        key_id = getattr(self.request_ctx, "key", "")
+        if key_id:
+            own = account.key_totals.setdefault(key_id, new_key_totals())
+            own["requests"] += 1
+            own["last"] = int(time.time())
+            counts.append(own)
         for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n),
                          ("prompt_ms", last.get("prompt_ms") or 0.0), ("decode_ms", last.get("decode_ms") or 0.0)):
-            account.totals[key] += add
+            for sums in counts:
+                sums[key] += add
         account._save_totals()
         if st.get("slot") is not None:
             self.slot_last[st["slot"]] = {"ctx": seen + n, "offered": last.get("drafts_offered"),
@@ -157,6 +168,11 @@ class ServiceFinish:
             "ttft_s": round(ttft, 2) if ttft is not None else None,
             "draft_len": round(dl, 2) if dl is not None else None})
         self._note_best(self.history[-1])
+        if finish in ("stop", "length"):                # a request that was cut off is no measurement
+            big = big_enough(self.history[-1])
+            account.daily.record(now_done, seen, account.daily.running.beside(id(st)), self.vram_reserve, **{
+                **({"decode": (last["generated"], last["decode_ms"])} if "decode" in big else {}),
+                **({"prefill": (big["prefill"][0], last["prompt_ms"])} if "prefill" in big else {})})
         timings = None
         fresh = getattr(self.engine, "last", None)
         if fresh is not None and fresh is not before:      # a DONE line arrived for this request

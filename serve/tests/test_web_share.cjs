@@ -148,7 +148,7 @@ async function checkStyle() {
   const button = () => ({ dataset: { k: "share" }, isConnected: true, focused: 0, focus() { this.focused++; } }), opener = button(), redrawn = button();
   const ctx = {
     document: { fonts: { load() {} }, createElement: element, body: { append(h) { host = h; }, get children() { return [...page, host]; } },
-      addEventListener() {}, removeEventListener() {}, activeElement: opener, querySelector: q => q === '#top [data-k="share"]' ? redrawn : null },
+      addEventListener() {}, removeEventListener() {}, activeElement: opener, querySelector: q => q === ':is(#top, #p-stats) [data-k="share"]' ? redrawn : null },
     CSS: { escape: x => x }, window: {}, innerWidth: 1200, innerHeight: 900, performance, matchMedia: () => ({ matches: true }),
     BTI18N: { onChange() {}, apply() {}, t: k => k }, addEventListener() {}, removeEventListener() {},
     URL: { createObjectURL: b => "blob:" + b, revokeObjectURL: u => revoked.push(u) },
@@ -193,6 +193,12 @@ async function checkStyle() {
   assert.equal(await noteOf(true), "bench.wallNote");
   await host.querySelector("#sh-copy").onclick();
   assert.equal(host.querySelector("#sh-note").textContent, "topbar.clipboardOff", "no clipboard here");
+  // the caller's own line stands beside it, and is read again when the caller has more to say
+  let said = "";
+  ctx.card.open({ model: "m", bench: { rows: { conv: { tps: 1, n: 1, est: true } } }, said: () => said });
+  said = "compared";
+  ctx.card.redrawNote();
+  assert.equal(host.querySelector("#sh-note").textContent, "bench.wallNote compared");
   ctx.card.close();
 }
 checkStyle().then(checkExport).catch(e => { console.error(e); process.exitCode = 1; });

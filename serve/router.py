@@ -3,7 +3,9 @@
 A swap ends the engine processes of the models that must make room and starts the next model's. A model makes room when
 the newcomer needs one of its cards (two models never share a card), or when the count is full: then the least recently
 used idle one goes. A request holds a turn from before its model is used until its reply ends. Turns follow one rule, so
-mixed traffic cannot starve or thrash:
+mixed traffic of one priority cannot starve or thrash:
+  * A request's `priority` orders the queue, the lower number first; requests of one priority go first come first served.
+    "Queue behind" and "first" below mean in that order.
   * A request for a loaded model goes at once while no waiting request needs that model gone. Once one does, later
     arrivals for it queue behind that request.
   * The first queued request whose model is not loaded decides the next swap. It starts when the models it ends have
@@ -81,6 +83,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
         self.engines = [r for s in self.services for r in self.replicas_for(s)]
         self.primary = {r: s for s, replicas in self.pools.items() for r in replicas}
         self.in_flight = collections.Counter()
+        self.urgent_in_flight = collections.Counter()   # the part of in_flight with a priority below 0
         self.forced_in_flight = collections.Counter()
         self.pool_sessions = collections.defaultdict(collections.OrderedDict)
         self.pool_session_cursors = collections.defaultdict(int)
@@ -99,6 +102,8 @@ class Router(RouterQueue, RouterHold, RouterStatus):
         self.running = 0                                # granted requests that have not left
         self.swap = None                                # the swap under way: {"svc", "from", "victims", "phase", "since"}
         self._unloading = None                          # active service being unloaded; holds its new turns and swaps
+        self._deleting: set = set()                     # services whose pack file is being deleted: no turn may start
+        self._deleted: set = set()                      # services whose pack file is gone: shut until the next start
         self.hold = None                                # the model, or all of them, kept from new requests (serve/router_hold.py)
         self.inside = collections.Counter()             # each model's requests from their first look at it to their end
         self._sleep_control = False                     # reject arrivals during an external ownership transition
@@ -160,14 +165,15 @@ class Router(RouterQueue, RouterHold, RouterStatus):
             out += ([s for s in rest if not self.busy[s]] + [s for s in rest if self.busy[s]])[:over]
         return out
 
-    def _held_back(self, svc) -> bool:
+    def _held_back(self, svc, queue=None) -> bool:
         """Whether turns for `svc` wait rather than go: it is not loaded, being unloaded or swapped out, or the first
-        waiting request for a model not loaded, queued before any of its own, needs it gone. Caller holds the lock."""
+        waiting request for a model not loaded, queued before any of its own, needs it gone. `queue`: the queued turns
+        that count, all by default. Caller holds the lock."""
         if svc not in self.active or self._unloading is svc:
             return True
         if self.swap is not None and svc in self.swap["victims"]:
             return True
-        for turn in self.queue:
+        for turn in self.queue if queue is None else queue:
             if turn.svc is svc:                         # its own waiting request is ahead of any swap
                 return False
             if turn.svc not in self.active:
@@ -224,7 +230,8 @@ class Router(RouterQueue, RouterHold, RouterStatus):
             return
         outcome, slot = self.registry.wait(name, REGISTER_WAIT_S)
         if outcome == FAILED:
-            raise ModelUnavailable(f"{slot.name} did not start: {slot.error}")
+            state = f"{slot.name} did not start"
+            raise ModelUnavailable(f"{state}: {slot.error}", state)
         if outcome == STARTING:
             raise ServerStarting(self.starting_text())
 
@@ -320,22 +327,29 @@ class Router(RouterQueue, RouterHold, RouterStatus):
         return out
 
     def join(self, svc, *, generation: bool = False, session: str | None = None, prefix: str = "",
-             forced: bool = False, after: Turn | None = None) -> Turn:
+             forced: bool = False, priority: int = 0, after: Turn | None = None) -> Turn:
         """Take a turn for a model. Select the generation replica when the turn is granted. `after`: see Turn."""
         svc = base_of(svc)
         key = hashlib.blake2b(session.encode("utf-8", "surrogatepass"), digest_size=16).digest() if (
             session and svc in self.pools) else None
-        turn = Turn(svc, generation=generation, session=key, prefix=prefix, forced=forced, at=self.clock(), after=after)
+        turn = Turn(svc, generation=generation, session=key, prefix=prefix, forced=forced, at=self.clock(),
+                    priority=priority, after=after)
         with self.cv:
+            ahead = self._ahead(turn)
             if self.stopping:
                 turn.state, turn.error = FAILED, EngineDied("the server is stopping")
             elif self.paused:
                 turn.state, turn.error = FAILED, ServerPaused("the server is paused; POST /wake to serve requests again")
             elif self.slept or self._sleep_control:
                 turn.state, turn.error = FAILED, GpuBusy("GPU control is held; POST /wake before using the model")
+            elif svc in self._deleting:
+                turn.state, turn.error = FAILED, ModelUnavailable(f"{svc.model} is being deleted")
+            elif svc in self._deleted:
+                turn.state, turn.error = FAILED, ModelUnavailable(
+                    f"{svc.model} was deleted from the config: restart the server to drop it")
             elif svc not in self.services or (hold := self.held(svc)) is not None and hold.claimed:
                 turn.state, turn.error = FAILED, ServerStarting(f"{svc.model} takes new settings; try again shortly")
-            elif not self._held_back(svc) and not any(t.svc is svc for t in self.queue) and self._has_slot(turn):
+            elif not self._held_back(svc, ahead) and not any(t.svc is svc for t in ahead) and self._has_slot(turn):
                 self._grant(turn)
             else:
                 try:
@@ -343,7 +357,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
                 except QueueFull as e:
                     turn.state, turn.error = FAILED, e
                 else:
-                    self.queue.append(turn)
+                    self._enqueue(turn)
                     self._start_worker()
                     self.cv.notify_all()
         return turn
@@ -356,14 +370,64 @@ class Router(RouterQueue, RouterHold, RouterStatus):
             # a sleep_control that waits for the hold on this model to end lets its load go first
             if self.slept or self._sleep_control and self.held(svc) is None:
                 raise GpuBusy("GPU control is held; POST /wake before loading a model")
+            if base_of(svc) in self._deleting:
+                raise ModelUnavailable(f"{base_of(svc).model} is being deleted")
+            if base_of(svc) in self._deleted:
+                raise ModelUnavailable(f"{base_of(svc).model} was deleted from the config: restart the server to "
+                                       "drop it")
             turn = Turn(svc, holds=False)
             if self.stopping:                           # the worker is gone: nothing would end the wait
                 turn.state, turn.error = FAILED, EngineDied("the server is stopping")
                 return turn
-            self.queue.append(turn)
+            self._enqueue(turn)
             self._start_worker()
             self.cv.notify_all()
             return turn
+
+    def hold_for_delete(self, svc):
+        """Claim `svc` for deleting its pack file: (None, None) when claimed, else (state, runtime name) of the refusal —
+        "loading" or "loaded" for a model that is up (unload it first), "busy" for one swapping, unloading or with a
+        request running or queued. A tombstoned service (finish_delete()) can be claimed again: it is shut already, so
+        a pack downloaded and added back under its alias before the restart can be deleted again. While claimed, join()
+        refuses turns for it and unload() says busy, so nothing can start loading the pack until the caller releases it
+        with release_delete() (the deletion failed) or finish_delete() (it succeeded)."""
+        svc = base_of(svc)
+        with self.cv:
+            replicas = self.replicas_for(svc)
+            if any(r.loading for r in replicas):
+                return "loading", svc.model
+            if any(r.loaded() for r in replicas):
+                return "loaded", svc.model
+            if (self.swap is not None and (self.swap["svc"] is svc or svc in self.swap["victims"])
+                    or self._unloading is svc or self.held(svc) is not None or svc in self._deleting or self.busy[svc]
+                    or any(t.svc is svc for t in self.queue)):
+                return "busy", svc.model
+            self._deleting.add(svc)
+            self.cv.notify_all()
+        return None, None
+
+    def release_delete(self, svc) -> None:
+        """Free `svc` after hold_for_delete() when the deletion did not complete: its turns may come again."""
+        svc = base_of(svc)
+        with self.cv:
+            self._deleting.discard(svc)
+            self.cv.notify_all()
+
+    def finish_delete(self, svc) -> None:
+        """Keep `svc` shut for this process after its pack file was deleted: the config entry is dropped, but the
+        service stays registered until the next start, so requests and loads for it fail with "was deleted" rather
+        than trying to load a file that is gone."""
+        svc = base_of(svc)
+        with self.cv:
+            self._deleting.discard(svc)
+            self._deleted.add(svc)
+            self.cv.notify_all()
+
+    def deleted_names(self) -> set:
+        """The runtime names of the services whose pack was deleted in this process: the config no longer names them,
+        but they stay registered until the next start and refuse every turn and load ("was deleted")."""
+        with self.cv:
+            return {svc.model for svc in self._deleted}
 
     def wait(self, turn: Turn, timeout: float | None) -> bool:
         """Whether `turn` is granted after up to `timeout` seconds; raises the load's error when it failed."""
@@ -403,6 +467,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
                 self.busy[turn.svc] -= 1
                 if turn.generation:
                     self.in_flight[turn.replica] -= 1
+                    self.urgent_in_flight[turn.replica] -= turn.priority < 0
                     if turn.forced:
                         self.forced_in_flight[turn.svc] -= 1
             elif turn.state == WAITING:
@@ -577,7 +642,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
         with self.cv:
             if self.swap is not None and (self.swap["svc"] is svc or svc in self.swap["victims"] and svc in self.active):
                 return "busy"
-            if self._unloading or any(t.svc is svc for t in self.queue):
+            if self._unloading or svc in self._deleting or svc in self._deleted or any(t.svc is svc for t in self.queue):
                 return "busy"
             if svc in self.active:
                 if self.busy[svc] > 0:
@@ -600,14 +665,16 @@ class Router(RouterQueue, RouterHold, RouterStatus):
                 self.prune()
                 if svc in self.cache:
                     with self.cv:
-                        if (self.swap is not None and self.swap["svc"] is svc) or any(t.svc is svc for t in self.queue):
+                        if ((self.swap is not None and self.swap["svc"] is svc) or svc in self._deleting
+                                or svc in self._deleted or any(t.svc is svc for t in self.queue)):
                             return "busy"
                     if idle_for is not None and time.time() - (svc.last_request_at or svc.started_at) < idle_for:
                         return "busy"
                     self._evict(svc, "unloaded" if idle_for is None else f"idle {idle_for:.0f} s")
                     return "unloaded"
         with self.cv:
-            if (self.swap is not None and self.swap["svc"] is svc) or any(t.svc is svc for t in self.queue):
+            if ((self.swap is not None and self.swap["svc"] is svc) or svc in self._deleting
+                    or svc in self._deleted or any(t.svc is svc for t in self.queue)):
                 return "busy"
         return "not loaded"
 

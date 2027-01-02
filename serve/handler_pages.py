@@ -4,15 +4,20 @@ from __future__ import annotations
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from serve.api_keys import KeysChanged
 from serve.api.responses import error_body as responses_error_body
+from serve.bench_history import facts_of, measured, others_ran, setup_hash
 from serve.engine.errors import EngineDied, EngineStuck, GpuBusy, ModelBusy, ServerPaused
 from serve.config_edit import Conflict
 from serve.config_text import NeedsRestart
 from serve.docs_api import INDEX as DOCS_INDEX, DocsError
 from serve.service_core import LOG_FIRST_LINES, LOG_MAX_LINES
 from serve.handler_body import BadBody
+from serve.handler_catalog import CATALOG_ROUTES, catalog_routes
 from serve.security import may_save, on_this_machine, own_page
 from serve.startup import RETRY_AFTER_S
+from serve.totals import totals_with_cost
+from serve.util.console import tagged
 
 
 CONFIG_ROUTES = {
@@ -22,6 +27,12 @@ CONFIG_ROUTES = {
     "/api/config/save": "the config can be changed",
     "/api/config/reload": "a model's changed settings can be taken",
 }
+KEY_ROUTES = {
+    "/api/keys/create": "API keys can be made",
+    "/api/keys/revoke": "API keys can be revoked",
+}
+# The console's JSON POST routes: the config editor's and the model catalog's.
+PAGE_ROUTES = {**CONFIG_ROUTES, **CATALOG_ROUTES}
 CONTROL_BODY_MAX = 64 << 10                 # the body limit for control routes (/load, /unload, /api/pricing, ...)
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
 CAPABILITIES = ["answer_now", "logprobs", "documents"]
@@ -29,7 +40,7 @@ CAPABILITIES = ["answer_now", "logprobs", "documents"]
 
 def page_routes(router, shared):
     """The mixin over make_handler's router and shared."""
-    class PageRoutes:
+    class PageRoutes(catalog_routes(router, shared)):
         """The Handler methods behind the console's own routes and the model lookups."""
 
         def _health(self):
@@ -104,7 +115,7 @@ def page_routes(router, shared):
                 if not router.multi:
                     svc.wait_load()                          # a load in progress is waited for, not refused
             except (GpuBusy, EngineStuck, EngineDied) as e:
-                self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+                self._json(503, {"error": {"type": "server_error", "message": self._reason(e)}})
                 return
             if not svc.loaded() and not getattr(svc.engine, "unloaded", False):
                 self._json(503, {"error": {"message": "the engine is not running"}})
@@ -120,7 +131,7 @@ def page_routes(router, shared):
                      "modalities": {"vision": svc.vision is not None, "video": svc.video_on()},
                      "models_autoload": hasattr(svc.engine, "restart"),
                      "is_sleeping": not svc.loaded(), "chat_template_caps": {**svc.dialect.caps, **svc.effort_caps()}}
-            if getattr(svc.engine, "model_path", None):
+            if getattr(svc.engine, "model_path", None) and not self.caller.key_id:
                 props["model_path"] = svc.engine.model_path
             build = router.build()
             version = build["version"] if build else None
@@ -187,6 +198,41 @@ def page_routes(router, shared):
                     return False
             return True
 
+        def _account(self, req: dict):
+            """The configured model whose figures a control names, else the one shown; None once a 404 is sent. A model
+            change since the page's dialog opened must not redirect an edit to another account."""
+            if "model" not in req:
+                return router.shown()
+            name = req["model"]
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("model: a non-empty model name")
+            router.await_model(name)
+            svc = next((s for s in list(router.services) if s.model == name), None)
+            if svc is None:
+                self._json(404, {"error": {"message": "model not found"}})
+            return svc
+
+        def _history(self, view) -> None:
+            """GET ?model=NAME: what `view` shows of the configured model, or of the one the page shows."""
+            name = parse_qs(urlsplit(self.path).query).get("model", [None])[0]
+            svc = router.shown() if name is None else next((s for s in list(router.services) if s.model == name), None)
+            if svc is None:
+                return self._json(404, {"error": {"message": "model not found"}})
+            self._json(200, {"model": svc.model, **view(svc)})
+
+        def _bench_store(self, req: dict) -> None:
+            """POST /api/bench {model?, rev, took_s, rows}: keep a run the page has just finished. The server adds the time,
+            the build, the setup and whether anything else ran."""
+            result = measured(req)
+            svc = self._account(req)
+            if svc is None:
+                return
+            facts = facts_of(router, svc)
+            self._json(200, {"model": svc.model, **svc.bench.add({
+                "at": int(time.time()), "build": router.build(), "facts": facts,
+                "setup": setup_hash(svc.bench.setup, facts["cards"], svc.vram_reserve),
+                "shared": others_ran(router, result["took_s"]), **result})})
+
         def _logs(self):
             """GET /api/logs?after=<id>&limit=<n>: the newest lines after that id, and the newest id."""
             query = parse_qs(urlsplit(self.path).query)
@@ -226,15 +272,29 @@ def page_routes(router, shared):
             else:
                 self._json(404, responses_error_body(text, "invalid_request_error", "model", "model_not_found"))
 
+        def _models(self) -> list[dict]:
+            """The rows of /v1/models. Why a model failed can name the server's files: a named key gets the state alone."""
+            rows = router.models()
+            if self.caller.key_id:
+                for row in rows:
+                    row["status"].pop("error", None)
+            return rows
+
         def _one_model(self, name: str) -> None:
             """OpenAI's model retrieve (GET /v1/models/{id}): the row the list has for this id, else OpenAI's 404."""
             name = unquote(name).strip("/")
-            row = next((m for m in router.models() if m.get("id") == name), None)
+            row = next((m for m in self._models() if m.get("id") == name), None)
             if row is None:
                 return self._json(404, {"error": {"type": "invalid_request_error", "param": None,
                                                   "message": f"The model '{name}' does not exist",
                                                   "code": "model_not_found"}})
             self._json(200, row)
+
+        def _page_post(self, path: str, req: dict) -> None:
+            """The console's own JSON POST routes: the config editor's and the model catalog's."""
+            if path in CONFIG_ROUTES:
+                return self._config_text(path.rpartition("/")[2], req)
+            self._catalog_post(path, req)
 
         def _salty(self, path: str) -> None:
             """The read-only routes of the console chat's tools: the docs (search, read) and what the server was started with
@@ -347,6 +407,53 @@ def page_routes(router, shared):
             print(f"[server] {done['file']}: edited in the console, the file before is {done['backup']} "
                   "(used after a reload of the model or a restart)", flush=True)
             self._json(200, done)
+
+        def _keys(self) -> None:
+            """GET /api/keys: the named API keys, the revoked ones too, with each one's use of each model since that model's totals
+            began, and why none can be made, if so."""
+            rows = [{**k.shown(), "usage": []} for k in shared.named_keys.keys]
+            for svc in list(router.services):
+                with svc.status_lock:
+                    used, since = {k: dict(v) for k, v in svc.key_totals.items()}, int(svc.totals_since)
+                for row in rows:
+                    if row["id"] in used:
+                        row["usage"].append({"model": svc.model, "since": since, **totals_with_cost(
+                            used[row["id"]], svc.cost_input_per_million, svc.cost_output_per_million,
+                            svc.cost_cache_write_per_million, svc.cost_cache_hit_per_million)})
+            self._json(200, {"keys": rows, "unavailable": self._keys_unavailable()}, {"Cache-Control": "no-store"})
+
+        def _keys_unavailable(self) -> dict | None:
+            """Why no named key can be made, as an error's code and message; None when one can."""
+            if not shared.api_key:
+                return {"code": "no_server_key", "message": "named API keys need the server's own key: start it with --api-key "
+                                                            "or --api-key-file"}
+            if shared.named_keys.path is None:
+                return {"code": "no_keys_file", "message": "there is no file to keep API keys in: start the server with "
+                                                           "--keys-file FILE or a --config file"}
+            return None
+
+        def _keys_change(self, path: str, req: dict) -> None:
+            """POST /api/keys/create {name, priority}: a new named key, in this answer and never again.
+            POST /api/keys/revoke {id}: its next request gets a 401; a reply already running finishes."""
+            create = path == "/api/keys/create"
+            if set(req) - {"priority"} != {"name"} if create else set(req) != {"id"}:
+                raise ValueError('send {"name": NAME}, with "priority": N if its requests have a limit other than 0' if create
+                                 else 'send {"id": ID}')
+            why = self._keys_unavailable()
+            if why:
+                return self._json(409, {"error": why})
+            try:
+                key, secret = (shared.named_keys.create(req["name"], req.get("priority", 0)) if create
+                               else (shared.named_keys.revoke(req["id"]), None))
+            except KeysChanged as e:
+                return self._json(409, {"error": {"message": str(e)}})
+            except OSError as e:
+                return self._json(500, {"error": {"message": "the API keys file can't be written, so nothing changed: "
+                                                             f"{e.strerror or e}"}})
+            if key is None:
+                return self._json(404, {"error": {"message": "no API key has this id"}})
+            print(tagged("keys", f"{'created' if create else 'revoked'} {key.id} {key.name!r}"), flush=True)
+            self._json(200, {**key.shown(), "key": secret} if create else key.shown(), {"Cache-Control": "no-store"})
 
         def _config_reload(self, req: dict) -> None:
             """POST /api/config/reload {model, revision?, wait_s?}: that model takes its changed settings from the file (serve/reload.py);

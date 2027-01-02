@@ -146,6 +146,8 @@ class SplitListeners(unittest.TestCase):
         self.assertEqual(_request(self.api_port, "/api-monitor", "k3y")[0], 404)
         self.assertEqual(_request(self.api_port, "/api/monitor", "k3y")[0], 404)   # the key does not bring them back
         self.assertEqual(_request(self.api_port, "/api/state/stream", "k3y")[0], 404)
+        self.assertEqual(_request(self.api_port, "/model-catalog", "k3y")[0], 404)  # the model page lives on the web port
+        self.assertEqual(_request(self.api_port, "/api/model-catalog", "k3y")[0], 404)
         self.assertEqual(_request(self.api_port, "/status", "k3y")[0], 404)         # it shows the live answer's tail
         self.assertEqual(_request(self.api_port, "/v1/chat/completions", "k3y", "POST",
                                   {"messages": [{"role": "user", "content": "hi"}]})[0], 200)
@@ -161,6 +163,8 @@ class SplitListeners(unittest.TestCase):
         self.assertEqual(_request(self.web_port, "/v1/chat/completions", "k3y", "POST",
                                   {"messages": [{"role": "user", "content": "hi"}]})[0], 404)
         self.assertEqual(_request(self.web_port, "/metrics", "k3y")[0], 404)
+        self.assertEqual(_request(self.web_port, "/model-catalog")[0], 200)         # the model page answers here
+        self.assertEqual(_request(self.web_port, "/api/model-catalog", "k3y")[0], 200)
 
     def test_health_answers_on_both(self):
         self._start("k3y")
@@ -243,6 +247,10 @@ class SplitListeners(unittest.TestCase):
         code, _ = _request(self.web_port, "/api/totals-reset", "k3y", "POST", {}, origin)
         self.assertNotEqual(code, 404)
         self.assertEqual(_request(self.api_port, "/api/totals-reset", "k3y", "POST", {}, origin)[0], 404)
+        self.assertEqual(_request(self.web_port, "/api/bench", "k3y")[0], 200)
+        self.assertEqual(_request(self.api_port, "/api/bench", "k3y")[0], 404)
+        self.assertEqual(_request(self.web_port, "/api/speeds", "k3y")[0], 200)
+        self.assertEqual(_request(self.api_port, "/api/speeds", "k3y")[0], 404)
 
     def test_one_socket_serves_both_without_a_web_port(self):
         self.httpd = serve(_service("k3y"), host="127.0.0.1", port=self.api_port)
