@@ -51,6 +51,23 @@ how many models are checked. A request for a model not checked yet waits for it,
 model whose check fails is left out: it is named in the log and listed as `failed` with the reason, requests for it get a 503 with that
 reason, and the others serve. The server exits with status 2 only when no model passes. The table above says which checks stop a model.
 
+## Settings changed since the start
+
+The config file is read at start only. `GET /v1/status` compares it, as it is on disk now, with what the server runs with:
+
+```json
+"config": { "reload": { "Qwen4": ["kv", "max-context"] }, "restart": ["max-queue"], "invalid": false }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `reload` | each model that runs with other settings than the file gives, loaded or not, with their names: what its own entry, its adapter entries (`ALIAS.KEY`) and `engine` set for it. A model that is not named runs with the file's settings |
+| `restart` | the settings of the whole server that differ, and `models` or `alias` when an entry was added, removed or renamed |
+| `invalid` | the next start would refuse the file or one of its models, by every check that needs no engine: a name or value that is wrong, a model file that is not there; the other two are then empty |
+
+Names only, never a value. A setting the command line wins over is not listed. Both kinds are used at the server's next start: unloading and loading a
+model keeps the settings it was started with. Without a config file, and until the models are checked, there is no `config`.
+
 ## Requests and turns
 
 A request's `model` is the alias or the file's name on every API. A model or adapter alias takes precedence over a matching

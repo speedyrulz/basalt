@@ -15,8 +15,9 @@ the icons: Chat, Share, the cogwheel and the `...` menu.
   place of the power and sleep icons: they share their base model's engine. Each row has a facts line, the context, the cards and an icon
   for image or video input, with the KV type and slots in its tooltip; click the name to copy it. Unload and Sleep are off, with
   the reason, while the model has a request running or queued. With several loaded, the control counts them.
+  A yellow line names the settings the config file has [changed since](#what-waits-for-a-restart) the start.
 - **The cogwheel** opens the [config editor](#the-config-editor). A yellow arrow beside it says that the config file sets something
-  the server did not start with; it goes with the next restart, or when the file is changed back.
+  the server does not run with, or has an error; it goes with the next restart, or when the file is changed back.
 - **`...`:** the server's address, with a copy button, Show Salty (he stands in the [chat](#salty)), and the language, one of the
   console's languages. The choice changes every label, the chat's included, and nothing the model reads.
 - **The API key:** a server started with `api-key` shows a lock screen until the key is pasted; the console keeps it for the
@@ -172,7 +173,7 @@ things stand. The X, Escape or a click outside closes the editor, after a questi
 - **The file changed meanwhile:** an unsaved edit is put on the new file. Where both changed the same lines, you pick which to
   keep. A save never writes over a file you have not seen.
 - **Saving:** the file from before is kept as `basalt_config.prev.json`, by the same rule as [above](#changing-the-config), and the
-  server uses the new one at its next start.
+  server uses the new one at its next start. A save that changes nothing for the running server says so.
 - **Who can edit:** whoever can apply Salty's changes. What Salty can't change, the flags marked `by_hand` in
   `data/flags.toml`, changes only in a browser on the server's own machine: who may use the server, programs, files that get
   written over, debug and diagnostic flags. A browser that may not edit sees the settings without the comments. A value that
@@ -180,6 +181,19 @@ things stand. The X, Escape or a click outside closes the editor, after a questi
 - **On a phone** the editor shows the file and applies Salty's changes; typing needs a wider screen.
 
 The page calls `POST /api/config/read`, `check`, `merge` and `save`, all only from the server's own page.
+
+### What waits for a restart
+
+After a change, saved here or made on disk, the editor lists under the file each model that runs with other settings than the
+file gives, and which ones, by name. `Whole server` holds the settings no single model has: those of `server`, and `models` or
+`alias` when a model was added, removed or renamed. An adapter entry's settings stand with its base model as `ALIAS.KEY`.
+
+- **Not listed:** comments, the order of keys, and a setting the command line or the model's own entry wins over.
+- **A new `engine` flag** is listed for every model, also for one that does not have it: the engine says so at the next start only.
+- **A file with an error**, one the next start would refuse, is reported as that, with no list. A model file that is not there counts.
+
+The arrow and the yellow line show only in a browser that may edit the config; [`GET /v1/status`](configuration/models.md#settings-changed-since-the-start)
+gives the same names to every client that may call it.
 
 ## Benchmark
 
