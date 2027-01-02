@@ -38,8 +38,8 @@ class Hold:
 class RouterHold:
     """Router's holds; Router supplies the lock, the queue and the services."""
 
-    def may_hold(self) -> None:
-        """Raise why no model can be held now."""
+    def may_hold(self, svc=None) -> None:
+        """Raise why `svc`, or any model for None, cannot be held now."""
         if self.stopping:
             raise EngineDied("the server is stopping")
         if self.paused:
@@ -48,12 +48,12 @@ class RouterHold:
             raise GpuBusy("GPU control is held; POST /wake first")
         if self.hold is not None:
             raise ModelBusy(self.hold.why)
-        if base_of(svc) in self._deleting | self._deleted:
+        if svc is not None and base_of(svc) in self._deleting | self._deleted:
             raise ModelBusy(f"{svc.model}'s pack was deleted, or is being deleted")
 
     def hold_model(self, svc, owner: str, reason: str) -> Hold:
         with self.cv:
-            self.may_hold()
+            self.may_hold(svc)
             self.hold = Hold(base_of(svc), owner, reason)
             return self.hold
 
