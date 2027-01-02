@@ -27,6 +27,8 @@ on, and a reply already running finishes.
 
 - **Allowed:** chat completions, completions, messages, token counting, responses, the tokenizer and Kobold routes, the model list,
   `/props` (without the model file's path) and `/v1/answer_now`.
+- **Without the reason:** when a model did not start or load, or its engine stopped, a named key reads only that in the model list and in
+  the 503. The reason can name files on the server: it is in the answers to the server's own key and in the server window.
 - **Refused:** everything else, with a 403 and the code `admin_key_required`: the console and its data, logs, `/metrics`, `/slots`,
   the config, loading and unloading, the keys.
 

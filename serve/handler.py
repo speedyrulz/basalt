@@ -15,7 +15,7 @@ from serve.api.responses import error_body as responses_error_body
 from serve import web_files
 from serve.api.documents import sources as document_sources
 from serve.config import _num
-from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
+from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStartError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
 from serve.security import (frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
                             peer_of, remote_reason)
@@ -367,9 +367,20 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self.end_headers()
             self.wfile.write(body)
 
+        def _reason(self, e) -> str:
+            """Why no model can answer, as this caller may read it: the full text can name the server's files and programs, so a
+            named key gets the state alone."""
+            if not self.caller.key_id:
+                return str(e)
+            if isinstance(e, ModelUnavailable):
+                return e.state
+            if isinstance(e, (EngineStartError, GpuBusy)):
+                return "the model did not load"
+            return "the engine stopped" if isinstance(e, EngineDied) else str(e)
+
         def _died(self, e) -> str:
             """An engine error's message; the restart hint applies while the server runs."""
-            return str(e) if router.stopping else f"{e}; the next request restarts it"
+            return self._reason(e) if router.stopping else f"{self._reason(e)}; the next request restarts it"
 
         def _drain_body(self) -> None:
             """Read and drop a body this route will not read, up to the control-body cap: a connection closed
@@ -526,7 +537,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self._json(200, {"result": "KoboldCpp", "version": "1.122.1-basalt-raw"})
             elif path in ("/v1/models", "/models"):
                 if self._authorized():
-                    models = router.models()
+                    models = self._models()
                     # "data" is the OpenAI list shape; "models" is what newer Codex builds decode
                     self._json(200, {"object": "list", "data": models, "models": models})
             elif path.startswith("/v1/models/") or path.startswith("/models/"):
@@ -856,7 +867,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             except (QueueFull, QueueTimeout) as e:
                 self._queue_refused(e)
             except (GpuBusy, EngineStarting, ModelUnavailable) as e:
-                self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+                self._json(503, {"error": {"type": "server_error", "message": self._reason(e)}})
             except EngineDied as e:                          # before the answer started
                 self._json(503, {"error": {"type": "server_error", "message": self._died(e)}})
             except EngineStuck as e:                         # the engine could not be ended

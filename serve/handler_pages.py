@@ -103,7 +103,7 @@ def page_routes(router, shared):
                 if not router.multi:
                     svc.wait_load()                          # a load in progress is waited for, not refused
             except (GpuBusy, EngineStuck, EngineDied) as e:
-                self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+                self._json(503, {"error": {"type": "server_error", "message": self._reason(e)}})
                 return
             if not svc.loaded() and not getattr(svc.engine, "unloaded", False):
                 self._json(503, {"error": {"message": "the engine is not running"}})
@@ -225,10 +225,18 @@ def page_routes(router, shared):
             else:
                 self._json(404, responses_error_body(text, "invalid_request_error", "model", "model_not_found"))
 
+        def _models(self) -> list[dict]:
+            """The rows of /v1/models. Why a model failed can name the server's files: a named key gets the state alone."""
+            rows = router.models()
+            if self.caller.key_id:
+                for row in rows:
+                    row["status"].pop("error", None)
+            return rows
+
         def _one_model(self, name: str) -> None:
             """OpenAI's model retrieve (GET /v1/models/{id}): the row the list has for this id, else OpenAI's 404."""
             name = unquote(name).strip("/")
-            row = next((m for m in router.models() if m.get("id") == name), None)
+            row = next((m for m in self._models() if m.get("id") == name), None)
             if row is None:
                 return self._json(404, {"error": {"type": "invalid_request_error", "param": None,
                                                   "message": f"The model '{name}' does not exist",

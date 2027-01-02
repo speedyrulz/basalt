@@ -16,11 +16,12 @@ from unittest import mock
 
 from serve.api_keys import ACTIVE_MAX, Caller, KeysChanged, NamedKeys, keys_path_of, scoped
 from serve.config import build_parser, load_config_file
+from serve.engine.errors import EngineDied, EngineStartError, GpuBusy
 from serve.frontend import ChatTemplate
 from serve.handler import serve
 from serve.live import AnswerNowRefused, LiveRequests
 from serve.service import Service
-from serve.tests import test_answer_now, test_image_sources
+from serve.tests import test_answer_now, test_image_sources, test_startup
 from serve.tests.support import free_port
 from serve.tests.test_answer_now import SlowThinker
 from serve.tests.test_image_ids import Vision
@@ -299,6 +300,82 @@ class Isolation(TwoKeys):
             self.assertEqual(code, 409)
             self.assertIn(why, got["error"]["message"])
             self.assertEqual(self.request("/api/keys", None, self.admin)[2], {"keys": [], "unavailable": got["error"]["message"]})
+
+
+WHY = "/home/someone/packs/m.totals.json is no totals file"
+GENERATE = {CHAT: {"messages": [{"role": "user", "content": "hi"}]}, "/v1/messages": {"messages": [{"role": "user", "content": "hi"}]},
+            "/v1/responses": {"input": "hi"}, "/v1/completions": {"prompt": "hi"}}
+
+
+class FailedStart(test_startup.Up):
+    """Why a model did not start can name the server's files: the server's own key reads it, a named key that it failed."""
+    def test_a_named_key_reads_that_it_failed_and_not_why(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        shared = self.router.shared
+        shared.api_key, shared.named_keys = "admin", NamedKeys(str(Path(tmp.name) / "k.json"))
+        named = {"Authorization": "Bearer " + shared.named_keys.create("laptop")[1]}
+        self.registry.slots[0].adapted.append("Alpha-tuned")
+        self.registry.failed(0, WHY)
+        self.register(1, "Beta")
+        self.registry.finish()
+        for who, status, message in ((named, {"value": "failed"}, "Alpha did not start"),
+                                     ({"Authorization": "Bearer admin"}, {"value": "failed", "error": WHY}, f"Alpha did not start: {WHY}")):
+            for path in ("/v1/models", "/models"):
+                body = self.call("GET", path, headers=who)[1]
+                for rows in (body["data"], body["models"]):
+                    self.assertEqual([r["status"] for r in rows], [status, status, {"value": "loaded"}])
+            self.assertEqual(self.call("GET", "/v1/models/Alpha", headers=who)[1]["status"], status)
+            for path, body in GENERATE.items():
+                with self.subTest(path=path, message=message):
+                    code, got, _ = self.call("POST", path, {"model": "Alpha", "max_tokens": 8, **body}, who)
+                    self.assertEqual((code, got["error"]["message"]), (503, message))
+
+
+class FailedLoad(TwoKeys):
+    """The same for a model that started and then can't be loaded, or whose engine ends."""
+    def answers(self, who, stream=False):
+        for path, body in GENERATE.items():
+            if stream and path == "/v1/completions":         # its stream is another route
+                continue
+            code, _, got = self.request(path, {"model": "basalt", "max_tokens": 64, "stream": stream, **body}, who)
+            yield path, code, got if isinstance(got, str) else json.dumps(got)
+
+    def test_a_load_that_fails(self):
+        for error, kept in ((EngineStartError(WHY), "the model did not load"), (GpuBusy(WHY), "the model did not load"),
+                            (EngineDied(WHY), "the engine stopped")):
+            with mock.patch.object(self.svc, "loaded", lambda: False), mock.patch.object(self.svc, "ensure_loaded", side_effect=error):
+                for who, text, hidden in ((self.ann, kept, WHY), (self.admin, WHY, None)):
+                    for path, code, got in self.answers(who):
+                        with self.subTest(path=path, error=type(error).__name__, text=text):
+                            self.assertEqual(code, 503, got)
+                            self.assertIn(text, got)
+                            self.assertNotIn(hidden or "no such text", got)
+
+    def test_its_row_in_the_model_list(self):
+        router = self.httpd.router
+        router.errors[id(self.svc)] = WHY
+        with mock.patch.object(self.svc, "loaded", lambda: False):
+            self.assertEqual(self.request("/v1/models/basalt", None, self.ann)[2]["status"], {"value": "failed"})
+            self.assertEqual(self.request("/v1/models/basalt", None, self.admin)[2]["status"], {"value": "failed", "error": WHY})
+
+    def test_props_of_a_load_that_fails(self):
+        with mock.patch.object(self.svc, "wait_load", side_effect=EngineStartError(WHY)):
+            for who, text in ((self.ann, "the model did not load"), (self.admin, WHY)):
+                code, _, got = self.request("/props", None, who)
+                self.assertEqual((code, got["error"]["message"]), (503, text))
+
+    def test_an_engine_that_ends_while_it_answers(self):
+        def dies(*args, **kw):
+            yield from self.tok.encode("Thinking")
+            raise EngineDied(WHY)
+        with mock.patch.object(self.engine, "generate", dies):
+            for stream in (False, True):
+                for who, text, hidden in ((self.ann, "the engine stopped; the next request restarts it", WHY), (self.admin, WHY, None)):
+                    for path, _, got in self.answers(who, stream):
+                        with self.subTest(path=path, stream=stream, text=text):
+                            self.assertIn(text, got)
+                            self.assertNotIn(hidden or "no such text", got)
 
 
 class LiveByOwner(unittest.TestCase):
