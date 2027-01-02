@@ -12,7 +12,7 @@ class UIState:
         self.clients = threading.BoundedSemaphore(8)
         self.version = 0
         self.frame = None
-        self.edit_frame = None                          # the same for a client that may edit the config: with config_restart
+        self.edit_frame = None                          # the same for a client that may edit the config: with config_changes
         self.worker = None
 
     def start(self):
@@ -47,7 +47,8 @@ class UIState:
                         else self.router.starting_frame()
                     pack = lambda d: b"event: state\ndata: " + json.dumps(d, ensure_ascii=False).encode() + b"\n\n"
                     frame, config = pack(data), getattr(getattr(self.router, "shared", None), "config_text", None)
-                    edit_frame = pack({**data, "config_restart": True}) if config is not None and config.pending() else frame
+                    changes = config.pending() if config is not None else None
+                    edit_frame = pack({**data, "config_changes": changes}) if changes else frame
                     with self.cv:
                         self.frame, self.edit_frame = frame, edit_frame
                         self.version += 1
@@ -71,7 +72,7 @@ class UIState:
 
 
 def stream_state(handler, state, edits: bool = False):
-    """`edits`: this client may change the config file, and hears that it waits for a restart."""
+    """`edits`: this client may change the config file, and hears what of it is not in use yet."""
     if not state.clients.acquire(blocking=False):
         handler._json(503, {"error": {"message": "Too many UI streams (maximum 8)"}})
         return

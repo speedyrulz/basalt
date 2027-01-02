@@ -30,7 +30,7 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
-from serve import ROOT, service  # noqa: E402
+from serve import ROOT, model_catalog, service  # noqa: E402
 from serve.api_keys import NamedKeys, keys_path_of  # noqa: E402
 from serve.api.response_store import ResponseStore  # noqa: E402
 from serve.config import (build_parser,  # noqa: E402
@@ -451,14 +451,13 @@ def main() -> int:
     shared.image_sources = image_sources
     shared.settings_view = settings_view(a.config, sys.argv[1:])
     shared.build = engine_build_of(engine_bin) if engine_bin else None   # the console shows it before any model loads
+    model_catalog.attach(shared, a.config)              # the models page's start: --config entries and pack folder
     used_argv = settings[0][1]
     if any(x == "--api-key" and i + 1 < len(used_argv) and not used_argv[i + 1].strip() or x.strip() == "--api-key="
            for i, x in enumerate(used_argv)):
         # an empty key would silently disable authentication
         print("[server] error: --api-key is empty (give a key, or leave it out)", file=sys.stderr)
         return 2
-    if a.max_payload_mib < 1:
-        fail(f"--max-payload-mib {a.max_payload_mib} must be at least 1")
     shared.max_payload = a.max_payload_mib << 20
     if a.responses_store_mib < 0:
         fail(f"--responses-store-mib {a.responses_store_mib} must be at least 0 (off)")
@@ -526,9 +525,11 @@ def main() -> int:
                                f"url-hosts={','.join(a.image_url_host) or '-'} "
                                f"dirs={','.join(image_sources.dirs) or '-'}"), flush=True)
     registry = Registry([(m.alias, Path(m.model).name if m.model else "basalt",
-                          configured_max_context(cli_engine, file_engine), [e.alias for e, _ in m.adapters])
+                          configured_max_context(cli_engine, file_engine), [e.alias for e, _ in m.adapters],
+                          os.path.abspath(m.model) if m.model else "")
                          for m, _, file_engine, cli_engine in settings])
-    shared.config_editor = ConfigEditor(a.config, sys.argv[1:], engine_bin, lambda: [(s.name, s.file) for s in registry.slots],
+    shared.config_editor = ConfigEditor(a.config, sys.argv[1:], engine_bin,
+                                        lambda: [(s.name, s.file, s.pack_path) for s in registry.slots],
                                         cards=list if a.mock_engine else machine_cards)
     shared.config_text = ConfigText(shared.config_editor)
     from serve.engine import modelfile
@@ -587,6 +588,7 @@ def main() -> int:
             checked = model_settings(ap, sys.argv[1:], refused)
         except ValueError as e:
             return give_up(f"--config: {e}")
+        shared.config_text.runs(checked)
         try:
             known = engine_flags_of(engine_bin) if engine_bin else None
         except ValueError as e:
@@ -608,6 +610,7 @@ def main() -> int:
         line, shared_sleep = shared_line(shared_items, [checked[i][0].idle_sleep for i in ok])
         if line:
             print(tagged("engine", line), flush=True)
+        from serve.bench_history import BenchHistory, bench_path_of, setup_of
         from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
@@ -654,6 +657,8 @@ def main() -> int:
                         print(tagged("totals", f"reset {s.model}, previous saved to {prev}"), flush=True)
                 s.totals_path = tp
                 s.load_totals(pricing_cli)
+            # the words as written: `checked` leaves out what this engine refuses, which another build may take
+            s.bench = BenchHistory(bench_path_of(tp), setup_of(m, settings[i][2] + settings[i][3]))
             for replica in replicas:
                 replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))
                 replica.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)

@@ -31,7 +31,7 @@ from serve.util.console import tagged
 from serve.util.ui_state import stream_state
 from serve.handler_body import HTTP_HEAD_S, BadBody, _json_object, body_reading
 from serve.handler_chat import ChatRoutes, json_bytes
-from serve.handler_pages import CONFIG_ROUTES, CONTROL_BODY_MAX, KEY_ROUTES, page_routes
+from serve.handler_pages import CONTROL_BODY_MAX, KEY_ROUTES, PAGE_ROUTES, page_routes
 from serve.handler_raw import RawRoutes, stream_request
 from serve.handler_server import Server, _server, listen_socket, serve_http
 from serve.api.openapi import docs_page, spec as openapi_spec
@@ -467,13 +467,13 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if path in ("/docs", "/redoc"):
                 return self._html(docs_page(path).encode())
             asked, mark, query = self.path.partition("?")
-            if path == "/api-monitor" and asked.endswith("/"):  # the page's own files are named beside it, not under it
+            if path in ("/api-monitor", "/model-catalog") and asked.endswith("/"):  # the page's own files are named beside it, not under it
                 self.send_response(307)
                 up = len(asked) - len(asked.rstrip("/"))
-                self.send_header("Location", "../" * up + "api-monitor" + mark + query)     # relative: a proxy may add a prefix
+                self.send_header("Location", "../" * up + path[1:] + mark + query)     # relative: a proxy may add a prefix
                 self.send_header("Content-Length", "0")
                 return self.end_headers()
-            if path in ("", "/api-monitor"):                # one shell serves both views; it is inert without the data, so it needs no key
+            if path in ("", "/api-monitor", "/model-catalog"):  # one shell serves every view; it is inert without the data, so it needs no key
                 asset = web_files.page(api_script)          # api_script: split ports, before any script, where the client APIs are
                 if asset is None:
                     return self._json(404, {"error": {"message": "not found"}})
@@ -488,6 +488,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if rid is not None and data is None:
                     return self._json(404, {"error": {"message": "request not found"}})
                 return self._json(200, data)
+            if path in ("/api/model-catalog", "/api/model-catalog/downloads"):
+                return self._catalog_get(path)
             if path == "/metrics":
                 if self._authorized():
                     qs = parse_qs(urlsplit(self.path).query)
@@ -519,6 +521,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             elif path in ("/api/docs/search", "/api/docs/read", "/api/salty/config"):
                 if self._authorized():
                     self._salty(path)
+            elif path == "/api/bench":
+                if self._authorized():
+                    self._bench_runs()
             elif path == "/api/keys":
                 if self._authorized():
                     self._keys()
@@ -637,8 +642,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     req, stream_lines = _json_object(self._body(body_limit) or b"{}"), None
                 if path in ("/api/salty/propose", "/api/salty/save"):
                     return self._salty_change(path, req)
-                if path in CONFIG_ROUTES:
-                    return self._config_text(path.rpartition("/")[2], req)
+                if path in PAGE_ROUTES:
+                    return self._page_post(path, req)
+                if path == "/api/bench":
+                    return self._bench_store(req)
                 if path in KEY_ROUTES:
                     return self._keys_change(path, req)
                 if path in ("/sleep", "/wake"):
@@ -713,18 +720,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(200, {"status": result, **target.v1_status(), "engine": build["version"] if build else None})
                     return
                 if path in ("/api/pricing", "/api/totals-reset"):
-                    # A model change since the dialog opened must not redirect an edit to another account.
-                    if "model" in req:
-                        name = req["model"]
-                        if not isinstance(name, str) or not name.strip():
-                            raise ValueError("model: a non-empty model name")
-                        router.await_model(name)
-                        shown = next((s for s in list(router.services) if s.model == name), None)
-                        if shown is None:
-                            self._json(404, {"error": {"message": "model not found"}})
-                            return
-                    else:
-                        shown = router.shown()
+                    shown = self._account(req)
+                    if shown is None:
+                        return
                 if path == "/api/pricing":
                     updates: dict[str, float | None] = {}
                     for field in ("cost_input_per_million", "cost_output_per_million",

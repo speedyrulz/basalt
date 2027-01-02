@@ -23,11 +23,19 @@ def new_totals() -> dict:
     return {"prompt": 0, "reused": 0, "written": 0, "prompt_ms": 0.0, "decode_ms": 0.0}
 
 
+def new_key_totals() -> dict:
+    """What one named API key used of a model, before its first request. `last`: when its latest one ended, 0 before."""
+    return {"requests": 0, **new_totals(), "last": 0}
+
+
 def key_totals_saved(saved: dict) -> dict[str, dict]:
     """The counts per named API key of a saved file, under each key's id; what is not a finite number counts as none."""
-    rows = saved.get("keys")
-    return {key: totals_add_saved({"requests": 0, **new_totals()}, {k: v for k, v in row.items() if k in TOTALS_KEYS})
-            for key, row in (rows.items() if isinstance(rows, dict) else ()) if isinstance(row, dict)}
+    rows, out = saved.get("keys"), {}
+    for key, row in rows.items() if isinstance(rows, dict) else ():
+        if isinstance(row, dict):
+            out[key] = totals_add_saved(new_key_totals(), {k: v for k, v in row.items() if k in TOTALS_KEYS})
+            out[key]["last"] = int(row["last"]) if _finite_number(row.get("last")) else 0
+    return out
 
 
 def totals_path_of(given: str, config: str | None) -> str | None:
