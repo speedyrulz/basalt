@@ -12,7 +12,7 @@ from pathlib import Path
 
 from serve.adapted import base_of
 from serve.config_edit import served_matches
-from serve.security import may_save
+from serve.security import may_save, may_store
 
 CATALOG_ROUTES = {
     "/api/model-catalog/download/check": "a pack's size can be looked up",
@@ -421,9 +421,9 @@ def catalog_routes(router, shared):
             return answer
 
         def _catalog_post(self, path: str, req: dict) -> bool:
-            """The models page's POST routes; False when no such route exists. Every one of them writes to disk, so
-            they take the config's saving policy: the page's own Origin, and — without an API key — a browser on the
-            server's own machine or its private network."""
+            """The models page's POST routes; False when no such route exists. Adding a pack to the config takes the config's
+            saving policy. The others fill the disk, delete packs or move the folder both happen in, so without an API
+            key they are for a browser on the server's own machine alone."""
             routes = {"/api/model-catalog/download/check": self._catalog_check,
                       "/api/model-catalog/download": self._catalog_download, "/api/model-catalog/dir": self._catalog_dir,
                       "/api/model-catalog/download/cancel": self._catalog_cancel,
@@ -434,11 +434,15 @@ def catalog_routes(router, shared):
             action = routes.get(path)
             if action is None:
                 return False
-            if not may_save(self.client_address, self.headers, shared.api_key, shared.host_names):
-                return self._json(403, {"error": {"message": "the models page's folder, downloads and packs can be "
-                                                             "changed only from the server's own page, and without an "
-                                                             "API key only from a browser on the server's own machine "
-                                                             "or its private network"}})
+            config = path == "/api/model-catalog/config"
+            allowed = (may_save(self.client_address, self.headers, shared.api_key, shared.host_names) if config
+                       else may_store(self.client_address, self.headers, shared.api_key))
+            if not allowed:
+                what, where = (("a pack can be added to the config", "on the server's own machine or its private network")
+                               if config else ("packs can be downloaded and deleted and the model folder changed",
+                                               "on the server's own machine"))
+                return self._json(403, {"error": {"message": f"{what} only from the server's own page, and without an API key "
+                                                             f"only in a browser {where}"}})
             action(req)
             return True
 

@@ -215,6 +215,9 @@ its row.
   first.
 - **Model folder:** where downloads go, by default the folder of the first pack in the config. The page keeps the choice in
   `serve-settings.json` beside the config.
+- **Who can do it:** downloading, deleting and changing the folder work only from the server's own page: with an
+  [API key](configuration/index.md#server), for whoever has the key; without one, only in a browser on the server's own machine.
+  Others on the private network can see the page and, as with other config changes, add a pack to the config.
 
 The page calls `POST /api/model-catalog/download/check` (`model`), which answers with the `revision` that
 `POST /api/model-catalog/download` (`model`, `revision`) needs, and `POST /api/model-catalog/delete` (`path`, and the file's name as `confirm`).

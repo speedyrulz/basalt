@@ -1,5 +1,5 @@
 """What a pack download checks before it starts and before its file counts as a pack: the hash, the space, the folder it
-stays in and the one process that writes it."""
+stays in, the one process that writes it, and who may ask for it."""
 from __future__ import annotations
 
 import contextlib
@@ -294,10 +294,45 @@ class TwoProcesses(Origin):
             self.assertTrue((self.folder / "Range-Model.basalt.part").exists())
 
 
-class Routes(unittest.TestCase):
-    """What the routes ask for before they start or delete."""
+class Access(unittest.TestCase):
+    """Who may fill the disk, delete a pack and move the folder: stricter than saving the config."""
     setUp, start, post, from_lan, LAN = (getattr(salty.Changes, name) for name in
                                           ("setUp", "start", "post", "from_lan", "LAN"))
+    STORE = [("/api/model-catalog/download/check", {"model": "none"}, 404),
+             ("/api/model-catalog/download", {"model": "none", "revision": REVISION}, 404),
+             ("/api/model-catalog/download/pause", {"model": "none"}, 409),
+             ("/api/model-catalog/download/resume", {"model": "none"}, 409),
+             ("/api/model-catalog/download/cancel", {"model": "none"}, 409),
+             ("/api/model-catalog/dir", {"dir": "relative"}, 400),
+             ("/api/model-catalog/delete", {"path": "/none/a.basalt", "confirm": "a.basalt"}, 404)]
+
+    def each(self, want, **kw):
+        for path, body, allowed in self.STORE:
+            with self.subTest(path=path, **kw):
+                status, got = self.post(path, body, **kw)
+                self.assertEqual(status, allowed if want is None else want, got)
+
+    def test_without_a_key_only_this_machine(self):
+        self.start()
+        self.each(None)
+        self.each(403, **self.from_lan())
+        self.each(403, **self.from_lan("8.8.8.8"))
+        self.each(403, X_Forwarded_For="127.0.0.1")
+        self.each(403, Host="evil.example", Origin="http://evil.example")
+        status, got = self.post("/api/model-catalog/config", {"path": "/none/a.basalt"}, **self.from_lan())
+        self.assertEqual(status, 404, got)             # adding to the config is a config save, which a private network may do
+
+    def test_with_a_key_whoever_has_it(self):
+        self.start(api_key="k")
+        self.each(401)
+        self.each(401, Authorization="Bearer wrong", **self.from_lan())
+        self.each(None, Authorization="Bearer k", **self.from_lan())
+
+    def test_only_the_servers_own_page(self):
+        self.start(api_key="k", cors_origins=["*"], trusted_origins=["http://nas.lan"])
+        for origin in ("http://nas.lan", "https://evil.example", "null"):
+            self.each(403, Authorization="Bearer k", Origin=origin)
+        self.each(403, Authorization="Bearer k", drop=("Origin",))
 
     def test_a_delete_names_its_file(self):
         self.start()

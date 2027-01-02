@@ -91,7 +91,9 @@ tier. A pack is read where it lies, so the packs go on `/models` and the config 
 (`/models/<pack>.basalt`); paths in the config are relative to the config file. The entrypoint is
 `basalt serve --config /data/basalt_config.json --host 0.0.0.0` and arguments after the image name follow it (`--api-key KEY`).
 In `-p 127.0.0.1:8080:8080`, the first port is local to the host and the second must match `server.port` (default 8080).
-GPU indices refer to the cards visible inside the container.
+GPU indices refer to the cards visible inside the container. To download packs from the [Models page](console.md#the-models-page),
+mount `/models` without `:ro`, writable by uid 1000, and set an API key: a browser outside the container is not on the server's
+own machine.
 
 The server runs as `basalt` (uid and gid 1000), which owns `/data` and nothing else, and writes only to `/data` and `/tmp`, so the
 image runs with a read-only root. `/data` has to be writable by uid 1000 in the container, a folder Docker created or an older
