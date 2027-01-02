@@ -164,16 +164,28 @@ for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) 
 }
 
 // a control reached by keyboard shows the page's outline: no stylesheet takes it away
-for (const f of ["app.css", "rtl.css", "config.css"]) {
+for (const f of ["app.css", "monitor_share.css", "chat_bench.css", "buddy.css", "rtl.css", "config.css"]) {
   const bare = web(f).replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]*:focus-visible[^{}]*\{[^}]*outline:\s*(none|0)[^}]*\}/g);
   assert.equal(bare, null, f);
 }
 
 // what a request open on a phone covers comes back for the lock screen, which shows the top bar above its panel
 {
-  const rules = web("app.css").match(/^.*\.mon-read\.open\).*\.top.*visibility: hidden.*$/gm);
+  const rules = web("monitor_share.css").match(/^.*\.mon-read\.open\).*\.top.*visibility: hidden.*$/gm);
   assert.equal(rules.length, 1);
   assert.match(rules[0], /body:not\(\.locked\):has\(/);
+}
+
+// A direct view switch leaves the URL alone. Navigation updates it even within the same view.
+{
+  const t = boot("/proxy/"), shell = t.ctx.BTShell;
+  assert.equal(shell.current(), "console");
+  shell.show("requests", false);
+  assert.equal(t.loc.pathname, "/proxy/");
+  assert.equal(shell.current(), "requests");
+  shell.go("requests", "http://h/proxy/api-monitor");
+  assert.equal(t.loc.pathname, "/proxy/api-monitor");
+  assert.equal(t.n.requests.start, 1);
 }
 
 console.log("Web shell: passed");

@@ -93,7 +93,9 @@ struct Trie {
 
 // thrown when the pattern is a valid regex with no grammar equivalent
 struct unsupported_pattern : public std::runtime_error {
-    using std::runtime_error::runtime_error;
+    const char* category;
+    explicit unsupported_pattern(const std::string& msg, const char* cat = "unsupported syntax")
+        : std::runtime_error(msg), category(cat) {}
 };
 
 // thrown when the pattern is not a valid regex
@@ -159,7 +161,7 @@ struct SchemaConverter::Impl {
     std::vector<std::pair<const SchemaNode*, std::string>> queued_refs;   // named, their rules still to write
     int depth = 0;
     std::vector<std::string> errors;
-    bool skipped_pattern = false;
+    std::set<std::string_view> skipped_pattern_reasons;
     size_t max_permute = 1;
     std::vector<uint32_t> excl_tag_pts;
     std::string excl_string_rule, excl_string1_rule, excl_object_rule, excl_array_rule, excl_value_rule;

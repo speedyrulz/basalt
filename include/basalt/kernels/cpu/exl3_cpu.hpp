@@ -155,6 +155,8 @@ inline int stq_pair_window(int type) noexcept {
 inline size_t stq_pair_matrix_bytes(int type, int64_t n_in, int64_t n_out) noexcept {
     return (size_t) (n_in * n_out * stq_pair_n(type) / 128);
 }
+/// The six fp16 vectors of a PAIR1 blob: the same layout as EXL3's.
+inline size_t stq_pair_vec_bytes(int64_t n_embd, int64_t n_ff) noexcept { return exl3_vec_bytes(n_embd, n_ff); }
 
 /// One row of the PAIR1 codebook: the constants of a rate n, scale always 4096.
 struct StqPair {
