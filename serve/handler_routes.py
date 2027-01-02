@@ -51,7 +51,9 @@ def named_key_may(method: str, path: str) -> bool:
     if unimplemented_family(path) is not None:              # refused as such for every caller
         return True
     if method == "GET":
-        return path in NAMED_KEY_GETS or path.startswith(("/v1/models/", "/models/"))
+        return path in NAMED_KEY_GETS or path.startswith(("/v1/models/", "/models/", "/v1/responses/"))
+    if method == "DELETE":
+        return path.startswith("/v1/responses/")            # its own stored replies
     return method == "POST" and path in NAMED_KEY_POSTS
 
 

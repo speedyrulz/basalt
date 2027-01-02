@@ -1,8 +1,10 @@
 """Stored responses over HTTP: previous_response_id, store, GET and DELETE, each caller's own, with every API key and origin check."""
 import http.client
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -12,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.api.response_store import ResponseStore
+from serve.api_keys import NamedKeys
 from serve.engine.errors import EngineDied
 from serve.engine.mock import MockEngine
 from serve.handler import serve
@@ -245,6 +248,62 @@ class Continuing(Stored):
         self.assertEqual((code, e["error"]["code"]), (400, "unsupported_parameter"))
         for answer in (self.read(r["id"]), self.delete(r["id"])):
             self.assertEqual((answer[0], answer[1]["error"]["code"]), (404, "not_found"))
+
+
+class Callers(Stored):
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.svc.api_key = "admin"
+        self.svc.named_keys = NamedKeys(os.path.join(os.path.realpath(tmp.name), "k.json"))
+        made = {n: self.svc.named_keys.create(n) for n in ("laptop", "phone")}
+        self.key_ids = {n: key.id for n, (key, _) in made.items()}
+        self.keys = {"admin": "admin", **{n: secret for n, (_, secret) in made.items()}}
+
+    def auth(self, who):
+        return {"Authorization": f"Bearer {self.keys[who]}"}
+
+    def test_each_key_finds_its_own_and_no_other(self):
+        made = {who: self.ask(headers=self.auth(who))["id"] for who in self.keys}
+        unknown = "resp_" + "0" * 32
+        for who in self.keys:
+            for owner, rid in made.items():
+                with self.subTest(who=who, owner=owner):
+                    code, r = self.post({"model": "basalt", "input": "x", "previous_response_id": rid, "store": False},
+                                        headers=self.auth(who))
+                    if who == owner:
+                        self.assertEqual((code, self.read(rid, self.auth(who))[0]), (200, 200))
+                        continue
+                    for got, want in (((code, r), self.post({"model": "basalt", "input": "x", "previous_response_id": unknown},
+                                                            headers=self.auth(who))),
+                                      (self.read(rid, self.auth(who)), self.read(unknown, self.auth(who))),
+                                      (self.delete(rid, self.auth(who)), self.delete(unknown, self.auth(who)))):
+                        self.assertEqual(got[0], want[0])
+                        self.assertEqual(json.dumps(got[1]).replace(rid, unknown), json.dumps(want[1]))
+        for who, rid in made.items():                       # none was touched by the others
+            self.assertEqual(self.delete(rid, self.auth(who)), (200, {"id": rid, "object": "response", "deleted": True}))
+            self.assertEqual(self.read(rid, self.auth(who))[0], 404)
+
+    def test_without_a_key_with_a_wrong_or_a_revoked_one(self):
+        rid = self.ask(headers=self.auth("laptop"))["id"]
+        for headers in ({}, {"Authorization": "Bearer wrong"}):
+            self.assertEqual((self.read(rid, headers)[0], self.delete(rid, headers)[0]), (401, 401))
+        self.assertEqual(self.read(rid, {"x-api-key": self.keys["laptop"]})[0], 200)
+        self.svc.named_keys.revoke(self.key_ids["laptop"])
+        self.assertEqual(self.read(rid, self.auth("laptop"))[0], 401)
+        self.assertEqual(self.read(rid, self.auth("admin"))[0], 404)
+
+    def test_split_ports_answer_on_the_api_listener_only(self):
+        rid = self.ask(headers=self.auth("laptop"))["id"]
+        api, web = free_port(), free_port()
+        httpd = serve(self.svc, port=api, web_port=web)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        path = f"/v1/responses/{rid}"
+        for method in ("GET", "DELETE"):
+            self.assertEqual(self.call(method, path, self.auth("laptop"), port=web)[0], 404)
+            self.assertEqual(self.call(method, path, self.auth("laptop"), port=api)[0], 200)
 
 
 class Pages(Stored):
