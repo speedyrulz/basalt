@@ -9,12 +9,14 @@ const BTKeys = (function () {
   const date = s => BTI18N.date(s * 1000, { day: "numeric", month: "short", year: "numeric" });
   const moment = s => BTI18N.date(s * 1000, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
   let d = null, rows = null, unavailable = null, made = null, busy = false;
-  let visit = 0;                                               // counts openings: an answer to an earlier one is dropped
+  let visit = 0, reading = 0;                                  // count openings and reads of the list: an answer to an earlier one is dropped
 
   async function ask(path, body) {
     const key = BTLock.key();
     const r = await fetch(path, { cache: "no-store", headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(key ? { Authorization: `Bearer ${key}` } : {}) },
                                   ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
+    const refused = await BTLock.refusal(r);
+    if (refused !== null) { BTLock.show(refused); throw new Error(t("monitor.serverNeedsApiKey")); }      // the lock screen waits under the dialog
     const got = await r.json().catch(() => null);
     if (!r.ok || !got) throw new Error(got?.error?.message || t("ui.errorStatus", { status: r.status }));
     return got;
@@ -67,13 +69,13 @@ const BTKeys = (function () {
 
   /* ---- what it does ---- */
   async function load() {
-    const mine = visit;
+    const mine = ++reading;
     try {
       const got = await ask("api/keys");
-      if (mine !== visit) return;
+      if (mine !== reading) return;
       rows = got.keys; unavailable = got.unavailable;
-    } catch (e) { if (mine === visit) say(e.message, "err"); }
-    if (mine === visit) draw();
+    } catch (e) { if (mine === reading) say(e.message, "err"); }
+    if (mine === reading) draw();
   }
   // one change at a time; its failure is said, and the list read again, since an answer that got lost may have changed it
   async function change(path, body, then) {
@@ -136,16 +138,24 @@ const BTKeys = (function () {
     $("#k-list").onclick = e => { const b = e.target.closest("[data-id]"); if (b) revoke(b.dataset.id); };
     $("#k-made").addEventListener("copy", () => { if (made && String(getSelection()).includes(made.key)) made.copied = true; });       // copied by hand
     d.onclick = e => { if (e.target === d) close(); };
-    d.oncancel = e => { e.preventDefault(); close(); };
+    // Escape is taken before the browser sees it: a browser lets a page refuse only the first of several close requests in a row. The
+    // focus may be on the page itself, as while a change disables the form, so the document listens
+    document.addEventListener("keydown", e => {
+      if (e.key !== "Escape" || !d.open || e.isComposing || $("#ask-dlg")?.open) return;
+      e.preventDefault(); e.stopPropagation(); close();
+    }, true);
+    d.oncancel = e => { e.preventDefault(); close(); };            // the other close requests, such as Back on a phone
     d.onclose = () => {
       if (d.open) return;                                          // opened again meanwhile
+      $("#ask-dlg")?.close("");                                    // a question about what is gone
       clear();
-      document.querySelector('#top [data-k="more"]')?.focus();      // the bar may have redrawn the button that opened it
+      // the bar may have redrawn the button that opened it
+      document.querySelector(document.body.classList.contains("locked") ? "#key" : '#top [data-k="more"]')?.focus();
     };
   }
   // nothing of one opening is left for the next one, or on the page between them
   function clear() {
-    visit++; busy = false; rows = unavailable = null; $("#k-name").value = "";
+    visit++; reading++; busy = false; rows = unavailable = null; $("#k-name").value = "";
     forget();
   }
   BTI18N.onChange(() => { if (d?.open) { draw(); drawMade(); } });

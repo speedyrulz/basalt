@@ -200,7 +200,8 @@ API keys in the `...` menu lists the [named keys](configuration/api-keys.md): ea
 its requests, tokens and, with prices set, cost on each model. Revoked keys stay in a list of their own, so their use keeps its name.
 
 - **Create key** makes one under the name you type and shows it once, with a copy button. The page forgets it at Done or when the
-  dialog closes, and asks first if it was not copied. A lost key can't be shown again: revoke it and make another.
+  dialog closes, and asks first if it was not copied. While a key is being made the dialog stays open. A lost key can't be shown
+  again: revoke it and make another.
 - **Revoke** asks with the key's name, then ends that key alone, from its next request on. It can't be undone.
 - **Without the server's own key** (`--api-key`), or without a file to keep keys in, the dialog says what the start needs.
 - **Last used and the counts** are kept with the model's [totals](#pricing-and-totals) and go back to none when those are reset.

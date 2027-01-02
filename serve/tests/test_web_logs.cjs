@@ -572,5 +572,36 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
     dlg.returnValue = result; dlg.onclose();
     assert.equal(await answer, result === "yes");
   }
+  box.BTViews.console.confirm({ title: "keys.revokeName", params: { name: "laptop" }, note: "keys.revokeNote", yes: "keys.revoke", no: "keys.keep" });
+  assert.deepEqual([controls.h3.textContent, controls.p.textContent], ["Revoke laptop?", ctx.BTI18N.t("keys.revokeNote")]);
+  box.BTViews.console.confirm({ title: "cfg.leave", yes: "cfg.discard", no: "cfg.edit" });
+  assert.equal(controls.p.textContent, "", "the note of one question is not left for the next");
+
+  // The "..." menu has the API keys, which open their dialog once the menu is shut.
+  const top = makeEl(), opened = [];
+  let click;
+  top.addEventListener = (type, fn) => { click = fn; };
+  top.contains = () => false;
+  Object.assign(box, { BTBuddy: { hidden: () => true }, BTKeys: { open: () => opened.push(top.innerHTML.includes('data-k="keys"')) } });
+  box.BTI18N.names = { en: "English" };
+  bar.init(top, "console");
+  const press = dataset => { const b = { dataset, getAttribute: () => null }; click({ target: { closest: s => s.startsWith("[data-dd]") ? b : null } }); };
+  press({ dd: "more" });
+  assert.match(top.innerHTML, /role="menuitem"[^>]*data-act="keys"><span class="tx">API keys</);
+  press({ act: "keys" });
+  assert.deepEqual(opened, [false]);
+
+  // Without the clipboard API the text is copied from a field inside the open dialog: a modal one keeps the focus from the rest of the page.
+  const modal = makeEl(), copied = [];
+  let over = modal;
+  doc.body = makeEl();
+  doc.querySelector = s => s === "dialog[open]" ? over : getEl(s);
+  doc.createElement = tag => Object.assign(makeEl(tag), { select() { this.picked = true; } });
+  doc.execCommand = () => { const at = over || doc.body, f = at.children[0]; copied.push([f?.value, f?.picked]); return !!f; };
+  box.navigator = {};
+  assert.equal(await bar.copy("one"), true);
+  over = null;
+  assert.equal(await bar.copy("two"), true);
+  assert.deepEqual([copied, modal.children.length, doc.body.children.length], [[["one", true], ["two", true]], 0, 0]);
   console.log("Log SSE parser and web log handler: passed");
 })().catch(e => { console.error(e); process.exit(1); });
