@@ -5,6 +5,7 @@ import json
 import time
 import uuid
 from contextlib import closing
+from urllib.parse import parse_qs, urlsplit
 
 from serve.api import responses as responses_api
 from serve.api.responses import error_body as responses_error_body
@@ -35,26 +36,25 @@ def json_bytes(obj) -> bytes:
 class ChatRoutes:
     """The Handler methods behind /v1/chat/completions, /v1/responses and /v1/messages."""
 
-    def _response_scope(self):
-        auth = self.headers.get("Authorization", "")
-        credential = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
-        return (credential, self.headers.get("Origin", ""), self._session_id({}) or "")
-
-    def _stored_response(self, path, delete=False):
-        store = self._response_store()
-        if store is None or not path.startswith("/v1/responses/"):
-            return False
-        if not self._authorized() or self._foreign_page():
-            return True
-        rid = path[len("/v1/responses/"):]
-        try:
-            if "/" in rid or not rid.startswith("resp_"):
-                raise ResponsesError("response not found", code="not_found", status=404)
-            result = store.delete(self._response_scope(), rid) if delete else store.get(self._response_scope(), rid)["response"]
-            self._json(200, result)
-        except ResponsesError as e:
-            self._json(e.status, e.body())
-        return True
+    def _stored_response(self, path: str) -> None:
+        """GET or DELETE /v1/responses/{id}: one of this caller's own stored replies. Anyone else's is not found, as an id that
+        never was."""
+        store, rid = self._response_store(), path.removeprefix("/v1/responses/")
+        answer = None
+        if store is None:
+            why = "this server keeps no responses (--responses-store-mib is off)"
+        elif self.command == "GET" and parse_qs(urlsplit(self.path).query).get("stream", [""])[0].lower() in ("true", "1"):
+            return self._json(400, responses_error_body("a stored response is not streamed: leave stream out", param="stream",
+                                                        code="unsupported_parameter"))
+        else:
+            why = f"response {rid[:80]!r} not found"
+            if self.command == "GET":
+                answer = store.get(self.caller.digest, rid)
+            elif store.delete(self.caller.digest, rid):
+                answer = {"id": rid, "object": "response", "deleted": True}
+        if answer is None:
+            return self._json(404, responses_error_body(why, code="not_found"))
+        self._json(200, answer)
 
     def _openai(self, req):
         messages, tools, kw = self.svc.dialect.openai_to_messages(req)
@@ -123,7 +123,7 @@ class ChatRoutes:
     def _responses(self, req):
         """POST /v1/responses (serve/api/responses.py); after the stream starts, errors are response.failed."""
         try:
-            ids, thinking, tools, max_new, asm, req, force, session, commit = self._responses_prepare(req)
+            ids, thinking, tools, max_new, asm, req, force, session, commit, keep = self._responses_prepare(req)
         except ResponsesError as e:
             return self._json(e.status, e.body())
         except ModelBusy as e:
@@ -148,10 +148,11 @@ class ChatRoutes:
                     elif kind == "done":
                         done = x
             if done is not None and done["finish"] != "cancel" and not cancel.is_set():
-                final_events = asm.finish(done)
-                if self._response_store() is not None:
-                    self._response_store().put(self._response_scope(), req, asm.snapshot())
-                yield from final_events
+                last = asm.finish(done)
+                # stored before the client reads the end, so its next request finds it
+                if keep is not None and not keep(responses_api.collect(last)):
+                    last[-1]["response"]["store"] = False
+                yield from last
 
         generation = events()
         try:
@@ -232,17 +233,18 @@ class ChatRoutes:
 
     def _responses_prepare(self, req):
         store = self._response_store()
+        responses_api.check_request(req, stores=store is not None, allow_unset_limit=bool(self.svc.max_output_tokens))
+        before, keep = 0, None
         if store is not None:
-            req = store.prepare(self._response_scope(), req)
-        responses_api.check_request(req, stateful=store is not None, allow_unset_limit=bool(self.svc.max_output_tokens))
+            req, before, keep = store.expand(self.caller.digest, req)
         session = self._session_id(req)
-        messages = responses_api.input_messages(req, self.svc.dialect.late_system)
+        messages = responses_api.input_messages(req, self.svc.dialect.late_system, before)
         items = req.get("input")
         if (not getattr(self.svc, "foreign_compaction_noted", False) and isinstance(items, list)
                 and any(item.get("type") in responses_api.COMPACTION_ITEMS for item in items)):
             self.svc.foreign_compaction_noted = True
             print("[server] warning: /v1/responses skipped compaction history it cannot decode", flush=True)
-        tools, names, skipped = responses_api.request_tools(req)
+        tools, names, skipped = responses_api.request_tools(req, before)
         tools, choice = responses_api.allowed_tool_choice(req.get("tool_choice"), tools, names)
         try:
             prompt_tools, tools, force = self.svc.chat_tools(choice, tools, req.get("tools"))
@@ -306,8 +308,8 @@ class ChatRoutes:
         _debug_req("responses", req, messages, tools, max_new, thinking, len(ids))
         include = req.get("include") if isinstance(req.get("include"), list) else []
         asm = responses_api.Assembler(req, self.svc.model, len(ids), names,
-                                      "reasoning.encrypted_content" in include, rid=self.live.id)
-        return ids, thinking, tools, max_new, asm, req, force, session, commit
+                                      "reasoning.encrypted_content" in include, rid=self.live.id, stored=keep is not None)
+        return ids, thinking, tools, max_new, asm, req, force, session, commit, keep
 
     def _anthropic(self, req):
         messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked, self.svc.dialect.late_system)

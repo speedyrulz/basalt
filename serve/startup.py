@@ -30,6 +30,7 @@ class Shared:
         self.cors_origins: list[str] = []
         self.session_headers: tuple[str, ...] = ()
         self.max_payload = 256 << 20
+        self.response_store = None                    # the stored replies of /v1/responses (--responses-store-mib); None: off
         self.trusted_origins: list[str] = []
         self.allowed_hosts: list[str] = []
         self.health_loading_503 = False               # --health-loading 503: /health answers 503 while a model loads

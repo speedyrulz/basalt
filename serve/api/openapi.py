@@ -261,9 +261,9 @@ def _schemas() -> dict:
                         "description": "`message.output_text.logprobs` and `reasoning.encrypted_content`"},
             "temperature": {"type": "number"}, "top_p": {"type": "number"}, "top_k": {"type": "integer"},
             "seed": {"type": "integer"},
-            "store": {"type": "boolean", "description": "with --responses-store-mib, retain completed responses in bounded process memory; otherwise ignored"},
+            "store": {"type": "boolean", "description": "with `--responses-store-mib`, `false` keeps the reply out of the store and anything else stores it; without it nothing is stored"},
             "parallel_tool_calls": {"type": "boolean"},
-            "previous_response_id": {"type": "string", "description": "continue a stored response; requires --responses-store-mib"},
+            "previous_response_id": {"type": "string", "description": "the stored response this one continues: its conversation goes before `input`. Its instructions and tools do not. Refused without `--responses-store-mib`"},
             "background": {"type": "boolean", "description": "refused: use `stream` or wait for the answer"}},
             "required": ["input"], "additionalProperties": True},
         "ResponseTimings": {"type": "object", "description": "Engine timings when reported. Durations are in milliseconds.",
@@ -280,7 +280,9 @@ def _schemas() -> dict:
             "status": {"type": "string", "enum": ["completed", "failed", "in_progress", "incomplete"]},
             "error": {"type": ["object", "null"]}, "incomplete_details": {"type": ["object", "null"]},
             "model": {"type": "string"}, "output": {"type": "array", "items": {"type": "object"}},
-            "usage": _ref("Usage"), "timings": _ref("ResponseTimings"), "store": {"type": "boolean"}}},
+            "usage": _ref("Usage"), "timings": _ref("ResponseTimings"),
+            "store": {"type": "boolean", "description": "whether the reply was stored"},
+            "previous_response_id": {"type": ["string", "null"]}}},
         "MessagesBlock": {"oneOf": [
             {"type": "object", "properties": {"type": {"const": "text"}, "text": {"type": "string"}}},
             {"type": "object", "properties": {"type": {"const": "thinking"}, "thinking": {"type": "string"},
@@ -407,6 +409,8 @@ def _paths() -> dict:
         "description": "Returned for an unkeyed request containing UUID images. Send this token on later image "
                        "requests to retain the same caller scope; absent on ordinary requests and keyed requests."}}
 
+    response_id = {"name": "response_id", "in": "path", "required": True, "schema": {"type": "string"}}
+
     def post(tag, op, desc, req, extra=None):
         out = {"tags": [tag], "summary": desc, "operationId": op,
                "requestBody": {"required": True, "content": {"application/json": {"schema": _ref(req)}}},
@@ -466,12 +470,21 @@ def _paths() -> dict:
                                                                               "type": "string",
                                                                               "description": "Optional `timings` appear beside `response` "
                                                                                              "on `response.completed` or `response.incomplete`."}}}},
-                                                      "400": _err(), "401": _err()}})},
+                                                      "400": _err(), "401": _err(), "413": _err()}})},
         "/v1/responses/{response_id}": {
-            "get": {"tags": ["Responses"], "operationId": "retrieveResponse", "parameters": [{"name": "response_id", "in": "path", "required": True, "schema": {"type": "string"}}], "summary": "retrieve a stored response (opt-in)",
-                    "responses": {"200": {"description": "stored response"}, "404": _err()}},
-            "delete": {"tags": ["Responses"], "operationId": "deleteResponse", "parameters": [{"name": "response_id", "in": "path", "required": True, "schema": {"type": "string"}}], "summary": "delete a stored response (opt-in)",
-                       "responses": {"200": {"description": "deletion acknowledged"}, "404": _err()}}},
+            "get": {"tags": ["Responses"], "summary": "a stored response, as it was returned", "operationId": "getResponse",
+                    "parameters": [response_id],
+                    "description": "Needs `--responses-store-mib`. Only the API key that made a response finds it.",
+                    "responses": {"200": {"description": "the response",
+                                          "content": {"application/json": {"schema": _ref("ResponseObject")}}},
+                                  "400": _err(), "401": _err(), "404": _err()}},
+            "delete": {"tags": ["Responses"], "summary": "delete a stored response", "operationId": "deleteResponse",
+                       "parameters": [response_id],
+                       "description": "The turns after it can still be read but not continued.",
+                       "responses": {"200": {"description": "it is gone", "content": {"application/json": {"schema": {
+                                         "type": "object", "properties": {"id": {"type": "string"}, "object": {"const": "response"},
+                                                                          "deleted": {"const": True}}}}}},
+                                     "401": _err(), "404": _err()}}},
         "/v1/models": {"get": {"tags": ["Models"], "summary": "the configured models and their status", "operationId": "listModels",
                                "description": "Includes models still starting and those whose checks failed. Their capabilities are not yet known.",
                                "responses": {"200": {"description": "the list",

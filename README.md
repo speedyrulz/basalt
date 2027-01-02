@@ -197,7 +197,7 @@ See [video requests and limits](docs/running.md#video).
 | About | [what Basalt is and who makes it](docs/about.md) |
 | Setup | [installation](docs/install.md), [platforms](docs/platforms.md), [web console](docs/console.md), [GPU configuration](docs/configuration/gpus.md), [configuration validation](docs/configuration/config-check.md) |
 | Running | [running](docs/running.md), [metrics for sizing](docs/metrics.md), [API reference](docs/api.md) |
-| Settings | [configuration](docs/configuration/index.md), [models and the router](docs/configuration/models.md), [sampling](docs/configuration/sampling.md), [API keys](docs/configuration/api-keys.md), [image sources](docs/configuration/image-sources.md), [documents](docs/configuration/documents.md), [diagnostics](docs/configuration/diagnostics.md) |
+| Settings | [configuration](docs/configuration/index.md), [models and the router](docs/configuration/models.md), [sampling](docs/configuration/sampling.md), [API keys](docs/configuration/api-keys.md), [stored responses](docs/configuration/stored-responses.md), [image sources](docs/configuration/image-sources.md), [documents](docs/configuration/documents.md), [diagnostics](docs/configuration/diagnostics.md) |
 | Models | [overview](docs/models/index.md), a guide for each model in [the table above](#models), [the `.basalt` file](docs/model-file.md), [file format changes](docs/basalt-file-changelog.md) |
 | Quality | [precision](docs/precision/index.md), [method](docs/precision/quality-suite.md) |
 | Build and develop | [building](docs/building.md), [adding a model](docs/architecture/adding-a-model.md), [community runs](docs/community.md), [changelog](docs/changelog/index.md), [contributing](CONTRIBUTING.md) |

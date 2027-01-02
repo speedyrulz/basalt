@@ -8,13 +8,15 @@ then have no UI to draw). The browser checks the scripts and stylesheet against 
 check that both pages still render.
 
 - The document names the generation routes (`/v1/chat/completions`, `/v1/completions`, `/v1/completions/stream`,
-  `/v1/messages` and `/v1/messages/count_tokens`, `/v1/responses`), the model list (`/v1/models`, `/v1/models/{model}`), the
+  `/v1/messages` and `/v1/messages/count_tokens`, `/v1/responses`, `/v1/responses/{response_id}`), the model list (`/v1/models`, `/v1/models/{model}`), the
   tokenizer (`/tokenize`, `/detokenize`), the server's own figures (`/health`, `/metrics`, `/props`, `/slots`,
   `/status`, `/v1/status`) and the controls (`/v1/load`, `/v1/unload`, `/sleep`, `/wake`, `/pause`, `/v1/vram`,
   `/v1/trace`, `/v1/cache/clear`, `/v1/answer_now`), with the llama.cpp and KoboldCpp compatibility routes
   (`/apply-template`, `/api/v1/generate`, `/api/extra/generate/stream`, `/api/extra/tokencount`).
 - When the engine reports timings, `/v1/responses` includes `timings` next to `usage` in a plain reply.
   In a stream, `timings` sits next to `response` on the `response.completed` or `response.incomplete` event.
+- `/v1/responses` keeps nothing unless the server was started with `--responses-store-mib`. Then `previous_response_id` continues a
+  reply and `GET` and `DELETE /v1/responses/{id}` read and remove it: [stored responses](configuration/stored-responses.md).
 - On `/v1/responses`, replay a `custom_tool_call` with its text `input` and return a `custom_tool_call_output`
   with the same `call_id`. For client-side tool search, replay the `tool_search_call` and a `tool_search_output`
   listing the tools or namespaces found. Keep `tool_search` in `tools` to make discovered tools available
@@ -109,17 +111,6 @@ check that both pages still render.
 
 `serve/tests/test_openapi.py` holds the routes the document must name, so a route added without a word in the
 document fails a test.
-
-Responses are stateless by default. `--responses-store-mib N` enables a bounded process-local JSON history
-store (at most N MiB, 1024 entries, one hour retention; restart clears it). Responses default to `store: true`
-in this mode; `store: false` leaves no retrievable response. Continue using `previous_response_id`.
-Instructions and tool declarations must be supplied anew; prior input, output and tool calls replay.
-`GET /v1/responses/{id}` retrieves and `DELETE /v1/responses/{id}` deletes a retained response. Unknown,
-evicted or expired ids return 404. Responses exceeding the budget are served without retention.
-
-History is scoped to the API credential, Origin and session header identity. Use the same headers when
-continuing or retrieving it. Without those headers, ids are bearer capabilities shared by the API's clients;
-only enable storage for trusted clients.
 
 ## Output ceiling
 

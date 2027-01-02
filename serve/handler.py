@@ -96,12 +96,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             return None
 
         def _response_store(self):
-            return getattr(shared, "response_store", None)
-
-        def do_DELETE(self):
-            path = request_path(self.path)
-            if not _serves(path, surface) or not self._stored_response(path, delete=True):
-                self._json(404, responses_error_body("not found", code="not_found"))
+            return shared.response_store
 
         def _pin_session(self) -> bool:
             """Per-request opt-in (`x-session-conversations: 1`): keep this session pinned to a single slot."""
@@ -196,7 +191,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.rfile.raw.deadline = time.monotonic() + HTTP_HEAD_S
 
         def _foreign_page(self) -> bool:
-            """Without an API key, require an allowed Origin; browser POST bodies must also be JSON."""
+            """Without an API key, refuse a model or stored-response request from another site's page: its Origin must be
+            allowed (no Origin is fine) and, with one, a POST's body must be JSON."""
             origin = self.headers.get("Origin")
             if shared.api_key or not origin:
                 return False
@@ -441,8 +437,6 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         @starting_guard
         def do_GET(self):
             path = request_path(self.path)
-            if _serves(path, surface) and self._stored_response(path):
-                return
             if not _serves(path, surface):
                 self._drain_body()
                 return self._json(404, {"error": {"message": "not found"}})
@@ -561,6 +555,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             elif path == "/v1/status":
                 if self._authorized():
                     self._v1_status()
+            elif path.startswith("/v1/responses/"):
+                if self._authorized() and not self._foreign_page():
+                    self._stored_response(path)
             elif path in POST_ONLY_PATHS:
                 self._json(405, {"error": {"type": "invalid_request_error",
                                            "message": f"{path} answers a POST, not a GET"}}, headers={"Allow": "POST"})
@@ -570,6 +567,21 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(404, {"error": {"message": "not found"}})
                 elif self._authorized():
                     self._unsupported(family)
+
+        def do_DELETE(self):
+            path = request_path(self.path)
+            served = _serves(path, surface)
+            if served and not self._authorized():
+                return
+            self._drain_body()
+            family = unimplemented_family(path)
+            if served and path.startswith("/v1/responses/"):
+                if not self._foreign_page():
+                    self._stored_response(path)
+            elif served and family is not None:
+                self._unsupported(family)
+            else:
+                self._json(404, {"error": {"message": "not found"}})
 
         @starting_guard
         def do_POST(self):
@@ -662,9 +674,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(200, {"status": "paused"} if result == "paused"
                                 else {"status": "paused", "unload": result})
                     return
-                if path.startswith("/v1/responses/"):        # nothing is stored
-                    self._json(404, responses_error_body("this server keeps no responses (stateless); send the "
-                                                         "whole conversation to POST /v1/responses", code="not_found"))
+                if path.startswith("/v1/responses/"):        # cancel and the like
+                    self._json(404, responses_error_body(f"nothing answers POST {path}: a stored response has GET and DELETE only",
+                                                         code="not_found"))
                     return
                 if path in ("/v1/load", "/v1/unload", "/models/load", "/models/unload"):
                     if req.get("model") is not None:
