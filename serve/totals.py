@@ -10,11 +10,10 @@ figure: what an API would have charged for the same work.
 from __future__ import annotations
 import json
 import math
-import os
 import time
 from pathlib import Path
 
-from serve.util.atomic_file import create_temp_file
+from serve.util.atomic_file import write_file
 
 TOTALS_KEYS = ("requests", "prompt", "reused", "written", "prompt_ms", "decode_ms")
 
@@ -89,18 +88,7 @@ def totals_write_file(path: str | Path, totals: dict) -> None:
                 "cost_cache_write_per_million", "cost_cache_hit_per_million", "cost_usd"):
         if key in totals:
             data[key] = totals[key]
-    directory = os.path.dirname(os.path.abspath(path))
-    fd, tmp = create_temp_file(directory, prefix=".basalt-totals-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    write_file(path, json.dumps(data, indent=2).encode(), prefix=".basalt-totals-", sync=False)
 
 
 def totals_reset_file(path: str | Path) -> Path | None:
