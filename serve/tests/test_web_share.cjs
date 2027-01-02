@@ -148,7 +148,7 @@ async function checkStyle() {
   const button = () => ({ dataset: { k: "share" }, isConnected: true, focused: 0, focus() { this.focused++; } }), opener = button(), redrawn = button();
   const ctx = {
     document: { fonts: { load() {} }, createElement: element, body: { append(h) { host = h; }, get children() { return [...page, host]; } },
-      addEventListener() {}, removeEventListener() {}, activeElement: opener, querySelector: q => q === '#top [data-k="share"]' ? redrawn : null },
+      addEventListener() {}, removeEventListener() {}, activeElement: opener, querySelector: q => q === ':is(#top, #p-stats) [data-k="share"]' ? redrawn : null },
     CSS: { escape: x => x }, window: {}, innerWidth: 1200, innerHeight: 900, performance, matchMedia: () => ({ matches: true }),
     BTI18N: { onChange() {}, apply() {}, t: k => k }, addEventListener() {}, removeEventListener() {},
     URL: { createObjectURL: b => "blob:" + b, revokeObjectURL: u => revoked.push(u) },

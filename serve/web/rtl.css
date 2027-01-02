@@ -7,6 +7,7 @@ html[dir="rtl"] {
 }
 html[dir="rtl"] :not(.wordmark) { letter-spacing: 0 !important; text-transform: none; }
 html[dir="rtl"] .ch, html[dir="rtl"] .cx-chart, html[dir="rtl"] .strip, html[dir="rtl"] .map, html[dir="rtl"] .lbar,
+html[dir="rtl"] .dsc, html[dir="rtl"] .dsx,
 html[dir="rtl"] pre, html[dir="rtl"] code, html[dir="rtl"] .shr { direction: ltr; }
 html[dir="rtl"] pre, html[dir="rtl"] code { text-align: left; unicode-bidi: isolate; }
 html[dir="rtl"] .shr .note { direction: rtl; }

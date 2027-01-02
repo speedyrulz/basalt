@@ -1,0 +1,78 @@
+"use strict";
+/* Speeds by day: a chart's marks, and the dialog with its groups, its list and its empty and unsaved states. */
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const web = f => fs.readFileSync(path.join(__dirname, "../web", f), "utf8");
+const lang = code => { const c = {}; c.window = c; vm.runInNewContext(web(`i18n-${code}.js`), c); return c.BASALT_LOCALES[code].strings; };
+const word = strings => (k, p) => { assert.ok(k in strings, k); return strings[k].replace(/\{(\w+)\}/g, (m, n) => p?.[n] ?? m); };
+const buildOf = /^const buildOf = .*$/m.exec(web("topbar.js"))[0];
+
+function boot(answer, code = "en") {
+  const asked = [], hosts = [];
+  let redraw = [];
+  const node = () => { const kids = {}; return { kids, innerHTML: "", textContent: "", hidden: false, classList: { add() {} }, focus() {}, addEventListener() {}, querySelector(s) { return kids[s] ??= node(); }, remove() {} }; };
+  const ctx = { console, coverPage: () => () => {}, BTLock: { key: () => "k" },
+    BTI18N: { tag: "en-US", t: word(lang(code)), num: (v, d = 0) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }), apply() {}, onChange: f => redraw.push(f) },
+    document: { createElement: node, body: { append: h => hosts.push(h) }, addEventListener() {}, removeEventListener() {} },
+    fetch: async url => { asked.push(url); return { ok: true, json: async () => answer }; } };
+  vm.runInNewContext(`${buildOf}\n${web("console-kit.js")}\n${web("bench-history.js")}\n${web("daily-speeds.js")}\nglobalThis.S = BTDailySpeeds; globalThis.dayChart = dayChart;`, ctx);
+  return { ctx, S: ctx.S, asked, part: s => hosts.at(-1).kids[s], redraw: () => redraw.forEach(f => f()) };
+}
+const speed = (tok_s, n = 3) => ({ n, tok_s, low: tok_s * .8, high: tok_s * 1.2 });
+const A = { version: "0.11.0", commit: "aaaa" }, B = { version: "0.12.0", commit: "<b>" };
+const day = (d, more = {}) => ({ day: d, build: A, setup: "now", size: 0, beside: false, decode: speed(50), prefill: null, ...more });
+
+(async () => {
+  // the marks: calendar places, a line for each run of one setup, a mark where the build changes
+  {
+    const { dayChart } = boot(null).ctx;
+    const rows = [day("2026-03-28", { setup: "old" }), day("2026-03-29", { setup: "old" }), day("2026-03-30"), day("2026-04-01", { decode: null, prefill: speed(9) }), day("2026-04-07", { build: B })];
+    const c = dayChart(rows, "decode", "now", () => 100);
+    assert.deepEqual([...c.points].map(p => [+p.x.toFixed(1), p.y, +p.top.toFixed(1), +p.low.toFixed(1), p.now]), [[1, 50, 40, 60, false], [10.8, 50, 40, 60, false], [20.6, 50, 40, 60, true], [99, 50, 40, 60, true]]);
+    assert.deepEqual([...c.lines].map(l => l.length), [2, 2]);
+    assert.deepEqual([...c.builds], [99]);
+    const one = dayChart([day("2026-03-28")], "decode", "now", () => 100);
+    assert.deepEqual([one.points[0].x, one.lines.length, one.builds.length], [50, 0, 0]);
+  }
+
+  // the group of the newest day is shown first; the menus show another, also after a language switch
+  {
+    const t = boot({ model: "M", saved: true, setup: "now", days: [day("2026-03-29", { size: 8192, beside: true, build: B, prefill: speed(4000.4, 1234) }),
+      day("2026-03-29"), day("2026-03-28", { size: 8192, beside: true, setup: "old", build: null })] });
+    await t.S.open("M x");
+    assert.deepEqual(t.asked, ["api/speeds?model=M%20x"]);
+    const list = () => t.part("#bh-runs").innerHTML.split("</li>").slice(0, -1);
+    assert.equal(list().length, 2);
+    for (const s of ["Mar 29, 2026", "v0.12.0 \u00b7 &lt;b&gt;", "50.0 <i>tok/s</i>", "40.0\u00a0\u2013\u00a060.0", "4,000 <i>tok/s</i>", "Requests: 1,234"]) assert.ok(list()[0].includes(s), s);
+    assert.ok(!list()[0].includes("Different settings") && list()[1].includes("Different settings") && list()[1].includes("<span>-</span>"));
+    assert.match(t.part("#ds-size").innerHTML, /value="8192" selected>8,192 to 32,767 tokens</);
+    assert.match(t.part("#ds-beside").innerHTML, /value="1" selected>Ran beside others</);
+    assert.equal(t.part("#ds-charts").innerHTML.split("<figure>").length, 3);
+    assert.match(t.part("#bh-say").innerHTML, /has not been measured/);
+    t.part("#ds-size").onchange({ target: { value: "0" } });
+    assert.match(t.part("#ds-charts").innerHTML, /No requests in this group yet/);
+    assert.equal(t.part("#bh-runs").hidden, true);
+    t.part("#ds-beside").onchange({ target: { value: "0" } });
+    t.redraw();
+    assert.equal(list().length, 1);
+    assert.equal(t.part("#ds-charts").innerHTML.split("<figure>").length, 2, "no chart without a figure");
+    // no verdict anywhere: no percentage, no warning colour
+    const all = t.part("#ds-charts").innerHTML.replace(/(left|top|height):[^;"]+/g, "") + list().join("") + t.part("#bh-say").innerHTML;
+    assert.ok(!/%|slower|--warn|--err|--accent/.test(all.replace(/width="100%"/g, "")), all);
+  }
+
+  // nothing yet and nothing saved, in every language
+  for (const code of ["ar", "en", "es", "fr", "hu", "it", "ko", "ru", "tr", "zh"]) {
+    const t = boot({ model: "M", saved: false, setup: "now", days: [] }, code), s = lang(code);
+    await t.S.open("");
+    assert.deepEqual(t.asked, ["api/speeds"]);
+    assert.ok(t.part("#bh-say").innerHTML.includes(s["dailySpeeds.memory"].replace(/'/g, "&#39;")), code);
+    assert.deepEqual([t.part("#ds-pick").hidden, t.part("#ds-charts").hidden, t.part("#bh-runs").hidden], [true, true, true]);
+    for (const [k, names] of Object.entries({ sizeUnder: ["to"], sizeBetween: ["from", "to"], sizeFrom: ["from"], range: ["range"], requests: ["n"] }))
+      for (const n of names) assert.ok(s[`dailySpeeds.${k}`].includes(`{${n}}`), `${code} ${k}`);
+  }
+  console.log("test_web_daily_speeds: ok");
+})().catch(e => { console.error(e); process.exit(1); });

@@ -585,6 +585,7 @@ a.tot { color: inherit; text-decoration: none; }
   .scards.n3, .scards.n4 { grid-template-rows: none; }
 }
 @media (max-width: 760px) {
+  .stats-tab { height: auto; grid-template-columns: minmax(0, 1fr); gap: 24px; }   /* the three columns do not fit beside each other */
   :root { --gut: 16px; --head: 56px; --bar: 89px; }
   /* two rows: the name, the build and the icons, then the pages and the model */
   .top { flex-wrap: wrap; height: auto; gap: 4px 12px; padding-top: 8px; padding-bottom: 8px; }

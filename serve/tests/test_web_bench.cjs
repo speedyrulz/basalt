@@ -228,7 +228,7 @@ const vm = require("node:vm");
     // a top bar that redrew during the run has a new button in the old one's place: that one takes the focus
     const old = button(), now = button();
     await runBenchAuth({ btLock: { key: () => { old.isConnected = false; return ""; } }, sessionStorage: throwingStorage, trigger: old,
-      find: q => q === '#top [data-k="share"]' ? now : null, shared: () => { atCard = [old.focused, now.focused]; } });
+      find: q => q === ':is(#top, #p-stats) [data-k="share"]' ? now : null, shared: () => { atCard = [old.focused, now.focused]; } });
     assert.deepEqual(atCard, [0, 1]);
   }
 
