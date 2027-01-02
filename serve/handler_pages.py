@@ -12,6 +12,7 @@ from serve.config_edit import Conflict
 from serve.docs_api import INDEX as DOCS_INDEX, DocsError
 from serve.service_core import LOG_FIRST_LINES, LOG_MAX_LINES
 from serve.handler_body import BadBody
+from serve.handler_catalog import CATALOG_ROUTES, catalog_routes
 from serve.security import may_save, on_this_machine, own_page
 from serve.startup import RETRY_AFTER_S
 from serve.totals import totals_with_cost
@@ -28,6 +29,8 @@ KEY_ROUTES = {
     "/api/keys/create": "API keys can be made",
     "/api/keys/revoke": "API keys can be revoked",
 }
+# The console's JSON POST routes: the config editor's and the model catalog's.
+PAGE_ROUTES = {**CONFIG_ROUTES, **CATALOG_ROUTES}
 CONTROL_BODY_MAX = 64 << 10                 # the body limit for control routes (/load, /unload, /api/pricing, ...)
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
 CAPABILITIES = ["answer_now", "logprobs", "documents"]
@@ -35,7 +38,7 @@ CAPABILITIES = ["answer_now", "logprobs", "documents"]
 
 def page_routes(router, shared):
     """The mixin over make_handler's router and shared."""
-    class PageRoutes:
+    class PageRoutes(catalog_routes(router, shared)):
         """The Handler methods behind the console's own routes and the model lookups."""
 
         def _health(self):
@@ -278,6 +281,12 @@ def page_routes(router, shared):
                                                   "message": f"The model '{name}' does not exist",
                                                   "code": "model_not_found"}})
             self._json(200, row)
+
+        def _page_post(self, path: str, req: dict) -> None:
+            """The console's own JSON POST routes: the config editor's and the model catalog's."""
+            if path in CONFIG_ROUTES:
+                return self._config_text(path.rpartition("/")[2], req)
+            self._catalog_post(path, req)
 
         def _salty(self, path: str) -> None:
             """The read-only routes of the console chat's tools: the docs (search, read) and what the server was started with
