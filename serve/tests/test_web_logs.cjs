@@ -576,7 +576,7 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
     assert.equal(await answer, result === "yes");
   }
   box.BTViews.console.confirm({ title: "keys.revokeName", params: { name: "laptop" }, note: "keys.revokeNote", yes: "keys.revoke", no: "keys.keep" });
-  assert.deepEqual([controls.h3.textContent, controls.p.textContent], ["Revoke laptop?", ctx.BTI18N.t("keys.revokeNote")]);
+  assert.deepEqual([controls.h3.textContent, controls.p.textContent], ["Revoke \u2068laptop\u2069?", ctx.BTI18N.t("keys.revokeNote")]);
   box.BTViews.console.confirm({ title: "cfg.leave", yes: "cfg.discard", no: "cfg.edit" });
   assert.equal(controls.p.textContent, "", "the note of one question is not left for the next");
 
