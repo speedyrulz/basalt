@@ -470,14 +470,14 @@ def _paths() -> dict:
                                                                               "type": "string",
                                                                               "description": "Optional `timings` appear beside `response` "
                                                                                              "on `response.completed` or `response.incomplete`."}}}},
-                                                      "400": _err(), "401": _err(), "413": _err()}})},
+                                                      "400": _err(), "401": _err(), "413": _err(), "429": _err()}})},
         "/v1/responses/{response_id}": {
             "get": {"tags": ["Responses"], "summary": "a stored response, as it was returned", "operationId": "getResponse",
                     "parameters": [response_id],
                     "description": "Needs `--responses-store-mib`. Only the API key that made a response finds it.",
                     "responses": {"200": {"description": "the response",
                                           "content": {"application/json": {"schema": _ref("ResponseObject")}}},
-                                  "400": _err(), "401": _err(), "404": _err()}},
+                                  "400": _err(), "401": _err(), "404": _err(), "429": _err()}},
             "delete": {"tags": ["Responses"], "summary": "delete a stored response", "operationId": "deleteResponse",
                        "parameters": [response_id],
                        "description": "The turns after it can still be read but not continued.",

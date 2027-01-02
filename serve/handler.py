@@ -60,6 +60,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         watch_done = None                                   # stops this request's disconnect watcher
         cancel = None                                       # set when the client left
         turn = None                                         # this request's router turn
+        held = 0                                            # the bytes this request holds in the response store
         sse_open = False                                    # the stream's headers went out
         live = None                                         # this request's entry in router.live (answer now)
         caller = None                                       # who sent this request (_authorized)
@@ -332,8 +333,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self.wfile.flush()
 
         def _queue_refused(self, e) -> None:
-            """A queue limit's answer, in the shape of the API called: 429 for a full queue, 503 for a wait that ran
-            out; a stream that already sent its keep-alives gets it as its error event."""
+            """The answer of a queue limit, or of the response store with no room for one more conversation, in the shape of
+            the API called: 429 for a full one, 503 for a wait that ran out; a stream that already sent its keep-alives
+            gets it as its error event."""
             full = isinstance(e, QueueFull)
             if request_path(self.path) == "/v1/messages":
                 body = {"type": "error", "error": {"type": "rate_limit_error" if full else "overloaded_error",
@@ -905,6 +907,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if self.turn is not None:
                 router.leave(self.turn)
                 self.turn = None
+            if self.held:
+                shared.response_store.release(self.held)
+                self.held = 0
             if self.watch_done is not None:
                 self.watch_done.set()
             if self.live is not None:

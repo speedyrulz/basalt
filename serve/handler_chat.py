@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from serve.api import responses as responses_api
 from serve.api.responses import error_body as responses_error_body
 from serve.api.anthropic import anthropic_collect, anthropic_events
-from serve.engine.errors import EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy
+from serve.engine.errors import EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy, QueueFull
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
@@ -40,21 +40,22 @@ class ChatRoutes:
         """GET or DELETE /v1/responses/{id}: one of this caller's own stored replies. Anyone else's is not found, as an id that
         never was."""
         store, rid = self._response_store(), path.removeprefix("/v1/responses/")
-        answer = None
+        why = f"response {rid[:80]!r} not found"
         if store is None:
             why = "this server keeps no responses (--responses-store-mib is off)"
         elif self.command == "GET" and parse_qs(urlsplit(self.path).query).get("stream", [""])[0].lower() in ("true", "1"):
             return self._json(400, responses_error_body("a stored response is not streamed: leave stream out", param="stream",
                                                         code="unsupported_parameter"))
-        else:
-            why = f"response {rid[:80]!r} not found"
-            if self.command == "GET":
-                answer = store.get(self.caller.digest, rid)
-            elif store.delete(self.caller.digest, rid):
-                answer = {"id": rid, "object": "response", "deleted": True}
-        if answer is None:
-            return self._json(404, responses_error_body(why, code="not_found"))
-        self._json(200, answer)
+        elif self.command == "GET":
+            try:
+                with store.reading(self.caller.digest, rid) as answer:
+                    if answer is not None:
+                        return self._json(200, answer)
+            except QueueFull as e:
+                return self._queue_refused(e)
+        elif store.delete(self.caller.digest, rid):
+            return self._json(200, {"id": rid, "object": "response", "deleted": True})
+        self._json(404, responses_error_body(why, code="not_found"))
 
     def _openai(self, req):
         messages, tools, kw = self.svc.dialect.openai_to_messages(req)
@@ -236,7 +237,7 @@ class ChatRoutes:
         responses_api.check_request(req, stores=store is not None, allow_unset_limit=bool(self.svc.max_output_tokens))
         before, keep = 0, None
         if store is not None:
-            req, before, keep = store.expand(self.caller.digest, req)
+            req, before, keep, self.held = store.expand(self.caller.digest, req)
         session = self._session_id(req)
         messages = responses_api.input_messages(req, self.svc.dialect.late_system, before)
         items = req.get("input")

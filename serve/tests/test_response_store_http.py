@@ -175,20 +175,75 @@ class Continuing(Stored):
         second = self.ask(previous_response_id=first["id"], input="b" * 2000)
         self.store.max_input = sum(len(r.input) + len(r.output) for r in self.store.records.values()) + 200
         self.assertEqual(self.ask(previous_response_id=second["id"], input="c" * 100, store=False)["status"], "completed")
-        results = []
+        code, r = self.post({"model": "basalt", "input": "c" * 300, "previous_response_id": second["id"]})
+        self.assertEqual((code, r["error"]["param"]), (413, "previous_response_id"))
 
-        def send(size):
-            results.append((size, self.post({"model": "basalt", "input": "c" * size, "previous_response_id": second["id"],
-                                             "store": False})))
-        threads = [threading.Thread(target=send, args=(n,)) for n in (100, 300, 100, 300)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        for size, (code, r) in results:
-            self.assertEqual(code, 200 if size == 100 else 413, r)
-            if size == 300:
-                self.assertEqual(r["error"]["param"], "previous_response_id")
+    def until(self, done):
+        end = time.monotonic() + 20
+        while not done() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(done())
+
+    def test_waiting_continuations_hold_no_more_than_one_request_may(self):
+        first = self.ask(input=[{"role": "user", "content": "hi", "note": "Q" * 400_000}])
+        gate, generate, answers = threading.Event(), self.engine.generate, []
+        self.addCleanup(gate.set)
+        path = f"/v1/responses/{first['id']}"
+
+        def waits(*a, **kw):
+            gate.wait(30)
+            yield from generate(*a, **kw)
+
+        def send():
+            body = json.dumps({"model": "basalt", "input": "x", "previous_response_id": first["id"], "store": False})
+            answers.append(self.call("POST", "/v1/responses", {"Content-Type": "application/json"}, body=body))
+        self.store.max_input = 1_000_000                    # room for two
+        with mock.patch.object(self.engine, "generate", side_effect=waits):
+            threads = [threading.Thread(target=send) for _ in range(8)]
+            for t in threads:
+                t.start()
+            self.until(lambda: len(answers) == 6)
+            for code, r, answer in answers:
+                self.assertEqual((code, r["error"]["code"]), (429, "rate_limit_exceeded"), r)
+                self.assertTrue(answer.getheader("Retry-After"))
+            self.assertTrue(800_000 < self.store.held <= 1_000_000, self.store.held)
+            self.store.max_input = self.store.held          # full: a reply is not read either
+            self.assertEqual(self.call("GET", path)[0], 429)
+            threading.Timer(0.2, gate.set).start()
+            self.assertEqual(self.ask(store=False)["status"], "completed")      # a request that continues nothing gets in
+            for t in threads:
+                t.join()
+        self.assertEqual(sorted(a[0] for a in answers), [200] * 2 + [429] * 6)
+        self.until(lambda: self.store.held == 0)
+        self.assertEqual(self.call("GET", path)[0], 200)
+
+    def test_every_end_of_a_request_lets_its_conversation_go(self):
+        first = self.ask()
+        body = {"model": "basalt", "input": "x", "previous_response_id": first["id"]}
+        for extra, code in (({}, 200), ({"stream": True}, 200), ({"temperature": "hot"}, 400), ({"input": [{"role": "robot"}]}, 400)):
+            self.assertEqual(self.post({**body, **extra})[0], code)
+            self.until(lambda: self.store.held == 0)
+        with mock.patch.object(self.engine, "generate", side_effect=EngineDied("gone")):
+            self.assertEqual(self.post(body)[0], 503)
+        self.until(lambda: self.store.held == 0)
+        gate, generate = threading.Event(), self.engine.generate
+        self.addCleanup(gate.set)
+
+        def waits(*a, **kw):
+            gate.wait(30)
+            yield from generate(*a, **kw)
+        with mock.patch.object(self.engine, "generate", side_effect=waits):
+            clients = []
+            for n in (1, 2):                                # one runs, one waits for its turn; both leave
+                c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+                c.request("POST", "/v1/responses", json.dumps(body), {"Content-Type": "application/json"})
+                clients.append(c)
+                self.until(lambda: self.store.held > 0 and (n == 1 or self.store.held > one))
+                one = self.store.held
+            for c in clients:
+                c.close()
+            gate.set()
+            self.until(lambda: self.store.held == 0)
 
     def test_an_error_names_the_item_the_client_sent(self):
         first = self.ask()
@@ -237,6 +292,10 @@ class Continuing(Stored):
         self.ask(previous_response_id=first["id"])
         self.ask(previous_response_id=first["id"], headers={"X-Forwarded-For": "203.0.113.9"})
         self.assertEqual([a.local for a in seen], [True, True, False])
+
+    def test_an_empty_previous_id_starts_a_conversation(self):
+        r = self.ask(previous_response_id="")
+        self.assertEqual((r["store"], r["previous_response_id"]), (True, None))
 
     def test_off_is_stateless_as_before(self):
         self.svc.response_store = None
@@ -356,7 +415,46 @@ class TwoModels(Stored):
         self.assertIn("what is it?", tok.decode(services[0].engine.last_prompt))
 
 
-class Start(unittest.TestCase):
+class Start(Stored):
+    def server(self, *argv):
+        """Point this test's requests at a server process started with `argv`."""
+        self.port = free_port()
+        log = tempfile.TemporaryFile("w+", encoding="utf-8")
+        self.addCleanup(log.close)
+        p = subprocess.Popen([sys.executable, "-m", "serve.server", "--mock-engine", "--port", str(self.port), *argv], cwd=ROOT,
+                             stdout=log, stderr=subprocess.STDOUT)
+        self.addCleanup(p.wait, 30)
+        self.addCleanup(p.terminate)
+        end = time.monotonic() + 60
+        while time.monotonic() < end and p.poll() is None:
+            try:
+                if self.call("GET", "/health")[1].get("status") == "ok":
+                    return
+            except OSError:
+                pass
+            time.sleep(0.1)
+        log.seek(0)
+        self.fail(log.read())
+
+    def test_the_option_stores_replies_and_max_payload_limits_a_conversation(self):
+        self.server("--responses-store-mib", "1", "--max-payload-mib", "1")
+        first = self.ask(input=[{"role": "user", "content": "hi", "note": "Q" * 600_000}])
+        self.assertIs(first["store"], True)
+        second = self.ask(input="more", previous_response_id=first["id"])
+        self.assertEqual(self.read(second["id"]), (200, second))
+        code, r = self.post({"model": "basalt", "previous_response_id": second["id"],
+                             "input": [{"role": "user", "content": "x", "note": "Q" * 500_000}]})
+        self.assertEqual((code, r["error"]["param"]), (413, "previous_response_id"))
+        third = self.ask(input=[{"role": "user", "content": "new", "note": "Q" * 600_000}])     # no room for both in 1 MiB
+        self.assertEqual((self.read(third["id"])[0], self.read(first["id"])[0]), (200, 404))
+
+    def test_the_default_start_stores_nothing(self):
+        self.server()
+        r = self.ask(store=True)
+        self.assertEqual((r["store"], self.read(r["id"])[0]), (False, 404))
+        code, e = self.post({"model": "basalt", "input": "x", "previous_response_id": r["id"]})
+        self.assertEqual((code, e["error"]["code"]), (400, "unsupported_parameter"))
+
     def test_a_negative_size_stops_the_start(self):
         r = subprocess.run([sys.executable, "-m", "serve.server", "--mock-engine", "--port", str(free_port()),
                             "--responses-store-mib", "-1"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60)
