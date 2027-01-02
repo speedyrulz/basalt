@@ -32,7 +32,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import multiprocessing
 import pathlib
 import re
 import sys
@@ -692,7 +691,7 @@ def build(a, Job, fingerprint, die) -> None:
     job = Job(w)
     ok = False
     try:
-        with tempfile.TemporaryDirectory() as tmp, multiprocessing.Pool(a.workers) as pool:
+        with tempfile.TemporaryDirectory() as tmp, S.worker_pool(a.workers) as pool:
             mp = pathlib.Path(tmp) / "mmproj.gguf"
             if vision:
                 mmproj(ck, mp, name)     # first: a tower it refuses ends the run before the weights
