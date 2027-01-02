@@ -148,6 +148,7 @@ same number. The next engine pass of a reply that has already started goes befor
   must [read in chunks](architecture/continuous.md#reading-beside-decode-windows): some models with part of the experts in RAM
   read a prompt to its end when no slot generates. It gives way at the end of a chunk, and a model can read large ones while no
   slot generates: Qwen4-35B-A3B up to 65,536 tokens, so a shorter prompt is read whole.
+  When other conversations leave too little free VRAM for that, it reads the whole prompt without giving way.
 - A reply can take several engine passes, for example when its thinking budget ends the first one. Between two passes, no new
   request takes its slot unless that request has a lower number. If the client stops reading the stream there, the slot is free
   again after 10 seconds.
