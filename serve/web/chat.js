@@ -2,10 +2,11 @@
 /* The chat drawer: a test bench for the loaded model, one conversation streamed from POST v1/chat/completions.
    It opens from the right under the top bar, over the page. Messages, the two settings and the open state live in
    sessionStorage so a reload keeps them. Model text is rendered by marked with raw HTML
-   escaped (see CHAT_MD). */
+   escaped (see CHAT_MD). Pictures in a message are chat-images.js's. */
 
 const CHAT_ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const chatEsc = s => String(s ?? "").replace(/[&<>"']/g, c => CHAT_ESC[c]);
+const CHAT_PICS = typeof BTImages !== "undefined" ? BTImages : require("./chat-images.js");
 
 /* ---- the renderer: text in, escaped markup out ---- */
 const CHAT_COPY = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 5.5V4.5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h1"/><rect x="5.5" y="5.5" width="8" height="8" rx="2"/></svg>`;
@@ -226,14 +227,15 @@ const chatTools = on => on ? SALTY_TOOLS : undefined;
 // the conversation as sent. Off: user and assistant turns only, so no tool call or result is ever orphaned. On: the one system
 // message, then every turn in OpenAI format; a call without all its results (a stopped round) is sent as plain text.
 // Replayed assistant turns carry their captured reasoning_content so models that keep thinking across turns receive it.
-function chatMessages(msgs, on) {
+// `reads`: the model takes images, so a message's pictures go along; else a note in the text stands for each.
+function chatMessages(msgs, on, reads) {
   const out = on ? [{ role: "system", content: SALTY_PROMPT }] : [];
   let allowedToolIds = null;
   for (let i = 0; i < msgs.length; i++) {
     const m = msgs[i];
     if (m.role === "user") {
       allowedToolIds = null;
-      out.push({ role: "user", content: m.content });
+      out.push({ role: "user", content: CHAT_PICS.content(m, reads) });
     } else if (m.role === "assistant") {
       const calls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
       const got = new Set(); for (let j = i + 1; j < msgs.length && msgs[j].role === "tool"; j++) got.add(msgs[j].tool_call_id);
@@ -269,12 +271,12 @@ function chatToolDeltas(acc, parts) {
 }
 const chatCalls = acc => acc.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` }));
 // the tool loop: one streamed response per round; while it ends in tool_calls, run them and ask again, at most `max` rounds
-async function chatRun({ msgs, on, stream, exec, max = SALTY_MAX_ROUNDS, capText, failText, change }) {
+async function chatRun({ msgs, on, reads, stream, exec, max = SALTY_MAX_ROUNDS, capText, failText, change }) {
   for (let round = 0; ; round++) {
-    const m = { role: "assistant", content: "", reasoning: "", stats: null };
+    const m = { role: "assistant", content: "", reasoning: "", stats: null, reads: !!reads };      // reads: the pictures went along
     msgs.push(m);
     let res;
-    const last = on && round >= max, sent = chatMessages(msgs.slice(0, -1), on);
+    const last = on && round >= max, sent = chatMessages(msgs.slice(0, -1), on, reads);
     if (last) sent.push({ role: "system", content: SALTY_LAST_ROUND });
     try { res = await stream(m, sent, last); }
     catch (e) {
@@ -368,14 +370,20 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   S.ctx = S.ctx === true;
   S.open = false;                                 // a load or refresh never opens the drawer
   let kept = true;                                // the last save held the whole conversation
-  const save = () => { kept = put(KEY, JSON.stringify(S)); if (root) note(); };
-  let root, log, ta, ctl = null, streaming = false, streamingSalty = false;
+  const save = () => { kept = put(KEY, JSON.stringify({ ...S, msgs: CHAT_PICS.stored(S.msgs) })); if (root) note(); };
+  let root, log, ta, pics, ctl = null, streaming = false, streamingSalty = false;
   let sending = "";       // the model a reply under way goes to: every round of it names this one, whatever loads meanwhile
   let picking = false;    // the header's model menu is open
   // with several loaded, the models the chat can talk to: every loaded one, asleep included (a request wakes it), none parked in RAM
   const choices = () => { const M = BTBar.snapshot(); return M ? (M.models || []).filter(m => m.status.value === "loaded" && m.parked_mib == null) : []; };
   // the model the chat sends to: the one picked while it stays loaded, else the first loaded and awake
   const target = () => (S.pick && choices().some(m => m.id === S.pick) ? S.pick : BTBar.model());
+  const noModel = () => BTBar.snapshot() ? "bench.noModel" : "ui.disconnectedRetrying";
+  // why that model takes no pictures, as a key; "" when it does
+  const noPics = () => {
+    const id = target(), m = ((BTBar.snapshot() || {}).models || []).find(x => x.id === id);
+    return !id ? noModel() : m && m.architecture && m.architecture.input_modalities.includes("image") ? "" : "chat.imgNoVision";
+  };
   // the top bar's sleep icon, lit as on its model rows: an asleep model's mark (the row's label says it)
   const ZZZ = `<svg class="ic zz" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8.5h4.5L2 14h4.5M8.5 5H12L8.5 9H12M13 2h2l-2 2.6h2"/></svg>`;
 
@@ -430,7 +438,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   function turnSnapshot(g, loc) {
     const first = S.msgs[g[0]];
     if (g.length === 1 && first.role === "user") {
-      return { user: true, idx: g[0], content: first.content, loc, numFn: BTI18N.num };
+      return { user: true, idx: g[0], content: first.content, images: first.images, loc, numFn: BTI18N.num };
     }
     const lastIdx = g[g.length - 1], items = [];
     for (let k = 0; k < g.length; k++) {
@@ -458,7 +466,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   function turnMatches(snap, g, loc) {
     if (snap.loc !== loc || snap.numFn !== BTI18N.num) return false;
     const first = S.msgs[g[0]];
-    if (snap.user) return g.length === 1 && first.role === "user" && snap.idx === g[0] && snap.content === first.content;
+    if (snap.user) return g.length === 1 && first.role === "user" && snap.idx === g[0] && snap.content === first.content && snap.images === first.images;
     const items = snap.items;
     if (items.length !== g.length) return false;
     for (let k = 0; k < items.length; k++) {
@@ -482,7 +490,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     return true;
   }
   function renderTurn(g, first, lastIdx, live) {
-    if (first.role === "user") return `<div class="cm u"><div class="bb">${chatRender(first.content, t("chat.copyCode"))}</div></div>`;
+    if (first.role === "user") return `<div class="cm u">${CHAT_PICS.html(first, g[0], t)}${first.content ? `<div class="bb">${chatRender(first.content, t("chat.copyCode"))}</div>` : ""}</div>`;
     const asst = g.filter(i => S.msgs[i].role === "assistant");
     const tooled = asst.some(i => (S.msgs[i].tool_calls || []).length);
     // the answer is the body of the last round that called no tools; with tools, everything before it folds into one Working block
@@ -693,9 +701,17 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   function usage() {
     const el = root && root.querySelector(".cu"); if (!el) return;
     const max = chatSnapshotInput(BTBar.snapshot(), null, "").ctx;
-    let used = S.msgs.reduce((a, m) => a + chatTokens(m.content) + chatTokens(m.reasoning) + (m.tool_calls || []).reduce((n, c) => n + chatTokens(c.function.arguments), 0), 0) + chatTokens(ta.value);
+    const size = msgs => msgs.reduce((a, m) => a + chatTokens(m.content) + chatTokens(m.reasoning) + (m.tool_calls || []).reduce((n, c) => n + chatTokens(c.function.arguments), 0), 0) + chatTokens(ta.value);
+    let used = size(S.msgs), more = "";
     if (on()) used += saltyTokens;
-    el.textContent = max ? `~${kfmt(used)} / ${kfmt(max)}` : used ? `~${kfmt(used)}` : "";
+    // characters say nothing about a picture: the count of the last reply that got them is the least the chat takes, and a +
+    // stands for the pictures since
+    if (!noPics() && (pics.count() || S.msgs.some(CHAT_PICS.held))) {
+      const i = S.msgs.findLastIndex(m => m.reads && m.stats && m.stats.prompt != null), since = S.msgs.slice(i + 1);
+      if (i >= 0) used = Math.max(used, S.msgs[i].stats.prompt + (S.msgs[i].stats.tokens || 0) + size(since));
+      if (pics.count() || since.some(CHAT_PICS.held)) more = "+";
+    }
+    el.textContent = max ? `~${kfmt(used)}${more} / ${kfmt(max)}` : used || more ? `~${kfmt(used)}${more}` : "";
   }
   const clock = () => { const d = new Date(), p = x => String(x).padStart(2, "0"); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
   const snapshot = () => chatSnapshot(chatSnapshotInput(BTBar.snapshot(), get("basalt.bench"), clock(), sending || target()));
@@ -711,7 +727,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     const line = root.querySelector(".cx");
     line.hidden = !on();
     line.textContent = on() ? t("chat.ctxLine", { n: `~${saltyTokens >= 1000 ? `${(saltyTokens / 1000).toFixed(1)}k` : saltyTokens}` }) : "";
-    header();
+    header(); pics.sync();
     usage();
     note();
   }
@@ -734,7 +750,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   // a state frame: a picked model that is no longer loaded gives way to the default, and the header follows
   function sync() {
     if (S.pick && BTBar.snapshot() && !choices().some(m => m.id === S.pick)) { S.pick = ""; save(); }
-    if (root) { header(); if (blocked && target()) note(""); }
+    if (root) { header(); pics.sync(); note(target() ? "" : blocked); }
     if (root && S.open) buddy();
   }
   function pickMenu(open) {
@@ -796,26 +812,31 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     return { finish, calls: chatCalls(acc) };
   }
 
-  // the line under the field: why a press on Send did nothing, else that a reload would not bring the conversation back
+  // the line under the field: why a press on Send did nothing, else which pictures were not added, else how to go on when the server
+  // took none of a request with pictures, else that a reload would not bring the conversation back, else that the model gets none of the pictures
   let blocked = "";
   function note(key = blocked) {
     blocked = key;
-    const el = root.querySelector(".cno"), text = key ? t(key) : kept ? "" : t("chat.notKept");
+    const el = root.querySelector(".cno"), held = S.msgs.some(CHAT_PICS.held), last = S.msgs.at(-1);
+    const text = key ? t(key) : pics.problem() || (held && last.reads && last.error && !last.stats ? t("chat.imgFailed") : !kept ? t("chat.notKept")
+      : noPics() === "chat.imgNoVision" && (pics.count() || held) ? t("chat.imgOmitted") : "");
     if (el.textContent !== text) el.textContent = text;
   }
   async function send() {
     if (streaming) { ctl?.abort(); return; }
     const model = target(), text = ta.value.trim();
-    if (!text) return;
-    if (!model) { note(BTBar.snapshot() ? "bench.noModel" : "ui.disconnectedRetrying"); return; }
+    if (!text && !pics.count()) return;
+    if (!model) { note(noModel()); return; }
+    if (pics.busy()) { note("chat.imgBusy"); return; }
     note(""); sending = model;
-    S.msgs.push({ role: "user", content: text }); ended = false;
+    const reads = !noPics(), images = pics.send();
+    S.msgs.push({ role: "user", content: text, ...(images.length ? { images } : {}) }); ended = false;
     ta.value = ""; put(DRAFT, ""); resize();
     streaming = true; cost = 0; ctl = new AbortController();
     const signal = ctl.signal, salty = on();
     streamingSalty = salty;
     chrome(); draw();
-    await chatRun({ msgs: S.msgs, on: salty, max: SALTY_MAX_ROUNDS,
+    await chatRun({ msgs: S.msgs, on: salty, reads, max: SALTY_MAX_ROUNDS,
       stream: (m, messages, last) => { save(); draw(); return streamOnce(m, messages, signal, last ? undefined : chatTools(salty)); },
       exec: c => runTool(c, signal), change: () => draw(),
       capText: t("chat.toolsCap"), failText: e => t("chat.failed", { error: e.message }) });
@@ -830,7 +851,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     if (typeof BTBar !== "undefined") BTBar.refresh();
     if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); } else { buddy(); if (held) document.querySelector('#top [data-k="chat"]')?.focus(); }
   }
-  function newChat() { ctl?.abort(); ended = false; S.msgs = []; put(DRAFT, ""); ta.value = ""; cost = 0; resize(); save(); chrome(); draw(); ta.focus(); }
+  function newChat() { ctl?.abort(); ended = false; S.msgs = []; put(DRAFT, ""); ta.value = ""; cost = 0; pics.clear(); resize(); save(); chrome(); draw(); ta.focus(); }
 
   function build() {
     root = document.createElement("aside");
@@ -840,10 +861,11 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       + `<button type="button" class="x" data-close data-i18n-aria-label="chat.close" data-i18n-title="chat.close"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`
       + `</div><div class="clog" role="log" aria-live="off" tabindex="-1"></div>`
       + `<button type="button" class="bub" data-buddy></button>`
-      + `<div class="cin"><div class="cbox"><textarea rows="1" data-i18n-aria-label="chat.message" data-i18n-placeholder="chat.placeholder"></textarea></div><button type="button" class="btn sm" data-send></button></div><p class="cno" role="status"></p><div class="copt"><button type="button" class="tg" data-think aria-pressed="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .5 6.6A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.5 6.6A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span data-i18n="chat.thinking"></span></button><button type="button" class="tg" data-ctx aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.48 9.21L22.11 10.72L22.11 13.76L19.48 15.27L16.85 13.76L16.85 10.72Z M15.74 15.69L18.37 17.20L18.37 20.24L15.74 21.75L13.12 20.24L13.12 17.20Z M8.26 15.69L10.88 17.20L10.88 20.24L8.26 21.75L5.63 20.24L5.63 17.20Z M4.52 9.21L7.15 10.72L7.15 13.76L4.52 15.27L1.89 13.76L1.89 10.72Z M8.26 2.73L10.88 4.24L10.88 7.28L8.26 8.79L5.63 7.28L5.63 4.24Z M15.74 2.73L18.37 4.24L18.37 7.28L15.74 8.79L13.12 7.28L13.12 4.24Z" stroke-linejoin="round"/><path d="M12.00 9.21L14.62 10.72L14.62 13.76L12.00 15.27L9.38 13.76L9.38 10.72Z" fill="currentColor" stroke-linejoin="round"/></svg><span>Salty</span></button><span class="grow"></span><span class="cu" data-i18n-title="chat.ctxUse"></span></div>`;
+      + `<div class="cin"><div class="cbox">${CHAT_PICS.FIELD}<textarea rows="1" data-i18n-aria-label="chat.message" data-i18n-placeholder="chat.placeholder"></textarea></div><button type="button" class="btn sm" data-send></button></div><p class="cno" role="status"></p><div class="copt"><button type="button" class="tg" data-think aria-pressed="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .5 6.6A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.5 6.6A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span data-i18n="chat.thinking"></span></button><button type="button" class="tg" data-ctx aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.48 9.21L22.11 10.72L22.11 13.76L19.48 15.27L16.85 13.76L16.85 10.72Z M15.74 15.69L18.37 17.20L18.37 20.24L15.74 21.75L13.12 20.24L13.12 17.20Z M8.26 15.69L10.88 17.20L10.88 20.24L8.26 21.75L5.63 20.24L5.63 17.20Z M4.52 9.21L7.15 10.72L7.15 13.76L4.52 15.27L1.89 13.76L1.89 10.72Z M8.26 2.73L10.88 4.24L10.88 7.28L8.26 8.79L5.63 7.28L5.63 4.24Z M15.74 2.73L18.37 4.24L18.37 7.28L15.74 8.79L13.12 7.28L13.12 4.24Z" stroke-linejoin="round"/><path d="M12.00 9.21L14.62 10.72L14.62 13.76L12.00 15.27L9.38 13.76L9.38 10.72Z" fill="currentColor" stroke-linejoin="round"/></svg><span>Salty</span></button><span class="grow"></span><span class="cu" data-i18n-title="chat.ctxUse"></span></div>`;
     document.body.append(root);
     BTI18N.apply(root);
     log = root.querySelector(".clog"); ta = root.querySelector("textarea");
+    pics = CHAT_PICS.panel(root, { t, refuse: noPics, changed: () => { note(""); usage(); } });
     BTBuddy.attach(root, { log, box: root.querySelector(".cbox"), send: root.querySelector("[data-send]"), bub: root.querySelector(".bub"), tip: nextTip, changed: buddy });
     log.addEventListener("scroll", scrolled, { passive: true });
     ta.value = get(DRAFT) || "";
@@ -855,7 +877,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       const b = e.target.closest("button");
       if (!b) return;
       if (b.hasAttribute("data-pick")) { if (!streaming) pickMenu(!picking); return; }
-      if (b.dataset.pm != null) { if (!streaming) { S.pick = b.dataset.pm; save(); } pickMenu(false); return; }
+      if (b.dataset.pm != null) { if (!streaming) { S.pick = b.dataset.pm; save(); pics.sync(); usage(); } pickMenu(false); return; }
       if (b.hasAttribute("data-send")) send();
       else if (b.hasAttribute("data-buddy")) nextTip();
       else if (b.hasAttribute("data-close")) setOpen(false);
@@ -865,6 +887,11 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       else if (b.dataset.tl != null) { const m = S.msgs[+b.dataset.tl]; if (m) { m.open = !m.open; save(); draw(false); } }
       else if (b.dataset.th != null) { const m = S.msgs[+b.dataset.th]; if (m) { m.open = !m.open; save(); draw(false); } }
       else if (b.dataset.wk != null) { const m = S.msgs[+b.dataset.wk]; if (m) { m.wopen = !m.wopen; save(); draw(false); } }
+      else if (b.dataset.sp != null) {
+        const all = [...log.querySelectorAll("[data-sp]")], k = all.indexOf(b);      // the focus goes to the picture beside it
+        (all[k + 1] || all[k - 1] || root.querySelector("[data-attach]")).focus();
+        CHAT_PICS.unsend(S.msgs, b.dataset.sp); save(); usage(); draw(false);
+      }
       else if (b.dataset.cs != null) { const m = S.msgs[+b.dataset.cs]; if (m && m.card && m.card.state === "open") BTConfig.open(m); }
       else if (b.hasAttribute("data-copy")) {
         const txt = b.closest(".cc, .cfg").querySelector("code").textContent;
@@ -890,7 +917,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   }
   // a language switch: the drawer's words (data-i18n) were re-applied by BTI18N; the controls and the turns redraw from the state
   // held here, so the draft, the messages, the scroll and a reply still streaming stay as they are
-  BTI18N.onChange(() => { if (!root) return; chrome(); draw(false); });
+  BTI18N.onChange(() => { if (!root) return; pics.relabel(); chrome(); draw(false); });
   // an interrupted stream in a stored copy is a stopped reply, and a save cut off by a reload can be pressed again
   S.msgs.forEach(m => { if (m.card && m.card.state === "saving") m.card.state = "open"; });
   S.msgs.forEach(m => { if (m.role === "assistant" && !m.stats && !m.error && !m.stopped && !m.content && !m.reasoning) m.stopped = true; });

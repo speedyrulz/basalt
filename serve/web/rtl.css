@@ -60,6 +60,8 @@ html[dir="rtl"] .mon-tx :is(.txt, .mon-turn div, pre, p, li, blockquote) { unico
 html[dir="rtl"] .big { direction: ltr; unicode-bidi: isolate; text-align: right; }
 html[dir="rtl"] #chat .st { unicode-bidi: plaintext; text-align: right; }
 html[dir="rtl"] #chat .cfg code span { unicode-bidi: isolate; text-align: left; }   /* config lines read left to right */
+html[dir="rtl"] #chat .att + input + textarea { padding-left: 12px; padding-right: 2px; }
+html[dir="rtl"] #chat :is(.cpi, .cps) button { right: auto; left: 2px; }
 html[dir="rtl"] #chat .cfb { padding: 0 12px 0 8px; }
 html[dir="rtl"] #chat .cfs { padding: 0 0 0 4px; }
 /* the config file reads left to right, its bar and its problems right to left */

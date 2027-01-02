@@ -316,7 +316,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
 {
   const vm = require("node:vm");
   const webDir = path.join(__dirname, "../web");
-  const chatSrc = fs.readFileSync(path.join(webDir, "chat.js"), "utf8");
+  const chatSrc = ["chat-images.js", "chat.js"].map(f => fs.readFileSync(path.join(webDir, f), "utf8")).join("\n");
   const focusSrc = /const FOCUS_KEYS[\s\S]*?\n}\r?\n/.exec(fs.readFileSync(path.join(webDir, "topbar.js"), "utf8"))[0];
   const markedSrc = fs.readFileSync(path.join(webDir, "marked.js"), "utf8");
   const enSrc = fs.readFileSync(path.join(webDir, "i18n-en.js"), "utf8");
@@ -327,7 +327,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   const makeI18n = (lang = "en", tag = "en-US", suffix = "") => ({
     lang,
     tag,
-    onChange() {}, apply() {},
+    onChange(f) { this.changed = f; }, apply() {},
     t: (k, p) => {
       let s = (enDict.strings[k] || k) + suffix;
       if (p) s = s.replace(/\{(\w+)\}/g, (m, x) => (p[x] != null ? p[x] : m));
@@ -402,6 +402,9 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
             ".cu": makeNode("span"),
             ".bub": makeNode("button"),
             ".cno": makeNode("p"),
+            ".cpp": makeNode("div"),
+            "[data-attach]": makeNode("button"),
+            '.cbox input[type="file"]': makeNode("input"),
           };
         }
         return n;
@@ -860,6 +863,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   }
 
   await require("./test_web_chat_extra.cjs")(bootChat);
+  await require("./test_web_chat_images.cjs")(bootChat);
 }
 
 console.log("ok");
