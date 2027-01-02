@@ -599,6 +599,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     req, stream_lines = _json_object(self._body(body_limit) or b"{}"), None
                 if path in ("/api/salty/propose", "/api/salty/save"):
                     return self._salty_change(path, req)
+                if path == "/api/fit":
+                    return self._fit(req)
                 if path in CONFIG_ROUTES:
                     return self._config_text(path.rpartition("/")[2], req)
                 if path in ("/sleep", "/wake"):
