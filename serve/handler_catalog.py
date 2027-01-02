@@ -15,6 +15,7 @@ from serve.config_edit import served_matches
 from serve.security import may_save
 
 CATALOG_ROUTES = {
+    "/api/model-catalog/download/check": "a pack's size can be looked up",
     "/api/model-catalog/download": "a pack can be downloaded",
     "/api/model-catalog/download/pause": "a download can be paused",
     "/api/model-catalog/download/resume": "a paused download can be resumed",
@@ -133,15 +134,14 @@ def catalog_routes(router, shared):
                 raise ValueError("model: a model id")
             return model_id.strip()
 
-        def _catalog_download(self, req) -> None:
-            """POST /api/model-catalog/download {"model": id}: find the model's pack on Hugging Face and stream it here."""
+        def _catalog_source(self, model_id: str):
+            """(the repository of the model's pack, a function giving the folder it goes to), for a documented model
+            without a pack here; None once the request is answered with why there is nothing to download."""
             from serve import model_catalog
-            from serve.pack_download import DownloadError, lock_for, manager_for, repo_path
-            model_id = self._model_param(req)
+            from serve.pack_download import repo_path
             entries = self._named_entries(getattr(shared, "config_entries", None) or [])
             base = getattr(shared, "config_dir", "") or None
-            model_dir = getattr(shared, "model_dir", None)
-            row = next((m for m in model_catalog.catalog(entries, base, model_dir=model_dir,
+            row = next((m for m in model_catalog.catalog(entries, base, model_dir=getattr(shared, "model_dir", None),
                                                           extra=self._leftover_dirs())["models"]
                         if m.get("id") == model_id), None)
             if row is None:
@@ -153,12 +153,36 @@ def catalog_routes(router, shared):
             repo = repo_path(row["pack"])
             if repo is None:
                 return self._json(400, {"error": {"message": f"no Hugging Face repository in {row['pack']}"}})
-            manager = manager_for(shared)
+            return repo, lambda: model_catalog.pack_dir(entries, base, getattr(shared, "model_dir", None))
+
+        def _catalog_check(self, req) -> None:
+            """POST /api/model-catalog/download/check {"model": id}: what a download would fetch, its size, the commit it
+            is listed at, the folder it goes to and the space there. Nothing is written."""
+            from serve.pack_download import DownloadError, look_up
+            model_id = self._model_param(req)
+            source = self._catalog_source(model_id)
+            if source is None:
+                return
+            try:
+                found = look_up(source[0], model_id, source[1]())
+            except DownloadError as e:
+                return self._json(e.status, {"error": {"message": str(e)}})
+            self._json(200, found)
+
+        def _catalog_download(self, req) -> None:
+            """POST /api/model-catalog/download {"model": id, "revision": COMMIT}: stream the model's pack here, at the
+            commit the check named."""
+            from serve.pack_download import DownloadError, lock_for, manager_for
+            model_id, revision = self._model_param(req), req.get("revision")
+            if not isinstance(revision, str) or not revision:
+                raise ValueError("revision: the commit /api/model-catalog/download/check names")
+            source = self._catalog_source(model_id)
+            if source is None:
+                return
             try:
                 # the folder is read and the download reserved together under the lock; the pack lookup that follows
                 # does not hold it, so the other download routes answer while it runs
-                started = manager.start(model_id, repo, lambda: model_catalog.pack_dir(
-                    entries, base, getattr(shared, "model_dir", None)), lock_for(shared))
+                started = manager_for(shared).start(model_id, source[0], revision, source[1], lock_for(shared))
             except DownloadError as e:
                 return self._json(e.status, {"error": {"message": str(e)}})
             self._json(202, started)
@@ -312,9 +336,9 @@ def catalog_routes(router, shared):
             return held, None
 
         def _catalog_delete(self, req) -> None:
-            """POST /api/model-catalog/delete {"path": ABS}: delete a pack on disk, and the --config file's entries that
-            name it (through the config editor, so its comments stay and the start's own checks run). A model the
-            server holds is refused — hold_for_delete() claims every router model the pack is registered under, so
+            """POST /api/model-catalog/delete {"path": ABS, "confirm": FILE}: delete a pack on disk, FILE being
+            its file's name as the person confirmed it, and the --config file's entries that name it (through the config
+            editor, so its comments stay and the start's own checks run). A model the server holds is refused — hold_for_delete() claims every router model the pack is registered under, so
             none can be loaded or queued for while the file goes — and the editor proves the entries can go up front;
             the entries then leave while the pack's file is still there, so a config that drops one of two aliases
             still names existing files, and the files are unlinked last. A failed unlink leaves a pack with no entry
@@ -322,7 +346,7 @@ def catalog_routes(router, shared):
             an entry or a part was removed — keeps the model shut in this process (finish_delete) until the next
             start, and only a deletion that changed nothing releases the claim for the model to be used again."""
             from serve import model_catalog
-            from serve.config import read_config
+            from serve.pack_download import DownloadError, claimed
             pack = self._pack_param(req)
             entries = self._named_entries(getattr(shared, "config_entries", None) or [])
             base = getattr(shared, "config_dir", "") or None
@@ -332,14 +356,26 @@ def catalog_routes(router, shared):
                 path = pack                     # an earlier attempt's files are already gone: the entries' removal stays
             if path is None:
                 return self._json(404, {"error": {"message": f"no pack {pack.name} is in the folders this page scans"}})
+            if req.get("confirm") != path.name:
+                raise ValueError(f"confirm: the name of the file to delete, {path.name}")
+            try:
+                with claimed(path.parent, path.name):
+                    status, body = self._delete_pack(path, entries, base)
+            except DownloadError as e:
+                status, body = e.status, {"error": {"message": str(e)}}
+            self._json(status, body)
+
+        def _delete_pack(self, path: Path, entries, base) -> tuple[int, dict]:
+            """Delete the pack at path and its config entries: the answer's status and body."""
+            from serve import model_catalog
+            from serve.config import read_config
             held, refused = self._hold_pack(path, entries, base)
             if refused:
                 status, message = refused
-                return self._json(status, {"error": {"message": message}})
+                return status, {"error": {"message": message}}
             done = False
             changed = False                   # something was removed: the model must stay shut, not freed
             editor = getattr(shared, "config_editor", None)
-            answer = None                     # sent after the claims settle, so a reply never runs ahead of the router
             # one transaction: the entries leave and the files unlink while the config editor's lock is held, so a
             # save that lands in between cannot name the pack again while its file is still there to pass the checks
             with (editor.lock if editor is not None else contextlib.nullcontext()):
@@ -364,7 +400,7 @@ def catalog_routes(router, shared):
                             changed = changed or removed > 0
                             self._leftover(path.parent, True)       # its folder stays scanned, so a retry can address it
                             tail = " (its config entries are already removed)" if had_entries else ""
-                            answer = (500, {"error": {"message": f"{pack.name} could not be deleted: "
+                            answer = (500, {"error": {"message": f"{path.name} could not be deleted: "
                                                                          f"{e.strerror or e}{tail}"}})
                         else:
                             self._leftover(path.parent, False)
@@ -373,7 +409,7 @@ def catalog_routes(router, shared):
                                     shared.config_entries = copy.deepcopy(read_config(editor.path)["models"])
                                 except (OSError, ValueError):
                                     pass
-                            print(f"[server] {pack.name} deleted from the models page ({path.parent})", flush=True)
+                            print(f"[server] {path.name} deleted from the models page ({path.parent})", flush=True)
                             done = True
                             answer = (200, self._catalog_body())
                 finally:
@@ -382,14 +418,14 @@ def catalog_routes(router, shared):
                             router.finish_delete(svc)       # its config entry is gone: shut until the next start
                         else:
                             router.release_delete(svc)
-            if answer is not None:
-                self._json(*answer)
+            return answer
 
         def _catalog_post(self, path: str, req: dict) -> bool:
             """The models page's POST routes; False when no such route exists. Every one of them writes to disk, so
             they take the config's saving policy: the page's own Origin, and — without an API key — a browser on the
             server's own machine or its private network."""
-            routes = {"/api/model-catalog/download": self._catalog_download, "/api/model-catalog/dir": self._catalog_dir,
+            routes = {"/api/model-catalog/download/check": self._catalog_check,
+                      "/api/model-catalog/download": self._catalog_download, "/api/model-catalog/dir": self._catalog_dir,
                       "/api/model-catalog/download/cancel": self._catalog_cancel,
                       "/api/model-catalog/download/pause": self._catalog_pause,
                       "/api/model-catalog/download/resume": self._catalog_resume,

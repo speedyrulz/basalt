@@ -12,8 +12,8 @@ const M = "/root/basalt-src/model/";     // the folder the fixture's packs sit i
 const EN = {
   "models.badgeDownloaded": "Downloaded", "models.badgeNotDownloaded": "Not downloaded",
   "models.config": "Configured", "models.onDisk": "On disk", "models.noPack": "No pack here yet",
-  "models.configAdd": "Add to config", "models.delete": "Delete", "models.deleteAsk": "Delete this pack from disk?",
-  "models.deleteAskConfig": "Delete this pack from disk and remove it from the config?",
+  "models.configAdd": "Add to config", "models.delete": "Delete", "models.download": "Download", "models.starting": "Starting",
+  "models.downloadFailed": "Download failed: {why}", "models.verifying": "Checking {percent}% \u00b7 {done} / {total}",
   "models.packFailed": "Could not change the pack: {why}", "models.restartToLoad": "Restart the server to load this pack",
   "models.cancel": "Cancel", "models.pause": "Pause", "models.paused": "Paused", "models.progress": "{percent}% \u00b7 {done} / {total}",
   "models.repo": "Hugging Face", "models.resume": "Resume", "models.footHint": "The server loads the packs its config names",
@@ -70,6 +70,8 @@ function boot() {
     getElementById: id => id === "mcat-refresh" ? els.btn : id === "mcat-dir-input" ? els.input : null,
   };
   const state = { calls: 0, timer: null, cleared: [], answer: { status: 200, body: catalog() },
+    checkAnswer: { status: 200, body: { model: "Beta-27B", file: "Beta-27B-NVFP4.basalt", size: 20 * 1024 ** 3, free: 90 * 1024 ** 3,
+      revision: "c0ffee", dir: "/packs" } },
     downloadsAnswer: { status: 200, body: { downloads: {} } },
     dirAnswer: { status: 200, body: Object.assign(catalog(), { dir: "/root/basalt-src/model", custom: false, found: 2 }) },
     configAnswer: { status: 200, body: catalog() }, deleteAnswer: { status: 200, body: catalog() },
@@ -79,6 +81,8 @@ function boot() {
     fetch: async (url, opts) => { state.calls++; state.urls.push(String(url));
       if (opts && opts.body) state.posted.push(JSON.parse(opts.body));
       const a = String(url).endsWith("/downloads") ? state.downloadsAnswer
+        : String(url).endsWith("/check") ? state.checkAnswer
+        : String(url).endsWith("/resume") && state.resumeAnswer ? state.resumeAnswer
         : String(url).endsWith("/dir") ? state.dirAnswer
         : String(url).endsWith("/config") ? state.configAnswer
         : String(url).endsWith("/delete") ? state.deleteAnswer : state.answer;
@@ -456,6 +460,7 @@ async function main() {
     await tick(); await tick();
     assert.equal(state.asked, 1, "deleting asks first");
     assert.equal(state.ask.title, "models.deleteAsk", "a pack on disk asks to delete the file");
+    assert.equal(state.ask.params.file, "Gamma-OLD.basalt", "and names it");
     assert.ok(!state.urls.includes("api/model-catalog/delete"), "declining the dialog deletes nothing");
     clickPack("delete", M + "Alpha-NVFP4.basalt");
     await tick(); await tick();
@@ -466,6 +471,7 @@ async function main() {
     clickPack("delete", M + "Gamma-OLD.basalt");
     await tick(); await tick();
     assert.ok(state.urls.includes("api/model-catalog/delete"), state.urls.join(","));
+    assert.deepEqual(JSON.parse(JSON.stringify(state.posted.at(-1))), { path: M + "Gamma-OLD.basalt", confirm: "Gamma-OLD.basalt" });
     assert.ok(els.grid.innerHTML.includes("Could not change the pack: Gamma is loaded: unload it first"), els.grid.innerHTML);
     const gone = catalog(); gone.models[2].packs = [];
     state.deleteAnswer = { status: 200, body: gone };
@@ -500,6 +506,47 @@ async function main() {
     console.log("models view: a pack missing from disk offers no Load");
   }
 
+  // a download shows its file, size and folder before it starts, and starts at the commit that was shown
+  {
+    const { els, state, view } = boot();
+    view.start(); await tick();
+    const plain = v => JSON.parse(JSON.stringify(v));
+    state.confirmYes = false;
+    await view.download("Beta-27B");
+    assert.deepEqual(plain(state.ask), { title: "models.downloadAsk", note: "models.downloadNote", yes: "models.download", no: "models.cancel",
+      params: { file: "Beta-27B-NVFP4.basalt", size: "20.0 GiB", free: "90.0 GiB", dir: "/packs" } });
+    assert.ok(!state.urls.includes("api/model-catalog/download"), "no starts nothing");
+    assert.ok(els.grid.innerHTML.includes('data-act="download" data-model="Beta-27B"'), "the button is back");
+    state.confirmYes = true;
+    await view.download("Beta-27B");
+    assert.deepEqual(plain(state.posted.at(-1)), { model: "Beta-27B", revision: "c0ffee" });
+    view.stop();
+    const full = boot();
+    full.view.start(); await tick();
+    full.state.checkAnswer = { status: 507, body: { error: { message: "not enough disk space" } } };
+    await full.view.download("Beta-27B");
+    assert.ok(full.els.grid.innerHTML.includes("Download failed: not enough disk space"));
+    assert.equal(full.state.asked, undefined, "what cannot start is not asked about");
+    full.view.stop();
+    console.log("models view: a download asks first");
+  }
+
+  // the bytes read again for the hash show as a check; a refused resume says why under the paused download
+  {
+    const { els, state, view } = boot();
+    const rec = { file: "Beta.basalt", done: 50 * 1024 ** 3, total: 100 * 1024 ** 3, speed: 0, error: null };
+    state.downloadsAnswer = { status: 200, body: { downloads: { "Beta-27B": { state: "verifying", ...rec } } } };
+    view.start(); await tick();
+    assert.ok(els.grid.innerHTML.includes(">Checking 50% \u00b7 50.0 GiB / 100.0 GiB<") && els.grid.innerHTML.includes(">Pause<"));
+    assert.equal(state.timer.ms, 1000, "a check is polled like a download");
+    state.downloadsAnswer = { status: 200, body: { downloads: { "Beta-27B": { state: "paused", ...rec } } } };
+    state.resumeAnswer = { status: 507, body: { error: { message: "not enough disk space" } } };
+    await view.resume("Beta-27B"); await tick();
+    assert.ok(els.grid.innerHTML.includes(">Paused<") && els.grid.innerHTML.includes("Download failed: not enough disk space"));
+    view.stop();
+    console.log("models view: the hash check and a refused resume are shown");
+  }
+
   // a slow lookup is polled at once, so the resolving record's Pause and Cancel show while its POST is in flight
   {
     const { ctx, els, state, view } = boot();
@@ -513,7 +560,7 @@ async function main() {
     };
     const pollsBefore = state.urls.filter(u => u === "api/model-catalog/downloads").length;
     const downloading = view.download("Beta-27B");
-    await tick();
+    await tick(); await tick();
     assert.ok(state.urls.filter(u => u === "api/model-catalog/downloads").length > pollsBefore,
       "the lookup is polled while its POST is in flight");
     assert.ok(state.timer && state.timer.ms === 1000, "the poll keeps going while the request is pending");

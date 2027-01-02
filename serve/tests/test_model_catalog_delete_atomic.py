@@ -82,7 +82,7 @@ class DeleteAtomic(unittest.TestCase):
 
         try:
             with mock.patch.object(ConfigEditor, "write", counted):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 200, body)
             self.assertEqual(len(calls), 1, "both config entries leave in one atomic write")
             self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["models"],
@@ -106,7 +106,7 @@ class DeleteAtomic(unittest.TestCase):
 
         try:
             with mock.patch.object(ConfigEditor, "_check_start", refuse_both):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 400, body)
             self.assertIn("cannot leave together", body["error"]["message"])
             self.assertEqual(config.read_text(encoding="utf-8"), original)
@@ -127,14 +127,14 @@ class DeleteAtomic(unittest.TestCase):
         original = config.read_text(encoding="utf-8")
         try:
             with mock.patch.object(ConfigEditor, "write", side_effect=OSError(28, "No space left on device")):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 500, body)
             self.assertIn("config file can't be written", body["error"]["message"])
             self.assertEqual(config.read_text(encoding="utf-8"), original)
             self.assertTrue(pack.exists())
             self.assertNotIn(front, router._deleted)
             self.assertNotIn(front, router._deleting)
-            status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(pack.exists())
             self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["models"],

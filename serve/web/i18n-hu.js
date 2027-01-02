@@ -554,8 +554,8 @@ window.BASALT_LOCALES.hu = {
   "models.contextK": "{n}K",
   "models.contextM": "{n}M",
   "models.delete": "Törlés",
-  "models.deleteAsk": "Törli ezt a csomagot a lemezről?",
-  "models.deleteAskConfig": "Törli ezt a csomagot a lemezről és eltávolítja a konfigurációból?",
+  "models.deleteAsk": "Törli a lemezről: {file}?",
+  "models.deleteAskConfig": "Törli a lemezről és eltávolítja a konfigurációból: {file}?",
   "models.fType": "Típus",
   "models.fContext": "Kontextus",
   "models.fDrafter": "Drafter",
@@ -571,6 +571,8 @@ window.BASALT_LOCALES.hu = {
   "models.dirSaving": "Mentés…",
   "models.dirScanned": "{n} csomag átvizsgálva",
   "models.download": "Letöltés",
+  "models.downloadAsk": "Letölti: {file}?",
+  "models.downloadNote": "{size} a Hugging Face-ről, ide mentve: {dir}. Szabad hely ott: {free}.",
   "models.downloadFailed": "A letöltés nem sikerült: {why}",
   "models.failed": "Nem sikerült beolvasni a modelllistát",
   "models.footHint": "A szerver a konfigurációjában megnevezett csomagokat tölti be",
@@ -599,7 +601,8 @@ window.BASALT_LOCALES.hu = {
   "models.speed": "{n}/s",
   "models.starting": "Indítás…",
   "models.summary": "{supported} támogatott · {downloaded} letöltve · {configured} beállítva",
-  "models.title": "Modellek"
+  "models.title": "Modellek",
+  "models.verifying": "Ellenőrzés {percent}% · {done} / {total}"
 },
   states: {
   "idle": "Tétlen",

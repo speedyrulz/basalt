@@ -154,7 +154,7 @@ class SymlinkDeleteGuard(unittest.TestCase):
                 self.assertEqual([(p["alias"], p["path"], p["registered"]) for p in rows],
                                  [("linked-loaded", str(link / pack.name), True)])
                 with mock.patch.object(front, "loaded", return_value=True):
-                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
                 self.assertEqual(status, 409, body)
                 self.assertIn("linked-loaded is loaded", body["error"]["message"])
                 self.assertTrue(pack.exists())
@@ -185,7 +185,7 @@ class SymlinkDeleteGuard(unittest.TestCase):
             front.model = "removed-served"
             try:
                 with mock.patch.object(front, "loaded", return_value=True):
-                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
                 self.assertEqual(status, 409, body)
                 self.assertIn("removed-served is loaded", body["error"]["message"])
                 self.assertTrue(pack.exists())
@@ -215,7 +215,7 @@ class SymlinkDeleteGuard(unittest.TestCase):
             front.model = "linked-off"
             try:
                 with mock.patch.object(front, "loaded", return_value=False):
-                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
                 self.assertEqual(status, 200, body)
                 self.assertFalse(pack.exists())
                 saved = json.loads(config.read_text(encoding="utf-8"))["models"]

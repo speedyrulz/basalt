@@ -82,7 +82,7 @@ class TildePath(unittest.TestCase):
                         listed = json.loads(r.read())
                     rows = [p for p in listed["local"] if p["file"] == pack.name]
                     self.assertEqual([(p["alias"], p["path"]) for p in rows], [("tilde-only", str(pack))])
-                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
                     self.assertEqual(status, 400, body)
                     self.assertIn("this is the only model", body["error"]["message"])
                     self.assertTrue(pack.exists())
@@ -112,7 +112,7 @@ class TildePath(unittest.TestCase):
                     rows = [p for p in listed["local"] if p["file"] == pack.name]
                     self.assertEqual(sorted((p["alias"], p["path"]) for p in rows),
                                      [("abs-share", str(pack)), ("tilde-share", str(pack))])
-                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
                     self.assertEqual(status, 200, body)
                     self.assertFalse(pack.exists())
                     self.assertTrue(keep.exists())

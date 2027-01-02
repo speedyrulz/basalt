@@ -73,7 +73,7 @@ class DeleteGuard(unittest.TestCase):
         front.model = "twin-path-served"
         before = config.read_text(encoding="utf-8")
         try:
-            status, body = self._post("/api/model-catalog/delete", {"path": str(stray)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(stray), "confirm": stray.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(stray.exists())
             self.assertTrue(registered.exists())
@@ -82,7 +82,7 @@ class DeleteGuard(unittest.TestCase):
             self.assertNotIn(front, router._deleted)
             stray.write_bytes(b"s" * 10)
             with mock.patch.object(front, "loaded", return_value=False):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(stray)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(stray), "confirm": stray.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(stray.exists())
             self.assertTrue(registered.exists())
@@ -127,7 +127,7 @@ class DeleteGuard(unittest.TestCase):
         front.model = "retarget-main"
         try:
             with mock.patch.object(front, "loaded", return_value=True):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(new_pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(new_pack), "confirm": new_pack.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(new_pack.exists())
             self.assertTrue(old_pack.exists(), "the pack the running model uses is untouched")

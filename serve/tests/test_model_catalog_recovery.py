@@ -94,7 +94,7 @@ class Recovery(unittest.TestCase):
 
         try:
             with mock.patch.object(Path, "unlink", fail_on_tail):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(root)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(root), "confirm": root.name})
             self.assertEqual(status, 500, body)
             self.assertEqual(model_catalog.load_leftovers(shared), {str(second_dir)},
                              "the leftover folder is written to the page's settings")
@@ -106,7 +106,7 @@ class Recovery(unittest.TestCase):
                                            extra=[Path(d) for d in restarted.pack_leftovers])
             self.assertIn(root.name, [p["file"] for p in listed["local"]],
                           "after a restart the leftover pack is still listed")
-            status, body = self._post("/api/model-catalog/delete", {"path": str(root)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(root), "confirm": root.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(root.exists() and tail.exists())
             self.assertEqual(model_catalog.load_leftovers(shared), set(),
@@ -125,7 +125,7 @@ class Recovery(unittest.TestCase):
                 listed = json.loads(r.read())
             row = next(p for p in listed["local"] if p["file"] == gone.name)
             self.assertEqual((row["registered"], row["size"]), (True, None))
-            status, body = self._post("/api/model-catalog/delete", {"path": str(gone)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(gone), "confirm": gone.name})
             self.assertEqual(status, 200, body)
             saved = json.loads(config.read_text(encoding="utf-8"))["models"]
             self.assertEqual(saved, [{"alias": "gone-keep", "model": str(keep)}],

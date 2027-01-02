@@ -1,10 +1,11 @@
 "use strict";
 /* The Models view: every model the docs list, with the packs found on this machine and the ones the config loads, from
-   /api/model-catalog. A model with no pack here can be downloaded: the page asks /api/model-catalog/download, polls
+   /api/model-catalog. A model with no pack here can be downloaded: the page asks /api/model-catalog/download/check for its size,
+   shows it in the console's dialog, then posts /api/model-catalog/download, polls
    /api/model-catalog/downloads for the progress, pauses through /api/model-catalog/download/pause and resumes or
    cancels through /api/model-catalog/download/resume|cancel. A pack on disk joins the --config file through
    /api/model-catalog/config (the next start loads it) and is deleted through /api/model-catalog/delete once the
-   console's dialog is confirmed — with the config's entries that name it. It registers
+   console's dialog, which names the file, is confirmed — with the config's entries that name it. It registers
    with shell.js like the other views: start() fetches and polls while the page is shown, stop() ends the polls, and
    state() takes the top bar's stream to mark the packs that are loaded. */
 (globalThis.BTViews ??= {}).models = (() => {
@@ -42,7 +43,7 @@ const ICON = {
   warn: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8z"/><path d="M8 6.4v3.2M8 11.3v.1"/></svg>`,
 };
 let active = false, catalog = null, error = "", timer = null, loaded = new Set(), expanded = new Set();
-let downloads = {}, pending = new Set(), starting = new Set(), progressTimer = null, pollSeq = 0, downloadsRunning = false;
+let downloads = {}, pending = new Set(), starting = new Set(), progressTimer = null, pollSeq = 0, downloadsRunning = false, controlErr = {};
 let servePend = new Set(), serveErr = {};
 let configing = new Set(), deleting = new Set(), packErr = {};
 let catDir = "", catCustom = false, dirEditing = false, dirBusy = false, dirError = "", dirSaved = 0, dirInput = "";
@@ -134,25 +135,28 @@ function localSection() {
   </section>`;
 }
 
+const RUNNING = new Set(["resolving", "downloading", "verifying"]);
+const isRunning = rec => !!rec && RUNNING.has(rec.state);
+
 function downloadBlock(model) {
   if (model.downloaded || !model.pack) return "";
   const rec = downloads[model.id];
-  const name = esc(model.name || model.id);
-  const waiting = pending.has(model.id) && (!rec || (starting.has(model.id)
-    && rec.state !== "resolving" && rec.state !== "downloading"));
+  const name = esc(model.name || model.id), why = controlErr[model.id];
+  const refused = why ? `<p class="mfail" role="alert">${ICON.warn}<span>${esc(BTI18N.t('models.downloadFailed', { why }))}</span></p>` : "";
+  const waiting = pending.has(model.id) && (!rec || (starting.has(model.id) && !isRunning(rec)));
   if (waiting) {
     return `<div class="mdown"><p class="mprogline"><span class="mstat">${ICON.spinner}<span>${esc(BTI18N.t('models.starting'))}</span></span></p></div>`;
   }
-  if (rec && (rec.state === "resolving" || rec.state === "downloading")) {
+  if (isRunning(rec)) {
     const total = rec.total || 0, done = rec.done || 0;
     const pct = total ? Math.min(100, Math.floor((done * 100) / total)) : 0;
     const line = rec.state === "resolving"
       ? BTI18N.t('models.starting')
-      : BTI18N.t('models.progress', { percent: pct, done: gib(done), total: total ? gib(total) : "?" });
+      : BTI18N.t(rec.state === "verifying" ? 'models.verifying' : 'models.progress', { percent: pct, done: gib(done), total: gib(total) });
     const speed = rec.state === "downloading" && rec.speed > 0 ? BTI18N.t('models.speed', { n: rate(rec.speed) }) : "";
     return `<div class="mdown">
       <div class="mprog" role="progressbar" aria-label="${name}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="transform:scaleX(${pct / 100})"></i></div>
-      <div class="mprogline"><span class="mstat">${rec.state === "resolving" ? ICON.spinner : ICON.download}<span>${esc(line)}</span></span>${speed ? `<span>${esc(speed)}</span>` : ""}<span class="macts"><button type="button" class="btn q sm" data-act="pause" data-model="${esc(model.id)}">${ICON.pause}<span>${esc(BTI18N.t('models.pause'))}</span></button><button type="button" class="btn q sm" data-act="cancel" data-model="${esc(model.id)}">${ICON.cancel}<span>${esc(BTI18N.t('models.cancel'))}</span></button></span></div>
+      <div class="mprogline"><span class="mstat">${rec.state === "downloading" ? ICON.download : ICON.spinner}<span>${esc(line)}</span></span>${speed ? `<span>${esc(speed)}</span>` : ""}<span class="macts"><button type="button" class="btn q sm" data-act="pause" data-model="${esc(model.id)}">${ICON.pause}<span>${esc(BTI18N.t('models.pause'))}</span></button><button type="button" class="btn q sm" data-act="cancel" data-model="${esc(model.id)}">${ICON.cancel}<span>${esc(BTI18N.t('models.cancel'))}</span></button></span></div>${refused}
     </div>`;
   }
   if (rec && rec.state === "paused") {
@@ -164,7 +168,7 @@ function downloadBlock(model) {
     return `<div class="mdown">
       <div class="mprog" role="progressbar" aria-label="${name}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="transform:scaleX(${pct / 100})"></i></div>
       <div class="mprogline"><span class="mstat">${ICON.pause}<span>${esc(BTI18N.t('models.paused'))}</span></span><span>${esc(line)}</span>
-        <span class="macts"><button type="button" class="btn sm" data-act="resume" data-model="${esc(model.id)}">${ICON.play}<span>${esc(BTI18N.t('models.resume'))}</span></button><button type="button" class="btn q sm" data-act="cancel" data-model="${esc(model.id)}">${ICON.cancel}<span>${esc(BTI18N.t('models.cancel'))}</span></button></span></div>
+        <span class="macts"><button type="button" class="btn sm" data-act="resume" data-model="${esc(model.id)}">${ICON.play}<span>${esc(BTI18N.t('models.resume'))}</span></button><button type="button" class="btn q sm" data-act="cancel" data-model="${esc(model.id)}">${ICON.cancel}<span>${esc(BTI18N.t('models.cancel'))}</span></button></span></div>${refused}
     </div>`;
   }
   if (rec && rec.state === "failed") {
@@ -243,13 +247,7 @@ async function saveDir(value) {
   dirBusy = true; dirError = '';
   set($('#mcat-dir'), dirLine());
   try {
-    const r = await fetch('api/model-catalog/dir', { method: 'POST', cache: 'no-store',
-      headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
-      body: JSON.stringify({ dir: value == null ? null : value }) });
-    const body = await r.json().catch(() => ({}));
-    if (r.status === 401) { BTLock.show(!!apiKey()); throw new Error(BTI18N.t('models.needKey')); }
-    if (!r.ok) throw new Error((body.error && body.error.message) || `HTTP ${r.status}`);
-    BTLock.hide();
+    const body = await post('api/model-catalog/dir', { dir: value == null ? null : value });
     catalog = body; catDir = body.dir || ''; catCustom = !!body.custom;
     dirSaved = typeof body.found === 'number' ? body.found : 0;
     dirEditing = false; dirError = '';
@@ -270,10 +268,11 @@ function onDirAction(ev) {
   const btn = ev && ev.target && ev.target.closest ? ev.target.closest('[data-dir-act]') : null;
   if (!btn) return;
   const act = btn.getAttribute('data-dir-act');
+  const shut = () => { const edit = $('#mcat-dir [data-dir-act="edit"]'); if (edit) edit.focus(); };   // the form's own button is gone
   if (act === 'edit') { dirInput = catDir; dirEditing = true; dirError = ''; set($('#mcat-dir'), dirLine()); focusDirInput(); }
-  else if (act === 'save') saveDir(dirInput.trim());
-  else if (act === 'cancel') { dirEditing = false; dirError = ''; set($('#mcat-dir'), dirLine()); }
-  else if (act === 'reset') saveDir(null);
+  else if (act === 'save') saveDir(dirInput.trim()).then(shut);
+  else if (act === 'cancel') { dirEditing = false; dirError = ''; set($('#mcat-dir'), dirLine()); shut(); }
+  else if (act === 'reset') saveDir(null).then(shut);
 }
 
 function onDirInput(ev) { if (ev.target && ev.target.id === 'mcat-dir-input') dirInput = ev.target.value; }
@@ -283,9 +282,28 @@ function onDirKey(ev) {
   if (ev.key === 'Enter') { if (ev.preventDefault) ev.preventDefault(); saveDir(dirInput.trim()); }
   else if (ev.key === 'Escape') { dirEditing = false; dirError = ''; set($('#mcat-dir'), dirLine()); }
 }
+
+/* a redraw replaces the buttons, so the one with the focus is found again by what it does, else the download's
+   next button, else its card's header */
+function focusSpot() {
+  const on = document.activeElement, own = on && on.closest && on.closest("#mcat-grid, #mcat-local");
+  if (!own) return null;
+  const card = on.closest(".mcard"), at = card && `.mcard[data-model="${CSS.escape(card.getAttribute("data-model"))}"]`;
+  const button = ["act", "model", "path", "serve"].filter(k => on.dataset[k] !== undefined)
+    .map(k => `[data-${k}="${CSS.escape(on.dataset[k])}"]`).join("");
+  return [button && `#${own.id} ${button}`, on.closest(".mdown") && `${at} .mdown button`, at && `${at} > summary`].filter(Boolean);
+}
+function focusBack(spot, closed) {          // closed: a dialog gave the focus back to whatever had it last
+  const on = document.activeElement;
+  if (!spot || (!closed && on && on !== document.body)) return;
+  const el = spot.map(s => $(s)).find(Boolean);
+  if (el) el.focus({ preventScroll: true });
+}
+
 function draw() {
   const grid = $("#mcat-grid");
   if (!grid) return;
+  const spot = focusSpot();
   const sum = $("#mcat-sum"), foot = $("#mcat-foot");
   const dirEl = $("#mcat-dir"), localEl = $("#mcat-local");
   if (dirEl && !dirEditing) set(dirEl, dirLine());
@@ -299,6 +317,7 @@ function draw() {
       configured: int(models.filter(m => m.configured).length) });
   }
   if (localEl) set(localEl, catalog && !error ? localSection() : "");
+  focusBack(spot);
   if (foot) foot.textContent = catalog ? BTI18N.t(catalog.configured ? 'models.footHint' : 'models.noConfig') : "";
 }
 
@@ -340,7 +359,7 @@ async function pollDownloads() {
       if (downloads[id].state === "done") settled = true;   // the POST can overtake the first poll, which then never sees it running
     }
     draw();
-    const running = pending.size > 0 || Object.values(downloads).some(d => d.state === "downloading" || d.state === "resolving");
+    const running = pending.size > 0 || Object.values(downloads).some(isRunning);
     if (running) { downloadsRunning = true; progressTimer = setTimeout(pollDownloads, DOWNLOAD_POLL_MS); return; }
     if (downloadsRunning || settled) { downloadsRunning = false; refresh(); }   // the transfer left the running state: the pack list changed
     progressTimer = setTimeout(pollDownloads, DOWNLOAD_SLOW_MS);
@@ -349,21 +368,23 @@ async function pollDownloads() {
   }
 }
 
+/* a download says what it will fetch, how large it is and where it goes, and starts once that is confirmed */
 async function requestDownload(id) {
   if (!id || pending.has(id)) return;
+  const spot = focusSpot();
   pending.add(id);
   starting.add(id);
   delete downloads[id];
+  delete controlErr[id];
   draw();
   try {
-    const response = fetch("api/model-catalog/download", { method: "POST", cache: "no-store",
-      headers: Object.assign({ "Content-Type": "application/json" }, headers()),
-      body: JSON.stringify({ model: id }) });
+    const found = await post("api/model-catalog/download/check", { model: id });
+    const yes = await BTViews.console.confirm({ title: "models.downloadAsk", note: "models.downloadNote", yes: "models.download",
+      no: "models.cancel", params: { file: found.file, size: gib(found.size), free: gib(found.free), dir: found.dir } });
+    if (!yes) { starting.delete(id); pending.delete(id); draw(); focusBack(spot, true); return; }
+    const response = post("api/model-catalog/download", { model: id, revision: found.revision });
     pollDownloads();      // the lookup can take a while: keep showing the resolving record it already holds
-    const r = await response;
-    const body = await r.json().catch(() => ({}));
-    if (r.status === 401) { BTLock.show(!!apiKey()); throw new Error(BTI18N.t('models.needKey')); }
-    if (!r.ok) throw new Error((body.error && body.error.message) || `HTTP ${r.status}`);
+    await response;
     starting.delete(id);
     pollDownloads();
   } catch (e) {
@@ -374,6 +395,16 @@ async function requestDownload(id) {
   }
 }
 
+async function post(path, asked) {
+  const r = await fetch(path, { method: "POST", cache: "no-store",
+    headers: Object.assign({ "Content-Type": "application/json" }, headers()), body: JSON.stringify(asked) });
+  const body = await r.json().catch(() => ({}));
+  if (r.status === 401) { BTLock.show(!!apiKey()); throw new Error(BTI18N.t('models.needKey')); }
+  if (!r.ok) throw new Error((body.error && body.error.message) || `HTTP ${r.status}`);
+  BTLock.hide();
+  return body;
+}
+
 async function requestServe(act, alias) {
   if (!alias || servePend.has(alias)) return;
   servePend.add(alias);
@@ -381,13 +412,7 @@ async function requestServe(act, alias) {
   draw();
   let ok = false;
   try {
-    const r = await fetch(act === "load" ? "models/load" : "models/unload", { method: "POST", cache: "no-store",
-      headers: Object.assign({ "Content-Type": "application/json" }, headers()),
-      body: JSON.stringify({ model: alias }) });
-    const body = await r.json().catch(() => ({}));
-    if (r.status === 401) { BTLock.show(!!apiKey()); throw new Error(BTI18N.t('models.needKey')); }
-    if (!r.ok) throw new Error((body.error && body.error.message) || `HTTP ${r.status}`);
-    BTLock.hide();
+    await post(act === "load" ? "models/load" : "models/unload", { model: alias });
     ok = true;
   } catch (e) {
     serveErr[alias] = e.message || String(e);
@@ -404,14 +429,7 @@ async function requestConfig(path) {
   delete packErr[path];
   draw();
   try {
-    const r = await fetch("api/model-catalog/config", { method: "POST", cache: "no-store",
-      headers: Object.assign({ "Content-Type": "application/json" }, headers()),
-      body: JSON.stringify({ path }) });
-    const body = await r.json().catch(() => ({}));
-    if (r.status === 401) { BTLock.show(!!apiKey()); throw new Error(BTI18N.t('models.needKey')); }
-    if (!r.ok) throw new Error((body.error && body.error.message) || `HTTP ${r.status}`);
-    BTLock.hide();
-    catalog = body; error = "";
+    catalog = await post("api/model-catalog/config", { path }); error = "";
   } catch (e) {
     packErr[path] = e.message || String(e);
   }
@@ -431,23 +449,17 @@ function findPack(path) {
 /* deleting a pack on disk asks first, in the console's own dialog; a pack the config names leaves it too */
 async function requestDelete(path) {
   if (!path || deleting.has(path)) return;
-  const box = BTViews.console, pack = findPack(path);
-  const ask = pack && pack.registered ? "models.deleteAskConfig" : "models.deleteAsk";
-  const yes = box && box.confirm
-    ? await box.confirm({ title: ask, yes: "models.delete", no: "models.cancel" }) : false;
+  const pack = findPack(path), spot = focusSpot();
+  if (!pack) return;
+  const yes = await BTViews.console.confirm({ title: pack.registered ? "models.deleteAskConfig" : "models.deleteAsk",
+    yes: "models.delete", no: "models.cancel", params: { file: pack.file } });
+  focusBack(spot, true);
   if (!yes) return;
   deleting.add(path);
   delete packErr[path];
   draw();
   try {
-    const r = await fetch("api/model-catalog/delete", { method: "POST", cache: "no-store",
-      headers: Object.assign({ "Content-Type": "application/json" }, headers()),
-      body: JSON.stringify({ path }) });
-    const body = await r.json().catch(() => ({}));
-    if (r.status === 401) { BTLock.show(!!apiKey()); throw new Error(BTI18N.t('models.needKey')); }
-    if (!r.ok) throw new Error((body.error && body.error.message) || `HTTP ${r.status}`);
-    BTLock.hide();
-    catalog = body; error = "";
+    catalog = await post("api/model-catalog/delete", { path, confirm: pack.file }); error = "";
   } catch (e) {
     packErr[path] = e.message || String(e);
   }
@@ -455,29 +467,12 @@ async function requestDelete(path) {
   draw();
 }
 
-async function send(path, id) {
-  const r = await fetch(path, { method: "POST", cache: "no-store",
-    headers: Object.assign({ "Content-Type": "application/json" }, headers()),
-    body: JSON.stringify({ model: id }) });
-  const body = await r.json().catch(() => ({}));
-  if (r.status === 401) { BTLock.show(!!apiKey()); throw new Error(BTI18N.t('models.needKey')); }
-  if (!r.ok) throw new Error((body.error && body.error.message) || `HTTP ${r.status}`);
+/* pause, resume or cancel a download: a refusal (no space to go on, another server writing the file) shows under its progress */
+async function control(act, id) {
+  if (!id) return;
+  delete controlErr[id];
+  try { await post(`api/model-catalog/download/${act}`, { model: id }); } catch (e) { controlErr[id] = e.message || String(e); draw(); }
   pollDownloads();
-}
-
-async function cancelDownload(id) {
-  if (!id) return;
-  try { await send("api/model-catalog/download/cancel", id); } catch (e) { /* the next poll shows the server's state */ }
-}
-
-async function pauseDownload(id) {
-  if (!id) return;
-  try { await send("api/model-catalog/download/pause", id); } catch (e) { /* the next poll shows the server's state */ }
-}
-
-async function resumeDownload(id) {
-  if (!id) return;
-  try { await send("api/model-catalog/download/resume", id); } catch (e) { /* the next poll shows the server's state */ }
 }
 
 /* the header folds a card away, folded by default; the set keeps what was opened across the redraws the poll makes */
@@ -497,9 +492,7 @@ function onAction(ev) {
   if (act === "delete") return requestDelete(btn.getAttribute("data-path"));
   if (!id) return;
   if (act === "download") requestDownload(id);
-  else if (act === "cancel") cancelDownload(id);
-  else if (act === "pause") pauseDownload(id);
-  else if (act === "resume") resumeDownload(id);
+  else if (act === "cancel" || act === "pause" || act === "resume") control(act, id);
 }
 
 function resumePolling() { pollDownloads(); }
@@ -520,5 +513,5 @@ if (dirEl) {
   dirEl.addEventListener("input", onDirInput);
   dirEl.addEventListener("keydown", onDirKey);
 }
-return { start, stop, state, unlocked, download: requestDownload, cancel: cancelDownload, pause: pauseDownload, resume: resumeDownload };
+return { start, stop, state, unlocked, download: requestDownload, cancel: id => control("cancel", id), pause: id => control("pause", id), resume: id => control("resume", id) };
 })();

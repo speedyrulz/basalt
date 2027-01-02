@@ -64,13 +64,13 @@
 .mdown { display: flex; flex-direction: column; gap: 8px; } .mdown .btn { align-self: flex-start; }
 .mprog { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .mprog i { display: block; width: 100%; height: 100%; background: var(--accent); border-radius: 2px; transform-origin: left center; transition: transform .3s linear; }
-.mprogline { display: flex; align-items: center; gap: 10px; font: var(--fs-meta)/1.4 var(--font-mono); color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.mprogline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; font: var(--fs-meta)/1.4 var(--font-mono); color: var(--fg-3); font-variant-numeric: tabular-nums; }
 .mprogline span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mprogline .mstat { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.mprogline .mstat { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
 .mprogline .mstat > span { min-width: 0; }
 .mprogline .btn { flex: none; }
-.mprogline > .btn { margin-left: auto; }
-.mprogline .macts { margin-left: auto; display: flex; gap: 6px; flex: none; }
+.mprogline > .btn { margin-inline-start: auto; }
+.mprogline .macts { margin-inline-start: auto; display: flex; gap: 6px; flex: none; overflow: visible; }
 .mfail { display: flex; align-items: center; gap: 6px; font: var(--fs-meta)/1.4 var(--font-sans); color: var(--err); }
 .mfail .ic { flex: none; }
 /* a running load or download: the spinner turns; reduced motion keeps the arc still */

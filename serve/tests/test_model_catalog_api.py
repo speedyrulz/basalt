@@ -182,7 +182,7 @@ class Api(unittest.TestCase):
             rows = [p for m in listed["models"] for p in m["packs"] if p["file"] == kept.name] + \
                 [p for p in listed["local"] if p["file"] == kept.name]
             self.assertEqual(sorted(p["path"] for p in rows), sorted([str(kept), str(other)]))
-            status, body = self._post("/api/model-catalog/delete", {"path": str(other)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(other), "confirm": other.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(other.exists())
             self.assertTrue(kept.exists(), "the pack of the same name in the other folder stays")
@@ -197,7 +197,7 @@ class Api(unittest.TestCase):
         pack = Path(self.tmp.name) / "Orphan-Delete.basalt"
         pack.write_bytes(b"x" * 10)
         with self._model_dir(Path(self.tmp.name)):
-            status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(pack.exists())
             self.assertNotIn(pack.name, [p["file"] for p in body["local"]])
@@ -245,7 +245,7 @@ class Api(unittest.TestCase):
         config, shared, old = self._with_config([{"model": str(keep), "alias": "keep"},
                                                  {"model": str(pack), "alias": "named-delete"}])
         try:
-            status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(pack.exists())
             saved = json.loads(config.read_text(encoding="utf-8"))["models"]
@@ -277,7 +277,7 @@ class Api(unittest.TestCase):
 
         try:
             with mock.patch.object(model_catalog, "pack_files", side_effect=during):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 200, body)
             self.assertTrue(added.wait(5), "the config add answers once the deletion is done")
             self.assertTrue(answer["blocked"], "the config add waits for the deletion, not naming the pack again")
@@ -293,7 +293,7 @@ class Api(unittest.TestCase):
         first.write_bytes(b"1" * 10)
         second.write_bytes(b"2" * 10)
         with self._model_dir(Path(self.tmp.name)):
-            status, body = self._post("/api/model-catalog/delete", {"path": str(first)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(first), "confirm": first.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(first.exists())
             self.assertFalse(second.exists(), "the pack's other parts go with it")
@@ -332,7 +332,7 @@ class Api(unittest.TestCase):
         shared.config_entries = [{"alias": "first", "model": str(pack)}, {"alias": "second", "model": str(pack)}]
         shared.config_dir = self.tmp.name
         try:
-            status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 409, body)
             self.assertIn("second is loaded: unload it first", body["error"]["message"])
             self.assertTrue(pack.exists())
@@ -355,14 +355,14 @@ class Api(unittest.TestCase):
                 return real_unlink(part, *args, **kwargs)
 
             with mock.patch.object(Path, "unlink", fail_on_second):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(first)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(first), "confirm": first.name})
             self.assertEqual(status, 500, body)
             self.assertTrue(first.exists(), "the root stays, so the pack is still listed and addressable")
             self.assertTrue(second.exists())
             with urllib.request.urlopen(self.base + "/api/model-catalog", timeout=30) as r:
                 listed = json.loads(r.read())
             self.assertIn(first.name, [p["file"] for p in listed["local"]])
-            status, body = self._post("/api/model-catalog/delete", {"path": str(first)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(first), "confirm": first.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(first.exists())
             self.assertFalse(second.exists(), "the retry takes the later part and the root")
@@ -389,7 +389,7 @@ class Api(unittest.TestCase):
         try:
             with mock.patch.object(front, "loaded", return_value=False), \
                     mock.patch.object(model_catalog, "pack_files", side_effect=during):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 200, body)
             self.assertEqual(seen["state"], "failed", "a turn is refused while the pack is held")
             self.assertIn("is being deleted", seen["error"])
@@ -424,7 +424,7 @@ class Api(unittest.TestCase):
         entries = [{"alias": "ready-keep", "model": str(keep)}, {"alias": "ready-pack", "model": str(pack)}]
         try:
             with mock.patch.object(front, "loaded", return_value=False):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 200, body)
             self.assertIn(front, router._deleted)
             # the pack is downloaded again and added to the config under the deleted alias, before any restart
@@ -436,7 +436,7 @@ class Api(unittest.TestCase):
             self.assertTrue(row["registered"])
             self.assertIsNone(row["serve"], "the tombstoned alias is not a model the server can load")
             with mock.patch.object(front, "loaded", return_value=False):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(pack.exists(), "a pack added back under a deleted alias can be deleted again")
         finally:
@@ -472,14 +472,14 @@ class Api(unittest.TestCase):
             release.wait(5)
             return real_checked(value)
 
-        pick = mock.Mock(return_value=[("Race-Pack.basalt", 10)])
+        pick = mock.Mock(return_value=pack_download.Pack("0" * 40, [pack_download.PackFile("Race-Pack.basalt", 10, "0" * 64)]))
         answers = {}
 
         def change():
             answers["dir"] = self._post("/api/model-catalog/dir", {"dir": str(new_folder)})
 
         def download():
-            answers["download"] = self._post("/api/model-catalog/download", {"model": "Qwen3.8-Flash-Next"})
+            answers["download"] = self._post("/api/model-catalog/download", {"model": "Qwen3.8-Flash-Next", "revision": "0" * 40})
 
         try:
             with mock.patch.object(model_catalog, "checked_dir", side_effect=checking), \
@@ -535,10 +535,10 @@ class Api(unittest.TestCase):
         def slow_pick(repo, model_id, timeout=30.0):
             entered.set()
             release.wait(10)
-            return [("Slow-Pack.basalt", 10)]
+            return pack_download.Pack("0" * 40, [pack_download.PackFile("Slow-Pack.basalt", 10, "0" * 64)])
 
         def lookup():
-            answers["download"] = self._post("/api/model-catalog/download", {"model": "Qwen3.8-Flash-Next"})
+            answers["download"] = self._post("/api/model-catalog/download", {"model": "Qwen3.8-Flash-Next", "revision": "0" * 40})
 
         def probe():
             t0 = time.monotonic()
@@ -592,14 +592,14 @@ class Api(unittest.TestCase):
         try:
             front.loading = True
             with mock.patch.object(front, "loaded", return_value=False):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 409, body)
             self.assertIn("busy-delete is loading: try again in a moment", body["error"]["message"])
             front.loading = False
             with mock.patch.object(front, "loaded", return_value=False):
                 router.busy[front] = 1
                 try:
-                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                    status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
                 finally:
                     router.busy[front] = 0
             self.assertEqual(status, 409, body)
@@ -635,7 +635,7 @@ class Api(unittest.TestCase):
         with self._model_dir(None):             # the pack's folder relies on its own config entry
             try:
                 with mock.patch.object(Path, "unlink", fail_on_tail):
-                    status, body = self._post("/api/model-catalog/delete", {"path": str(root)})
+                    status, body = self._post("/api/model-catalog/delete", {"path": str(root), "confirm": root.name})
                 self.assertEqual(status, 500, body)
                 self.assertTrue(root.exists() and tail.exists())
                 entries = json.loads(config.read_text(encoding="utf-8"))["models"]
@@ -644,7 +644,7 @@ class Api(unittest.TestCase):
                     listed = json.loads(r.read())
                 self.assertIn(root.name, [p["file"] for p in listed["local"]],
                               "the leftover's folder is still scanned after its config entry went")
-                status, body = self._post("/api/model-catalog/delete", {"path": str(root)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(root), "confirm": root.name})
                 self.assertEqual(status, 200, body)
                 self.assertFalse(root.exists())
                 self.assertFalse(tail.exists())
@@ -663,7 +663,7 @@ class Api(unittest.TestCase):
         config, shared, old = self._with_config([{"model": str(pack), "alias": "only"}])
         try:
             before = config.read_text(encoding="utf-8")
-            status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 400, body)
             self.assertIn("only model", body["error"]["message"])
             self.assertTrue(pack.exists())
@@ -682,7 +682,7 @@ class Api(unittest.TestCase):
         shared.config_entries = [{"alias": "loaded-delete", "model": str(pack)}]
         shared.config_dir = self.tmp.name
         try:
-            status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 409, body)
             self.assertIn("is loaded: unload it first", body["error"]["message"])
             self.assertTrue(pack.exists())
@@ -707,7 +707,7 @@ class Api(unittest.TestCase):
                                                                {"model": str(moved), "alias": "edit-moved"}]}) + "\n",
                           encoding="utf-8")   # a console edit the startup snapshot never saw
         try:
-            status, body = self._post("/api/model-catalog/delete", {"path": str(moved)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(moved), "confirm": moved.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(moved.exists())
             saved = json.loads(config.read_text(encoding="utf-8"))["models"]
@@ -732,7 +732,7 @@ class Api(unittest.TestCase):
         try:
             with mock.patch.object(front, "loaded", return_value=False), \
                     mock.patch.object(model_catalog, "pack_files", return_value=[junk]):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 500, body)
             self.assertIn("its config entries are already removed", body["error"]["message"])
             self.assertTrue(pack.exists())
@@ -742,7 +742,7 @@ class Api(unittest.TestCase):
             self.assertIn(front, router._deleted, "its entry is gone, so the model stays shut until the restart")
             self.assertNotIn(front, router._deleting)
             with mock.patch.object(front, "loaded", return_value=False):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(pack.exists())
             self.assertNotIn(pack.name, [p["file"] for p in body["local"]])
@@ -772,7 +772,7 @@ class Api(unittest.TestCase):
         try:
             with mock.patch("serve.config_edit.flag_refused", return_value=False), \
                     mock.patch("serve.config_check.engine_flags_of", return_value=None):
-                status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+                status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(pack.exists())
             self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["models"],
@@ -788,7 +788,7 @@ class Api(unittest.TestCase):
                                                  {"model": str(pack), "alias": "sole-b"}])
         try:
             before = config.read_text(encoding="utf-8")
-            status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 400, body)
             self.assertIn("only model", body["error"]["message"])
             self.assertTrue(pack.exists(), "no file goes when the config cannot let every entry of the pack go")
@@ -804,7 +804,7 @@ class Api(unittest.TestCase):
                                                  {"model": str(pack), "alias": "twin-a"},
                                                  {"model": str(pack), "alias": "twin-b"}])
         try:
-            status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 200, body)
             self.assertFalse(pack.exists())
             self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["models"],
@@ -833,7 +833,7 @@ class Api(unittest.TestCase):
         shared.config_dir = self.tmp.name
         front.model = "ghost"
         try:
-            status, body = self._post("/api/model-catalog/delete", {"path": str(pack)})
+            status, body = self._post("/api/model-catalog/delete", {"path": str(pack), "confirm": pack.name})
             self.assertEqual(status, 409, body)
             self.assertIn("ghost is loaded: unload it first", body["error"]["message"])
             self.assertTrue(pack.exists())
