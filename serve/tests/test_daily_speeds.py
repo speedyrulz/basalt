@@ -423,7 +423,7 @@ sys.exit(server.main())
         got = run()
         self.assertIn("shared True", got.stdout, got.stdout + got.stderr)
         self.assertIn("writer 1", got.stdout)
-        setups = json.loads(re.search(r"^setups (.*)$", got.stdout, re.M)[1])
+        setups = json.loads(re.search(r"setups (\[[^\]]*\])", got.stdout)[1])
         for name, n, setup in (("a", 1, setups[0]), ("b", 2, setups[1])):
             rows = [json.loads(x) for x in (self.dir / f"c.totals.{name}.basalt.speeds.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual([(r["decode"]["n"], r["build"], r["setup"]) for r in rows], [(n, BUILD, setup)])
