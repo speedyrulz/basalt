@@ -148,6 +148,43 @@
 #chat .cps span { position: relative; min-width: 28px; min-height: 28px; }   /* room for the button on a sliver of a picture */
 #chat .cps img { display: block; max-width: 160px; max-height: 160px; border: 1px solid var(--line); border-radius: 8px; }
 #chat .cpg { margin: 0 4px 6px; font: 400 12.5px/1.4 var(--font-sans); color: var(--fg-3); overflow-wrap: anywhere; }
+/* the saved chats (chat-saved.js), in the conversation's place: the switch and what it means, the search, a row per chat */
+#chat.svon > :not(.chd, .svd) { display: none; }
+#chat .x.sv { margin-right: -8px; }
+#chat .x.sv[aria-expanded="true"] { color: var(--accent); }
+#chat .svd { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 0; overflow-y: auto; outline: none; }
+#chat .svs p { margin-top: 6px; font: 400 12.5px/1.45 var(--font-sans); color: var(--fg-2); }
+#chat .svw { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 32px; font: 500 14px/1.3 var(--font-sans); text-align: start; }
+#chat .svw i { position: relative; flex: none; width: 34px; height: 20px; border: 1px solid var(--fg-3); border-radius: 10px; }
+#chat .svw i::before { content: ""; position: absolute; top: 3px; inset-inline-start: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--fg-3); transition: inset-inline-start .12s; }
+#chat .svw[aria-checked="true"] i { border-color: var(--accent); }
+#chat .svw[aria-checked="true"] i::before { inset-inline-start: 17px; background: var(--accent); }
+#chat .svw[aria-disabled="true"] { opacity: .6; cursor: not-allowed; }
+#chat .svq { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+#chat .svq p { flex: 0 0 100%; margin: 0 0 2px; color: var(--fg); }
+#chat .svd input { flex: none; width: 100%; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font: 400 14px/1.3 var(--font-sans); }
+#chat .svd input:focus { outline: none; border-color: var(--accent-line); }
+#chat .svd input::placeholder { color: var(--fg-3); opacity: 1; }
+#chat .svm { font: 400 12.5px/1.45 var(--font-sans); color: var(--fg); overflow-wrap: anywhere; }
+#chat .svm:empty { margin-top: -12px; }   /* takes no room, and stays in the page so that its words are announced */
+#chat .svh { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }   /* for screen readers */
+#chat .svl { flex: 1 0 auto; display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+#chat .svl li { display: flex; align-items: center; border-bottom: 1px solid var(--line-soft); }
+#chat .svl .nil { margin: auto; border: 0; }
+#chat .svo { flex: 1; min-width: 0; display: grid; gap: 5px; padding: 10px 6px 10px 0; text-align: start; }
+#chat .svt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 14px/1.3 var(--font-sans); color: var(--fg); }
+#chat .svi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 11.5px/1.3 var(--font-mono); color: var(--fg-3); }
+#chat .svi.er { color: var(--err); font-family: var(--font-sans); white-space: normal; }
+#chat div.svo .svt { color: var(--fg-3); }
+#chat button.svo:hover .svt, #chat li.on .svt { color: var(--accent); }
+#chat .svo:focus-visible { outline-offset: -2px; }
+#chat .svb { flex: none; display: grid; place-items: center; width: 34px; height: 36px; border-radius: 6px; color: var(--fg-3); }
+#chat .svb:hover { color: var(--fg); background: var(--surface); }
+#chat .svb:focus-visible { outline-offset: -2px; }
+#chat .svb.del:hover, #chat .svb.armed, #chat .btn.del:hover, #chat .btn.armed { color: var(--err); }
+#chat .svb.armed, #chat .btn.armed { box-shadow: inset 0 0 0 1px var(--err); }
+#chat .svf { position: sticky; bottom: 0; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 -16px; padding: 10px 16px; border-top: 1px solid var(--line-soft); background: var(--bg); }
+#chat .svc { font: 400 12px/1 var(--font-mono); color: var(--fg-3); }
 
 /* ---------- the Bench panel (bench.js): the fixtures as rows over the dimmed page; the result swaps to the card above ---------- */
 .bnp { width: min(520px, calc(calc(100 * var(--vw)) - 40px)); padding: 20px 22px 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; outline: none; box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }

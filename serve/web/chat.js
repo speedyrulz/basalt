@@ -1,12 +1,13 @@
 "use strict";
 /* The chat drawer: a test bench for the loaded model, one conversation streamed from POST v1/chat/completions.
    It opens from the right under the top bar, over the page. Messages, the two settings and the open state live in
-   sessionStorage so a reload keeps them. Model text is rendered by marked with raw HTML
+   sessionStorage so a reload keeps them; the chats kept for longer are chat-saved.js's. Model text is rendered by marked with raw HTML
    escaped (see CHAT_MD). Pictures in a message are chat-images.js's. */
 
 const CHAT_ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const chatEsc = s => String(s ?? "").replace(/[&<>"']/g, c => CHAT_ESC[c]);
 const CHAT_PICS = typeof BTImages !== "undefined" ? BTImages : require("./chat-images.js");
+const CHAT_SAVED = typeof BTSaved !== "undefined" ? BTSaved : require("./chat-saved.js");
 
 /* ---- the renderer: text in, escaped markup out ---- */
 const CHAT_COPY = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 5.5V4.5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h1"/><rect x="5.5" y="5.5" width="8" height="8" rx="2"/></svg>`;
@@ -364,14 +365,19 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   const get = k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } };
   // false when the value is over what the browser keeps; private mode keeps nothing and is no news
   const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (e) { return e.name !== "QuotaExceededError"; } return true; };
-  let S = { msgs: [], think: true, ctx: false, open: false };
+  // saved: the record this conversation is stored at, { id, rev, n }; away: its messages are there alone and not read yet
+  let S = { msgs: [], saved: {}, away: false, think: true, ctx: false, open: false };
   try { Object.assign(S, JSON.parse(get(KEY) || "{}")); } catch (_) { /* a damaged copy starts fresh */ }
   if (!Array.isArray(S.msgs)) S.msgs = [];
   S.ctx = S.ctx === true;
   S.open = false;                                 // a load or refresh never opens the drawer
-  let kept = true;                                // the last save held the whole conversation
-  const save = () => { kept = put(KEY, JSON.stringify({ ...S, msgs: CHAT_PICS.stored(S.msgs) })); if (root) note(); };
-  let root, log, ta, pics, ctl = null, streaming = false, streamingSalty = false;
+  let kept = true;                                // a reload brings the whole conversation back
+  // one over what the tab can keep leaves only its place among the saved chats; one that is not there leaves the last copy that fitted
+  const save = () => {
+    kept = put(KEY, JSON.stringify({ ...S, msgs: CHAT_PICS.stored(S.msgs) })) || !!saved?.holds() && put(KEY, JSON.stringify({ ...S, msgs: [], away: true }));
+    if (root) note();
+  };
+  let root, log, ta, pics, saved, ctl = null, streaming = false, streamingSalty = false;
   let sending = "";       // the model a reply under way goes to: every round of it names this one, whatever loads meanwhile
   let picking = false;    // the header's model menu is open
   // with several loaded, the models the chat can talk to: every loaded one, asleep included (a request wakes it), none parked in RAM
@@ -813,13 +819,14 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   }
 
   // the line under the field: why a press on Send did nothing, else which pictures were not added, else how to go on when the server
-  // took none of a request with pictures, else that a reload would not bring the conversation back, else that the model gets none of the pictures
+  // took none of a request with pictures, else why the chat is not among the saved ones, else that a reload would not
+  // bring the conversation back, else that the model gets none of the pictures
   let blocked = "";
   function note(key = blocked) {
     blocked = key;
     const el = root.querySelector(".cno"), held = S.msgs.some(CHAT_PICS.held), last = S.msgs.at(-1);
-    const text = key ? t(key) : pics.problem() || (held && last.reads && last.error && !last.stats ? t("chat.imgFailed") : !kept ? t("chat.notKept")
-      : noPics() === "chat.imgNoVision" && (pics.count() || held) ? t("chat.imgOmitted") : "");
+    const text = key ? t(key) : pics.problem() || (held && last.reads && last.error && !last.stats ? t("chat.imgFailed") : saved.problem() || (!kept ? t("chat.notKept")
+      : noPics() === "chat.imgNoVision" && (pics.count() || held) ? t("chat.imgOmitted") : ""));
     if (el.textContent !== text) el.textContent = text;
   }
   async function send() {
@@ -828,44 +835,56 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     if (!text && !pics.count()) return;
     if (!model) { note(noModel()); return; }
     if (pics.busy()) { note("chat.imgBusy"); return; }
+    if (S.away) { note("saved.loading"); return; }
     note(""); sending = model;
     const reads = !noPics(), images = pics.send();
     S.msgs.push({ role: "user", content: text, ...(images.length ? { images } : {}) }); ended = false;
     ta.value = ""; put(DRAFT, ""); resize();
     streaming = true; cost = 0; ctl = new AbortController();
-    const signal = ctl.signal, salty = on();
+    const signal = ctl.signal, salty = on(), { msgs, saved: at } = S;      // the reply ends in its own conversation, whichever is on screen then
     streamingSalty = salty;
     chrome(); draw();
-    await chatRun({ msgs: S.msgs, on: salty, reads, max: SALTY_MAX_ROUNDS,
+    saved.keep(msgs, at, model);
+    await chatRun({ msgs, on: salty, reads, max: SALTY_MAX_ROUNDS,
       stream: (m, messages, last) => { save(); draw(); return streamOnce(m, messages, signal, last ? undefined : chatTools(salty)); },
       exec: c => runTool(c, signal), change: () => draw(),
       capText: t("chat.toolsCap"), failText: e => t("chat.failed", { error: e.message }) });
-    streaming = false; streamingSalty = false; ctl = null; ended = true;
-    save(); chrome(); draw();
+    streaming = false; streamingSalty = false; ctl = null; ended = S.msgs === msgs;
+    saved.keep(msgs, at, model); save(); chrome(); draw();
   }
 
   function resize() { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`; ta.style.overflowY = ta.scrollHeight > 160 ? "auto" : "hidden"; }
   function setOpen(v) {
     const held = !v && root.contains(document.activeElement);
+    if (!v && saved.shown()) saved.show(false);
     S.open = !!v; picking = false; root.classList.toggle("open", S.open); root.inert = !S.open; save();
     if (typeof BTBar !== "undefined") BTBar.refresh();
     if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); } else { buddy(); if (held) document.querySelector('#top [data-k="chat"]')?.focus(); }
   }
-  function newChat() { ctl?.abort(); ended = false; S.msgs = []; put(DRAFT, ""); ta.value = ""; cost = 0; pics.clear(); resize(); save(); chrome(); draw(); ta.focus(); }
+  // another conversation in this one's place: an empty one, or a saved one that goes on at its record
+  function start(msgs, at) { ctl?.abort(); ended = false; S.msgs = msgs; S.saved = at; S.away = false; cost = 0; atEnd = true; if (saved.shown()) saved.show(false); save(); chrome(); draw(); ta.focus(); }
+  // after a reload: the messages of a chat too long for the tab, unless another took its place meanwhile
+  async function comeBack() {
+    const at = S.saved, msgs = await saved.load(at);
+    if (S.saved !== at || !S.away) return;
+    S.msgs = msgs; S.away = false; save(); note(""); chrome(); draw();
+  }
+  function newChat() { put(DRAFT, ""); ta.value = ""; pics.clear(); resize(); start([], {}); }
 
   function build() {
     root = document.createElement("aside");
     root.id = "chat"; root.inert = true; root.tabIndex = -1; root.setAttribute("data-i18n-aria-label", "chat.title");
     root.innerHTML = `<div class="chd"><span class="mw"><span class="mdl"></span><span class="pk" hidden></span><span class="cx" hidden></span></span><span class="grow"></span>`
-      + `<button type="button" class="x nw" data-new data-i18n-aria-label="chat.newChat" data-i18n-title="chat.newChat"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>`
+      + CHAT_SAVED.BUTTON + `<button type="button" class="x nw" data-new data-i18n-aria-label="chat.newChat" data-i18n-title="chat.newChat"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>`
       + `<button type="button" class="x" data-close data-i18n-aria-label="chat.close" data-i18n-title="chat.close"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`
-      + `</div><div class="clog" role="log" aria-live="off" tabindex="-1"></div>`
+      + `</div><div class="clog" role="log" aria-live="off" tabindex="-1"></div>${CHAT_SAVED.PANEL}`
       + `<button type="button" class="bub" data-buddy></button>`
       + `<div class="cin"><div class="cbox">${CHAT_PICS.FIELD}<textarea rows="1" data-i18n-aria-label="chat.message" data-i18n-placeholder="chat.placeholder"></textarea></div><button type="button" class="btn sm" data-send></button></div><p class="cno" role="status"></p><div class="copt"><button type="button" class="tg" data-think aria-pressed="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .5 6.6A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.5 6.6A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span data-i18n="chat.thinking"></span></button><button type="button" class="tg" data-ctx aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.48 9.21L22.11 10.72L22.11 13.76L19.48 15.27L16.85 13.76L16.85 10.72Z M15.74 15.69L18.37 17.20L18.37 20.24L15.74 21.75L13.12 20.24L13.12 17.20Z M8.26 15.69L10.88 17.20L10.88 20.24L8.26 21.75L5.63 20.24L5.63 17.20Z M4.52 9.21L7.15 10.72L7.15 13.76L4.52 15.27L1.89 13.76L1.89 10.72Z M8.26 2.73L10.88 4.24L10.88 7.28L8.26 8.79L5.63 7.28L5.63 4.24Z M15.74 2.73L18.37 4.24L18.37 7.28L15.74 8.79L13.12 7.28L13.12 4.24Z" stroke-linejoin="round"/><path d="M12.00 9.21L14.62 10.72L14.62 13.76L12.00 15.27L9.38 13.76L9.38 10.72Z" fill="currentColor" stroke-linejoin="round"/></svg><span>Salty</span></button><span class="grow"></span><span class="cu" data-i18n-title="chat.ctxUse"></span></div>`;
     document.body.append(root);
     BTI18N.apply(root);
     log = root.querySelector(".clog"); ta = root.querySelector("textarea");
     pics = CHAT_PICS.panel(root, { t, refuse: noPics, changed: () => { note(""); usage(); } });
+    saved = CHAT_SAVED.panel(root, { t, chat: () => ({ msgs: S.msgs, at: S.saved, model: sending || target(), busy: streaming }), open: start, changed: save });
     BTBuddy.attach(root, { log, box: root.querySelector(".cbox"), send: root.querySelector("[data-send]"), bub: root.querySelector(".bub"), tip: nextTip, changed: buddy });
     log.addEventListener("scroll", scrolled, { passive: true });
     ta.value = get(DRAFT) || "";
@@ -882,6 +901,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       else if (b.hasAttribute("data-buddy")) nextTip();
       else if (b.hasAttribute("data-close")) setOpen(false);
       else if (b.hasAttribute("data-new")) newChat();
+      else if (b.hasAttribute("data-saved")) saved.show(!saved.shown());
       else if (b.hasAttribute("data-think")) { S.think = !S.think; save(); chrome(); }
       else if (b.hasAttribute("data-ctx")) { if (!docsErr) { S.ctx = !S.ctx; save(); chrome(); } }
       else if (b.dataset.tl != null) { const m = S.msgs[+b.dataset.tl]; if (m) { m.open = !m.open; save(); draw(false); } }
@@ -907,17 +927,19 @@ const BTChat = typeof document === "undefined" ? null : (function () {
         return;
       }
       if (e.key !== "Escape" || !S.open || document.querySelector("dialog[open], #top .pp")) return;     // a dialog or a top bar menu over it shuts first
-      if (picking) { pickMenu(false); return; }          // Escape shuts the menu first, then the drawer
+      if (picking) { pickMenu(false); return; }          // Escape shuts the menu first, then the saved chats, then the drawer
+      if (saved.back()) { e.preventDefault(); return; }
       setOpen(false);
     });
     // a click anywhere but the menu shuts it (the path was taken at dispatch: the button the click redrew still counts as inside)
     document.addEventListener("click", e => { if (picking && !e.composedPath().includes(root.querySelector(".pk"))) { picking = false; header(); } });
     resize();
     probeDocs();
+    if (S.away) comeBack();
   }
   // a language switch: the drawer's words (data-i18n) were re-applied by BTI18N; the controls and the turns redraw from the state
   // held here, so the draft, the messages, the scroll and a reply still streaming stay as they are
-  BTI18N.onChange(() => { if (!root) return; pics.relabel(); chrome(); draw(false); });
+  BTI18N.onChange(() => { if (!root) return; pics.relabel(); saved.draw(); chrome(); draw(false); });
   // an interrupted stream in a stored copy is a stopped reply, and a save cut off by a reload can be pressed again
   S.msgs.forEach(m => { if (m.card && m.card.state === "saving") m.card.state = "open"; });
   S.msgs.forEach(m => { if (m.role === "assistant" && !m.stats && !m.error && !m.stopped && !m.content && !m.reasoning) m.stopped = true; });

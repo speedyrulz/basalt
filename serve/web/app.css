@@ -172,7 +172,7 @@ td, th, .v, .num { font-family: var(--font-mono); font-variant-numeric: tabular-
 .pp .mi.md.sub .tx { padding-inline-start: 12px; border-inline-start: 1px solid var(--line); }
 
 /* ---------- the locked screen (lock.js): the page body is one centred panel over the Share card's terrain ---------- */
-body.locked > main, body.locked > .tail { display: none; }
+body.locked > main, body.locked > .tail, body.locked > #chat { display: none; }
 body.locked .top { background: #090B0D; border-bottom-color: var(--line-soft); }
 .top .locked { font: 500 13px/1 var(--font-sans); color: var(--fg-3); }
 .lock { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #090B0D; }
