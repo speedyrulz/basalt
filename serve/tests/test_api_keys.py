@@ -340,12 +340,12 @@ class Isolation(TwoKeys):
 
     def test_none_can_be_made_without_the_servers_key_or_a_file(self):
         self.svc.named_keys = NamedKeys()
-        for key, why in (("admin", "--keys-file"), ("", "--api-key")):
+        for key, reason, why in (("admin", "no_keys_file", "--keys-file"), ("", "no_server_key", "--api-key")):
             self.svc.api_key = key
             code, _, got = self.request("/api/keys/create", {"name": "x"}, self.admin)
-            self.assertEqual(code, 409)
+            self.assertEqual((code, got["error"]["code"]), (409, reason))
             self.assertIn(why, got["error"]["message"])
-            self.assertEqual(self.request("/api/keys", None, self.admin)[2], {"keys": [], "unavailable": got["error"]["message"]})
+            self.assertEqual(self.request("/api/keys", None, self.admin)[2], {"keys": [], "unavailable": got["error"]})
 
 
 WHY = "/home/someone/packs/m.totals.json is no totals file"

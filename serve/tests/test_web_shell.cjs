@@ -178,7 +178,7 @@ for (const [file, name] of [["app.js", "console"], ["models.js", "models"], ["mo
   ctx.document.querySelector = s => s === "main:not([hidden])" ? main : null;
   vm.runInNewContext(web("lock.js") + "\nglobalThis.BTLock = BTLock;", ctx);
   ctx.BTLock.init(k => sent.push(k));
-  ctx.BTLock.show(false);
+  ctx.BTLock.show("");
   const enter = k => { parts["#key"].value = k; parts.form.onsubmit({ preventDefault() {} }); };
   enter("\u044b\u0443\u043b");
   assert.deepEqual([sent.length, kept["basalt.key"], parts[".note"].textContent, parts[".inp"].classList.bad], [0, undefined, "lock.refused", true]);
@@ -190,7 +190,7 @@ for (const [file, name] of [["app.js", "console"], ["models.js", "models"], ["mo
 }
 
 // a control reached by keyboard shows the page's outline: no stylesheet takes it away
-for (const f of ["app.css", "monitor_share.css", "chat_bench.css", "bench-history.css", "buddy.css", "rtl.css", "config.css"]) {
+for (const f of ["app.css", "monitor_share.css", "chat_bench.css", "bench-history.css", "buddy.css", "rtl.css", "config.css", "keys.css"]) {
   const bare = web(f).replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]*:focus-visible[^{}]*\{[^}]*outline:\s*(none|0)[^}]*\}/g);
   assert.equal(bare, null, f);
 }
