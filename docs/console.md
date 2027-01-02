@@ -15,9 +15,9 @@ the icons: Chat, Share, the cogwheel and the `...` menu.
   place of the power and sleep icons: they share their base model's engine. Each row has a facts line, the context, the cards and an icon
   for image or video input, with the KV type and slots in its tooltip; click the name to copy it. Unload and Sleep are off, with
   the reason, while the model has a request running or queued. With several loaded, the control counts them.
-  A yellow line names the settings the config file has [changed since](#what-waits-for-a-restart) the start.
+  A yellow line names the settings the config file has [changed](#what-is-not-in-use-yet) and the model does not run with yet.
 - **The cogwheel** opens the [config editor](#the-config-editor). A yellow arrow beside it says that the config file sets something
-  the server does not run with, or has an error; it goes with the next restart, or when the file is changed back.
+  the server does not run with, or has an error; it goes with a [reload](#reloading-a-model) or a restart, or when the file is changed back.
 - **`...`:** the server's address, with a copy button, Show Salty (he stands in the [chat](#salty)), and the language, one of the
   console's languages. The choice changes every label, the chat's included, and nothing the model reads.
 - **The API key:** a server started with `api-key` shows a lock screen until the key is pasted; the console keeps it for the
@@ -95,11 +95,11 @@ the file, and nothing is written until you press Save there.
 
 - **What Save does:** the server makes the edit in the file itself, so comments, order and formatting stay, after the checks a
   start makes. If the file changed since the card was drawn, the card and the editor show the change against the new file and wait for another press.
-- **When it takes effect:** at the server's next start. The file is read at start only; unloading, loading, sleeping or waking a
-  model keeps the settings the server started with. A flag on the command line wins over the file, and the card says so.
+- **When it takes effect:** a model's settings when you [reload the model](#reloading-a-model), those of the whole server at its next
+  start. Saving alone changes nothing that runs, and unloading, loading, sleeping or waking a model keeps its settings. A flag on the command line wins over the file, and the card says so.
 - **Going back:** the file from before is kept beside it as `basalt_config.prev.json` (the config's name with `.prev.json`), with the
   same permissions. Several changes in a row keep the version from before the first of them, and an edit you make by hand in
-  between is what the next change keeps. If the server does not start with a change, put that file back.
+  between is what the next change keeps. Once every model has loaded with the file, that version counts as before. If the server does not start with a change, put that file back.
 - **What can change:** every setting of a model or of `engine`, the models themselves (add one, from the model files beside
   yours or a path you give; rename, move to another file, remove) and the ordinary `server` settings. A value has to be of the
   setting's kind, a card has to be one the machine has, and a wrong name is answered with the closest real one.
@@ -131,27 +131,41 @@ things stand. The X, Escape or a click outside closes the editor, after a questi
 - **The file changed meanwhile:** an unsaved edit is put on the new file. Where both changed the same lines, you pick which to
   keep. A save never writes over a file you have not seen.
 - **Saving:** the file from before is kept as `basalt_config.prev.json`, by the same rule as [above](#changing-the-config), and the
-  server uses the new one at its next start. A save that changes nothing for the running server says so.
+  new one is used after a reload or a restart. A save that changes nothing for the running server says so.
 - **Who can edit:** whoever can apply Salty's changes. What Salty can't change, the flags marked `by_hand` in
   `data/flags.toml`, changes only in a browser on the server's own machine: who may use the server, programs, files that get
   written over, debug and diagnostic flags. A browser that may not edit sees the settings without the comments. A value that
   may be a secret shows as dots, and a save keeps it.
 - **On a phone** the editor shows the file and applies Salty's changes; typing needs a wider screen.
 
-The page calls `POST /api/config/read`, `check`, `merge` and `save`, all only from the server's own page.
+The page calls `POST /api/config/read`, `check`, `merge`, `save` and [`reload`](configuration/models.md#reloading-a-model), all only from the server's own page.
 
-### What waits for a restart
+### What is not in use yet
 
 After a change, saved here or made on disk, the editor lists under the file each model that runs with other settings than the
 file gives, and which ones, by name. `Whole server` holds the settings no single model has: those of `server`, and `models` or
 `alias` when a model was added, removed or renamed. An adapter entry's settings stand with its base model as `ALIAS.KEY`.
 
 - **Not listed:** comments, the order of keys, and a setting the command line or the model's own entry wins over.
-- **A new `engine` flag** is listed for every model, also for one that does not have it: the engine says so at the next start only.
+- **A new `engine` flag** is listed for every model, also for one that does not have it: the engine says so only at a reload or the next start.
 - **A file with an error**, one the next start would refuse, is reported as that, with no list. A model file that is not there counts.
 
 The arrow and the yellow line show only in a browser that may edit the config; [`GET /v1/status`](configuration/models.md#settings-changed-since-the-start)
 gives the same names to every client that may call it.
+
+### Reloading a model
+
+Reload, on a model's row in that list, gives it its settings from the file without a restart of the server. The line at the bottom says where it is:
+
+- **It waits** for the model's running replies, ten minutes at most, and Cancel stops it until then. New requests for the model wait
+  and go on with the new settings; other models serve as before.
+- **It loads** the model again, so conversations kept in memory are read anew. A model that is not loaded just uses the settings at its next load.
+- **When the new settings do not load,** the model runs with the old ones again and the editor shows the error. The file keeps your
+  change, so the next restart uses it and may not start. `Put the previous settings back` opens the version from before your saves as an
+  edit, and Save writes it.
+
+Closing the editor or the page does not stop a reload. Whoever may save the file may reload, also on a phone.
+[The steps and the limits](configuration/models.md#reloading-a-model).
 
 ## Benchmark
 

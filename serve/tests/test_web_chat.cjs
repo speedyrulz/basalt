@@ -201,7 +201,7 @@ assert.match(chatLiveState("S", { error: "HTTP 401" }), /not available \(HTTP 40
 
 // a saved change is told apart from what the server runs with, and the model reads which keys it may suggest
 const edited = chatLiveState("S", { config: { models: [] }, config_on_disk: { models: [{ kv: "int8" }] }, command_line: [], packs: ["/m/A.basalt", "/m/B.basalt"] });
-assert.match(edited, /newer than the settings the server runs with\. After a restart it runs with:\n\{"models":\[\{"kv":"int8"\}\]\}/);
+assert.match(edited, /newer than the settings the server runs with\. A model takes its own new settings when it is reloaded [^\n]*after a restart:\n\{"models":\[\{"kv":"int8"\}\]\}/);
 assert.match(edited, /that the config does not use:\n\/m\/A\.basalt\n\/m\/B\.basalt$/);
 
 /* ---- a config change: what the model is told, and the card ---- */
@@ -250,7 +250,7 @@ assert.match(chatProposalText(entry("remove", true, false)), /in a card: remove 
 assert.deepEqual(SALTY_TOOLS.map(t => t.function.name).filter(n => /save|apply|write/.test(n)), []);
 assert.match(chatProposalText({ ...entry("add", false, true), pack: { gib: 180.5, cards: [{ index: 0, name: "RTX 5090", gib: 32 }] } }),
   /The model file is 180\.5 GiB; the cards: 0 RTX 5090 \(32 GiB\)\. Warn the user if it is much larger/);
-assert.match(chatProposalText({ ...prop, pack: { gib: 3, cards: [] } }), /The model file is 3 GiB\. It takes/);
+assert.match(chatProposalText({ ...prop, pack: { gib: 3, cards: [] } }), /The model file is 3 GiB\. Once saved/);
 assert.match(chatLiveState("S", { command_line: [], cards: [{ index: 0, name: "RTX 5090", gib: 32 }, { index: 1, name: "RTX 5060 Ti", gib: null }] }),
   /^S\n\nCards a gpu setting can name, used or not: 0 RTX 5090 \(32 GiB\), 1 RTX 5060 Ti\n/);
 assert.match(SALTY_PROMPT, /API key: only on the command line, with --api-key or --api-key-file, never in the config file\. host, .* in the config file under "server", or on the command line/);
@@ -489,8 +489,8 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     assert.deepEqual(h.posts, [["api/salty/save", { target: "models[0]", changes: { gpu: [0, 1], "gpu-mode": "peer", spec: null }, revision: "r1" }, "application/json"]], "two presses save once");
     assert.equal(h.ctx.BTChat.card(), null, "a saved change no longer awaits approval");
     assert.equal(h.ctx.BTBuddy.last.mood, "idle", "nothing to wait for once it is applied");
-    assert.ok(html.includes("Restart the server to use it.<") && html.includes("</svg>Applied<") && !html.includes("data-cs"), html);
-    assert.match(JSON.parse(h.ctx.sessionStorage.getItem("basalt.chat")).msgs[2].content, /^The user applied this change: .*after a restart.*b\.prev\.json/);
+    assert.ok(html.includes("Reload the model or restart the server to use it.<") && html.includes("</svg>Applied<") && !html.includes("data-cs"), html);
+    assert.match(JSON.parse(h.ctx.sessionStorage.getItem("basalt.chat")).msgs[2].content, /^The user applied this change: .*reloads the model.*b\.prev\.json/);
 
     const newer = { ...prop, revision: "r2", changes: [{ key: "gpu", from: 1, to: [0, 1] }] };
     h = boot(n => n === 1 ? [409, { error: { message: "changed" }, proposal: newer }] : [200, { backup: "b" }]);

@@ -114,7 +114,7 @@ const BTBar = (function () {
   };
 
   let top = null, page = "console", M = null, locked = false, seen = false, lastName = "", last = "";
-  let restart = 0;       // since when the config file on disk waits for a restart; 0: it does not
+  let restart = 0;       // since when the config file on disk has something that is not in use; 0: it has not
   let open = null, copied = false, copiedModel = null, copiedBuild = false, copyTimer = 0, modelCopyTimer = 0, buildCopyTimer = 0;
   // a load or unload in flight: one post per click, the control says so until the models list shows it took (the model loading
   // or loaded, or no longer loaded); a failed post restores the controls and the bar says so

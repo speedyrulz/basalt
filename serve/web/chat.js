@@ -307,7 +307,7 @@ function chatLiveState(snapshot, cfg) {
   const cli = Array.isArray(cfg.command_line) ? `Command line: ${cfg.command_line.length ? cfg.command_line.map(w => word(String(w))).join(" ") : "(no flags)"}` : "";
   const c = cfg.config && typeof cfg.config === "object" ? `Config file${chatTxt(cfg.config_path) ? ` ${cfg.config_path}` : ""}, as written:\n${JSON.stringify(cfg.config)}`
     : cli ? "Started without a config file." : `Server settings: not available (${chatTxt(cfg.error) || "unknown"})`;
-  const disk = cfg.config_on_disk ? `The config file on disk is newer than the settings the server runs with. After a restart it runs with:\n${JSON.stringify(cfg.config_on_disk)}` : "";
+  const disk = cfg.config_on_disk ? `The config file on disk is newer than the settings the server runs with. A model takes its own new settings when it is reloaded (the Reload button in the config editor), the server all of them after a restart:\n${JSON.stringify(cfg.config_on_disk)}` : "";
   const cards = cfg.cards && cfg.cards.length ? `Cards a gpu setting can name, used or not: ${chatCards(cfg.cards)}` : "";
   const packs = Array.isArray(cfg.packs) && cfg.packs.length ? `Model files on disk that the config does not use:\n${cfg.packs.join("\n")}` : "";
   return [snapshot, cards, c, disk, cli, packs].filter(Boolean).join("\n\n");
@@ -322,7 +322,7 @@ function chatProposalText(p) {
     p.paste ? `It can't be applied from here (${why}), so the card shows what to add by hand.` : "Apply there opens it in the config editor, and nothing is written until they press Save in it.",
     ...p.notes.map(n => n.kind === "own" ? `${n.names.join(", ")} set ${n.key} in their own entry and keep that value.` : `--${n.key} on the server's command line wins over the file, so this has no effect until it is removed there.`),
     ...(p.pack && p.pack.gib ? [`The model file is ${p.pack.gib} GiB${p.pack.cards.length ? `; the cards: ${chatCards(p.pack.cards)}. Warn the user if it is much larger than the card it would run on` : ""}.`] : []),
-    "It takes a restart of the server to work. Say in a sentence or two what it does; do not repeat the settings."].join(" ");
+    "Once saved it waits for a reload of the model, with the Reload button in the config editor; server settings, and models added, removed or renamed, wait for a restart of the server. Say in a sentence or two what it does; do not repeat the settings."].join(" ");
 }
 // the card of the tool message at `i`, in the answer's bubble: the settings that change, and a bar with Apply, which opens
 // the change in the config editor.
@@ -619,7 +619,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   const setCard = (m, c) => { m.card = { ...m.card, changed: false, error: "", ...c }; save(); draw(); };
   // a card's change is in the file: the tool's result says so from here on, so the model knows too
   function applied(m, backup) {
-    m.content = `The user applied this change: ${chatChanges(m.card.p)}. The server runs with it after a restart; unloading and loading the model is not enough. The file from before is ${backup}.`;
+    m.content = `The user applied this change: ${chatChanges(m.card.p)}. It is used once the user reloads the model with the Reload button in the config editor, or restarts the server; server settings, and models added, removed or renamed, need the restart. Unloading and loading the model is not enough. The file from before is ${backup}.`;
     setCard(m, { state: "saved" });
   }
   const change = p => p.op === "remove" ? { remove: true } : { changes: Object.fromEntries(p.changes.map(c => [c.key, c.to])) };
