@@ -16,7 +16,7 @@ ALLOWED = {("GET", p) for p in ("/v1/models", "/models", "/v1/models/x", "/model
     "/v1/chat/completions", "/v1/completions", "/v1/completions/stream", "/v1/messages", "/v1/messages/count_tokens",
     "/v1/v1/messages", "/v1/v1/messages/count_tokens", "/v1/responses", "/v1/answer_now", "/tokenize", "/detokenize",
     "/apply-template", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount")}
-PUBLIC = {"/", "/api-monitor", "/openapi.json", "/docs", "/redoc", "/health", "/api/health", "/api/extra/version"}
+PUBLIC = {"/", "/api-monitor", "/model-catalog", "/openapi.json", "/docs", "/redoc", "/health", "/api/health", "/api/extra/version"}
 UNSERVED = set(handler_routes.NOT_IMPLEMENTED_FAMILIES)
 
 
