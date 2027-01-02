@@ -193,6 +193,12 @@ async function checkStyle() {
   assert.equal(await noteOf(true), "bench.wallNote");
   await host.querySelector("#sh-copy").onclick();
   assert.equal(host.querySelector("#sh-note").textContent, "topbar.clipboardOff", "no clipboard here");
+  // the caller's own line stands beside it, and is read again when the caller has more to say
+  let said = "";
+  ctx.card.open({ model: "m", bench: { rows: { conv: { tps: 1, n: 1, est: true } } }, said: () => said });
+  said = "compared";
+  ctx.card.redrawNote();
+  assert.equal(host.querySelector("#sh-note").textContent, "bench.wallNote compared");
   ctx.card.close();
 }
 checkStyle().then(checkExport).catch(e => { console.error(e); process.exitCode = 1; });
