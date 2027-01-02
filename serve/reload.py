@@ -14,7 +14,6 @@ Settings of the whole server stay as the start read them, and are refused by nam
 """
 from __future__ import annotations
 
-import math
 import threading
 import time
 from pathlib import Path
@@ -64,7 +63,7 @@ class Reloader:
         """Begin a reload of the model `name` stands for. LookupError for a name that serves nothing, ModelUnavailable
         for a model whose start failed: only a restart checks it again, ModelBusy while another one
         runs, and what ConfigText.reload_of and Router.may_hold raise; {"status": "unchanged"} when the file says nothing new."""
-        if type(wait_s) not in (int, float) or not math.isfinite(wait_s) or not 0 <= wait_s <= WAIT_MAX_S:
+        if type(wait_s) not in (int, float) or not 0 <= wait_s <= WAIT_MAX_S:
             raise ValueError(f"wait_s must be a number of seconds from 0 to {WAIT_MAX_S}")
         self.router.await_model(name)
         svc = base_of(self.router.service_for(name))
@@ -131,7 +130,8 @@ class Reloader:
             what = "reloaded with" if job.loaded else "not loaded; its next load uses"
             print(f"[server] {job.model}: {what} the config file's {', '.join(job.names)}", flush=True)
         else:
-            back = "; the settings before run again" if job.restored else "; nothing changed" if job.restored is None else ""
+            back = ("; the settings before run again" if job.loaded else "; the settings before are back, its next request loads them") \
+                if job.restored else "; nothing changed" if job.restored is None else ""
             print(f"[server] {'warning' if phase == CANCELLED else 'error'}: {job.model} was not reloaded: "
                   f"{error or 'cancelled'}{back}", flush=True)
 
@@ -212,7 +212,7 @@ class Reloader:
                 unused = failed
             finally:
                 router.unclaim(hold)
-            self._load(hold.svc)
+            job.loaded = self._load(hold.svc)
             job.restored = True
             return str(error)
         except Exception as e:  # noqa: BLE001 - both are told; the next request tries the load again

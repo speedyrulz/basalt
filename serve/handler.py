@@ -59,6 +59,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         watch_done = None                                   # stops this request's disconnect watcher
         cancel = None                                       # set when the client left
         turn = None                                         # this request's router turn
+        waited = None                                       # the turn it waited with before that one (router.enter)
         inside = None                                       # the model it is counted in on (router.enter)
         sse_open = False                                    # the stream's headers went out
         live = None                                         # this request's entry in router.live (answer now)
@@ -254,7 +255,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                             break
                     prefix = "".join(chunks)
             self.turn = router.join(self.svc, generation=live is not None, session=live.session if live else None,
-                                    prefix=prefix, forced=forced)
+                                    prefix=prefix, forced=forced, after=self.waited)
             self._wait_turn(stream)
             self.svc = on_replica(self.svc, self.turn.replica)
 
@@ -262,10 +263,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             """Set `self.svc` to the service `find()` gives and count this request in on it, once no hold keeps new requests out
             of its model; the name is looked up again after a wait, which may have given it another service. False: no such model."""
             while (svc := find()) is not None:
-                self.svc, self.turn = svc, router.enter(svc)
+                self.svc, self.turn = svc, router.enter(svc, self.waited)
                 if self.turn is None:
                     self.inside = svc
                     return True
+                self.waited = self.turn
                 self._wait_turn(stream)
             self.svc = None
             return False
@@ -871,7 +873,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.monitor.finish()
             if self.turn is not None:
                 router.leave(self.turn)
-                self.turn = None
+            self.turn = self.waited = None
             if self.inside is not None:
                 router.exit(self.inside)
                 self.inside = None

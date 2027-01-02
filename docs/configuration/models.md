@@ -90,8 +90,9 @@ A model whose checks failed at the start gets a 503 with the reason: only a rest
 3. **Loading.** The engine checks the cards and its flags; what it refuses leaves the model as it is, still loaded. Then the old engine
    ends, which frees its VRAM and RAM, and the new one loads. In-memory conversations are lost; those [on disk](../running.md#conversations-on-disk---conversation-cache-disk-mib)
    are used again where the settings still fit. Counters, history and prices go on.
-4. **If the load fails,** the old settings are put back and the model is loaded with them again. Should that fail too, both errors are
-   reported and the model's next request tries again. The file keeps the change: **the next restart uses it, and may not start with it.**
+4. **If the load fails,** the old settings are put back and the model is loaded with them again, or at its next request when the server
+   was paused meanwhile (`restored` is then `true` and `loaded` `false`). Should that fail too, both errors are reported and the
+   model's next request tries again. The file keeps the change: **the next restart uses it, and may not start with it.**
 
 A model that is not loaded takes the settings at once, and its next load is the first to test them: if that fails, correct the file and
 reload again. `GET /v1/status` has the last reload as `config_reload`: `model`, `phase` (`checking`, `waiting`, `loading`, `restoring`, then
@@ -192,8 +193,8 @@ waits are in one queue, first come first served:
   `Retry-After`.
 - `queue-timeout` is the most seconds a request waits. Then it leaves the queue and is answered with a `503` and `Retry-After`. A
   streamed request that already got keep-alive comments ends with an error event instead.
-- A request that waits for a swap and then for a slot waits once: it holds one place in the queue, and its seconds count from
-  its arrival. A request that has started is never ended by either limit.
+- A request that waits for a [reload](#reloading-a-model), then for a swap and then for a slot waits once: it holds one place in
+  the queue, and its seconds count from its arrival. A request that has started is never ended by either limit.
 - The error is OpenAI's shape (`"code": "rate_limit_exceeded"` or `"queue_timeout"`), and Anthropic's on `/v1/messages`
   (`rate_limit_error` or `overloaded_error`). The console prints `[server] queue    full: ...` or `[server] queue    timeout: ...`.
 - `/v1/status` and `/metrics` show `queue_limits` (the limits, the requests waiting, and the requests each limit answered), and the

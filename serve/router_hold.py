@@ -56,20 +56,20 @@ class RouterHold:
         """The hold on `svc`'s model. Caller holds the lock."""
         return self.hold if self.hold is not None and base_of(svc) in self.hold.svcs else None
 
-    def enter(self, svc) -> Turn | None:
+    def enter(self, svc, after: Turn | None = None) -> Turn | None:
         """Count a request in on its model. Instead a turn to wait with while the model is held, or when `svc` was exchanged
-        since it was looked up: once granted, the name is looked up again."""
+        since it was looked up: once granted, the name is looked up again, and the next turn is taken `after` this one."""
         svc = base_of(svc)
         with self.cv:
             hold = self.held(svc)
-            turn = Turn(svc, holds=False, at=self.clock())
+            turn = Turn(svc, holds=False, at=self.clock(), after=after)
             if svc not in self.services:
                 turn.state = GRANTED
             elif hold is None or self.paused or self.stopping:      # join() refuses it
                 self.inside[svc] += 1
                 return None
             else:
-                self.check_room(svc)
+                self.check_room(turn)
                 hold.kept.append(turn)
             return turn
 
@@ -82,12 +82,14 @@ class RouterHold:
             if self.hold is not None:
                 self.cv.notify_all()
 
-    def check_room(self, svc) -> None:
-        """QueueFull when `max_queue` requests wait already. Caller holds the lock."""
-        if self.max_queue and len(self.waiting()) >= self.max_queue:
+    def check_room(self, turn: Turn) -> None:
+        """Give `turn` a place among the waiting requests; QueueFull when `max_queue` wait already and its request had none
+        before. Caller holds the lock."""
+        if not turn.placed and self.max_queue and len(self.waiting()) >= self.max_queue:
             self.refused["full"] += 1
-            print(tagged("queue", f"full: {svc.model} refused, {self.max_queue} waiting (max-queue)"), flush=True)
+            print(tagged("queue", f"full: {turn.svc.model} refused, {self.max_queue} waiting (max-queue)"), flush=True)
             raise QueueFull(f"{self.max_queue} requests are waiting already (max-queue); try again shortly")
+        turn.placed = True
 
     def waiting(self, svc=None) -> list[Turn]:
         """The turns of waiting requests, for `svc` or for every model. Caller holds the lock."""

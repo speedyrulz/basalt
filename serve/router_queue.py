@@ -30,12 +30,14 @@ def prefix_length(prompt: str, previous: str) -> int:
 
 class Turn:
     """A request's place: waiting in the queue, then granted until it leaves. A preload holds nothing once granted."""
-    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "forced", "session", "prefix")
+    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "forced", "session", "prefix", "placed")
 
     def __init__(self, svc, holds: bool = True, *, generation: bool = False, session: bytes | None = None, prefix: str = "",
-                 forced: bool = False, at: float | None = None):
+                 forced: bool = False, at: float | None = None, after: Turn | None = None):
+        """`after`: the turn this request waited out a hold with. Its time and its place among the waiting go on."""
         self.svc, self.holds, self.state, self.error = svc, holds, WAITING, None
-        self.at = time.time() if at is None else at
+        self.at = after.at if after is not None else time.time() if at is None else at
+        self.placed = after is not None and after.placed    # counted for `max_queue` (RouterHold.check_room)
         self.replica, self.generation, self.session = svc, generation, session
         self.forced = forced
         self.prefix = prefix[:POOL_PREFIX_CHARS]

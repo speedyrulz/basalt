@@ -129,6 +129,21 @@ class Reloads(ReloadBase):
         self.chat("A")
         self.assertEqual(new.requests_done, before[1] + 1)
 
+    def test_a_vram_reserve_goes_on(self):
+        """One set since the start, applied or still queued: the new engine keeps that much free too."""
+        self.chat("A")
+        self.assert_free()
+        asked = []
+        self.built = lambda engines: setattr(engines[0], "vram", asked.append)
+        self.engines["A"].vram = lambda mib: {"vram_free_mib": mib}
+        self.assertEqual(self.post("/v1/vram", {"model": "A", "reserve_mib": 512})[0], 200)
+        self.reload()
+        new = self.router.service_for("A")
+        self.assertEqual((new.vram_reserve, new.vram_state()["applied"]["reserve_mib"], asked), (512, 512, [512]))
+        new.vram_queued = {"reserve_mib": 1024}
+        self.reload()
+        self.assertEqual((self.router.service_for("A").vram_reserve, asked), (1024, [512, 1024]))
+
     def test_a_running_reply_ends_on_the_old_settings_and_new_ones_wait(self):
         self.chat("A")
         self.engines["A"].release.clear()
@@ -189,6 +204,50 @@ class Reloads(ReloadBase):
         self.assertIn("answer of A'", self.chat("A")[1])
         self.assert_free()
 
+    def test_no_swap_starts_in_front_of_an_idle_model_that_is_claimed(self):
+        self.chat("A")
+        self.assert_free()
+        r, svc, seen, out = self.router, self.router.service_for("A"), [], {}
+        r.enter(svc)
+        turn, hold = r.join(svc), r.hold_model(svc, "a test", "it looks")
+        b = self.chat_later("B", out)
+        self.wait_until(lambda: self.queued() == ["B"])
+        claimed = threading.Event()
+
+        def claim():
+            r.claim(hold, lambda: seen.append((r.drained(hold), r.swap or r._next_swap())))
+            claimed.set()
+        threading.Thread(target=claim, daemon=True).start()
+        self.wait_until(lambda: seen)
+        with r.cv:                                              # idle from one moment to the next, with B's swap due
+            r.leave(turn)
+            r.exit(svc)
+        self.assertTrue(claimed.wait(5))
+        self.assertEqual([step for idle, step in seen if idle], [None])
+        self.assertIsNone(r.swap)
+        r.unclaim(hold)
+        r.release(hold)
+        b.join(10)
+        self.assertEqual(out["B"][0], 200)
+        self.assert_free()
+
+    def test_a_reload_waits_for_another_models_swap(self):
+        """A is idle at once, but B's engine is starting: nothing of A is exchanged before that swap is over."""
+        self.chat("A")
+        self.engines["B"].hold_start = True
+        out = {}
+        b = self.chat_later("B", out)
+        self.wait_until(lambda: ("start", "B") in self.events)
+        old = self.router.service_for("A")
+        self.reloader.start("A")
+        self.wait_until(lambda: self.phase() == "waiting")
+        time.sleep(0.6)                                         # two looks of claim()
+        self.assertEqual((self.phase(), self.router.hold.claimed, self.fresh), ("waiting", False, []))
+        self.assertIs(self.router.service_for("A"), old)
+        self.engines["B"].gate.set()
+        b.join(10)
+        self.assertEqual((out["B"][0], self.ended()["phase"]), (200, "done"))
+
     def test_a_client_that_leaves_the_wait_leaves_nothing(self):
         self.chat("A")
         self.router.enter(self.router.service_for("A"))
@@ -219,6 +278,56 @@ class Reloads(ReloadBase):
         self.assertEqual(self.router.refused, {"full": 1, "timeout": 1})
         self.router.exit(self.router.service_for("A"))
         self.ended()
+
+    def test_the_wait_goes_on_behind_a_busy_slot(self):
+        """One wait, a part of it for the reload and the rest for a slot: one queue-timeout from the arrival and one place,
+        which newcomers do not take."""
+        r, now = self.router, [1000.0]
+        r.clock = lambda: now[0]
+        self.chat("A")
+        r.max_queue, r.queue_timeout = 2, 100
+        self.built = lambda engines: engines[0].release.clear()
+        r.enter(r.service_for("A"))
+        self.reloader.start("A")
+        self.wait_until(lambda: r.hold)
+        out = {}
+        waiting = [self.chat_later("A", out, k) for k in "xy"]
+        self.wait_until(lambda: len(r.hold.kept) == 2)
+        now[0] += 60
+        r.exit(r.service_for("A"))
+        self.ended()
+        self.wait_until(lambda: self.fresh[0].generating and len(r.queue) == 1)
+        self.assertEqual(r.queue[0].at, 1000.0)
+        now[0] += 39
+        time.sleep(0.3)
+        self.assertEqual((len(r.queue), out), (1, {}))
+        now[0] += 1
+        self.wait_until(lambda: out)
+        self.assertEqual([v[0] for v in out.values()], [503])
+        self.fresh[0].release.set()
+        for t in waiting:
+            t.join(10)
+        self.assertEqual(sorted(v[0] for v in out.values()), [200, 503])
+        self.assert_free()
+
+    def test_a_request_that_waited_keeps_its_place(self):
+        r, svc = self.router, self.router.service_for("A")
+        self.chat("A")
+        self.assert_free()
+        r.max_queue = 1
+        hold = r.hold_model(svc, "a test", "it looks")
+        waited = r.enter(svc)
+        r.release(hold)
+        running = r.join(svc, generation=True)
+        newcomer = r.join(svc, generation=True)
+        self.assertIsNone(r.enter(svc, waited))
+        kept = r.join(svc, generation=True, after=waited)
+        refused = r.join(svc, generation=True)
+        self.assertEqual([t.state for t in (running, newcomer, kept, refused)], ["granted", "waiting", "waiting", "failed"])
+        for t in (running, newcomer, kept):
+            r.leave(t)
+        r.exit(svc)
+        self.assert_free()
 
     def test_cancel_and_the_wait_limit_change_nothing(self):
         self.chat("A")
@@ -314,7 +423,7 @@ class Reloads(ReloadBase):
         self.built = lambda engines: setattr(engines[0], "fail", "out of memory")
         self.reloader.start("A")
         out = self.ended()
-        self.assertEqual((out["phase"], out["restored"]), ("failed", True))
+        self.assertEqual((out["phase"], out["restored"], out["loaded"]), ("failed", True, True))
         self.assertIn("out of memory", out["error"])
         self.assertEqual([e for e in self.order() if e[0] == "start"], [("start", "A"), ("start", "A'"), ("start", "A")])
         self.assertIs(self.router.service_for("A"), old)
@@ -324,6 +433,21 @@ class Reloads(ReloadBase):
         self.assert_free()
         self.built = lambda engines: None
         self.assertEqual(self.reload()["phase"], "done")        # and the next one may work
+
+    def test_a_pause_before_the_old_settings_are_back_leaves_them_unloaded(self):
+        self.chat("A")
+        self.built = lambda engines: (setattr(engines[0], "fail", "no room"), setattr(engines[0], "hold_start", True))
+        self.reloader.start("A")
+        self.wait_until(lambda: ("start", "A'") in self.events)
+        self.router.pause()
+        with mock.patch("builtins.print") as said:
+            self.fresh[0].gate.set()
+            out = self.ended()
+            self.wait_until(lambda: any("are back, its next request loads them" in str(c) for c in said.call_args_list))
+        self.assertEqual((out["phase"], out["restored"], out["loaded"]), ("failed", True, False))
+        self.assertFalse(self.router.service_for("A").loaded())
+        self.router.sleep_control(wake=True)
+        self.assertNotIn("answer of A'", self.chat("A")[1])
 
     def test_requests_that_waited_are_served_by_the_restored_model(self):
         self.chat("A")
@@ -396,6 +520,18 @@ class Reloads(ReloadBase):
         self.wait_until(lambda: not self.reloader.job.running)
         self.assertEqual(self.events.count(("start", "A")), 1)
         self.assertEqual([s.engine for s in self.retired], [self.engines["A"]])
+
+    def test_a_shutdown_just_before_the_load_ends_it_too(self):
+        self.chat("A")
+        old, preload = self.router.service_for("A"), self.router.preload
+
+        def stop_first(svc):
+            self.router.stop()
+            return preload(svc)
+        with mock.patch.object(self.router, "preload", stop_first):
+            out = self.reload()
+        self.assertEqual((out["phase"], out["error"]), ("failed", "the server is stopping"))
+        self.assertEqual((self.retired, self.order()), ([old], [("start", "A"), ("end", "A")]))
 
     def test_a_parked_model_is_ended(self):
         self.chat("A")
@@ -510,7 +646,8 @@ class Route(ReloadBase):
     def test_the_answers(self):
         self.assertEqual(self.ask({"model": "A"}, origin=False)[0], 403)
         for body in ({}, {"model": 1}, {"model": "A", "cancel": 1}, {"model": "A", "cancel": True, "wait_s": 1}, {"model": "A", "x": 1},
-                     {"model": "A", "wait_s": -1}, {"model": "A", "wait_s": True}, {"model": "A", "wait_s": 1e9}, {"model": "A", "revision": 1}):
+                     {"model": "A", "wait_s": -1}, {"model": "A", "wait_s": True}, {"model": "A", "wait_s": 1e9}, {"model": "A", "wait_s": 10 ** 400},
+                     {"model": "A", "wait_s": float("nan")}, {"model": "A", "revision": 1}):
             self.assertEqual(self.ask(body)[0], 400, body)
         self.assertEqual(self.ask({"model": "C"})[0], 404)
         self.assertEqual(self.ask({"model": "A", "cancel": True})[0], 404)

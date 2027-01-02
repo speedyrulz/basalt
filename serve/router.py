@@ -17,8 +17,8 @@ whenever another does.
 
 `max_queue` caps the requests waiting (QueueFull, a 429) and `queue_timeout` how long one waits (QueueTimeout, a 503),
 for a swap and for a slot alike: with either set, a request for a model whose slots are all busy waits in this queue
-rather than in the model's own admission. A request that waits for a swap and then a slot waits once: it holds one
-place, and its time counts from its arrival.
+rather than in the model's own admission. A request that waits for a hold on its model (serve/router_hold.py), a swap and
+then a slot waits once: it holds one place, and its time counts from its arrival.
 
 With a model cache (`model-cache-mib`) a model swapped away from is not ended but put to sleep, its state kept in RAM
 (`park`), and waking it for its next turn takes the place of a load. The cache's budget, the least recently used going
@@ -317,12 +317,12 @@ class Router(RouterQueue, RouterHold, RouterStatus):
         return out
 
     def join(self, svc, *, generation: bool = False, session: str | None = None, prefix: str = "",
-             forced: bool = False) -> Turn:
-        """Take a turn for a model. Select the generation replica when the turn is granted."""
+             forced: bool = False, after: Turn | None = None) -> Turn:
+        """Take a turn for a model. Select the generation replica when the turn is granted. `after`: see Turn."""
         svc = base_of(svc)
         key = hashlib.blake2b(session.encode("utf-8", "surrogatepass"), digest_size=16).digest() if (
             session and svc in self.pools) else None
-        turn = Turn(svc, generation=generation, session=key, prefix=prefix, forced=forced, at=self.clock())
+        turn = Turn(svc, generation=generation, session=key, prefix=prefix, forced=forced, at=self.clock(), after=after)
         with self.cv:
             if self.stopping:
                 turn.state, turn.error = FAILED, EngineDied("the server is stopping")
@@ -336,7 +336,7 @@ class Router(RouterQueue, RouterHold, RouterStatus):
                 self._grant(turn)
             else:
                 try:
-                    self.check_room(svc)
+                    self.check_room(turn)
                 except QueueFull as e:
                     turn.state, turn.error = FAILED, e
                 else:
@@ -354,6 +354,9 @@ class Router(RouterQueue, RouterHold, RouterStatus):
             if self.slept or self._sleep_control and self.held(svc) is None:
                 raise GpuBusy("GPU control is held; POST /wake before loading a model")
             turn = Turn(svc, holds=False)
+            if self.stopping:                           # the worker is gone: nothing would end the wait
+                turn.state, turn.error = FAILED, EngineDied("the server is stopping")
+                return turn
             self.queue.append(turn)
             self._start_worker()
             self.cv.notify_all()
