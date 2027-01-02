@@ -15,9 +15,10 @@ import os
 import re
 from collections import Counter
 
-from serve.config import ENGINE_FLAGS, SERVER_FLAGS, config_name, model_settings, read_config, secret_name
+from serve.config import ENGINE_FLAGS, SERVER_FLAGS, config_name, model_settings, secret_name
 from serve.config_check import problems, raising_parser
 from serve.config_edit import BY_HAND, ENGINE_KEYS, ENTRY_KEYS, SERVER_KEYS, ConfigEditor, Conflict, _Block
+from serve.config_effective import Effective, differences, effective
 from serve.start_checks import check_start, model_file_problems
 from serve.util.config_json import without_comments
 
@@ -248,29 +249,50 @@ def _by_hand(text: str) -> Counter:
 class ConfigText:
     def __init__(self, editor: ConfigEditor):
         self.editor = editor
-        self.started = self._settings()
-        self._seen: tuple | None = None                 # what pending() last read: (the file's stat, its answer)
+        self.running: Effective | None = None           # what the server's models run with; None until they are registered
+        self.lacks: set[tuple] = set()                  # (model file, flag) of each "engine" flag its model does not have
+        self._seen: tuple | None = None                 # what changes() last read: (the file's stat, its answer)
 
-    def _settings(self):
-        """What the file on disk sets, comments aside; None when it can't be read."""
-        try:
-            return read_config(self.editor.path) if self.editor.path else None
-        except ValueError:
+    def runs(self, settings: list[tuple]) -> None:
+        """The start's settings (model_settings), which the file is compared with from now on."""
+        self.lacks = {(m.model, flag) for m, *_ in settings for flag in m.skipped}
+        self._seen = None
+        self.running = effective(settings)
+
+    def changes(self) -> dict | None:
+        """What the file sets that the server does not run with, by name: `reload` {model: names} of each model's own settings,
+        `restart` names of the whole server's; `invalid` alone for a file the next start would refuse. None when there is nothing
+        to compare. Asked with every state frame: the file is read only when its stat is another one, and the engine is never run,
+        so an "engine" flag added since the start counts for every model."""
+        if self.running is None or not self.editor.path:
             return None
-
-    def pending(self) -> bool:
-        """Whether the file sets other things than the server started with, so a restart would change them. Asked with every
-        state frame: the file is read only when its stat is another one."""
-        if self.started is None:
-            return False
         try:
             st = os.stat(self.editor.path)
             now = (st.st_mtime_ns, st.st_size, st.st_ino)
         except OSError:
             now = ()
-        if self._seen is None or self._seen[0] != now:
-            self._seen = (now, self._settings() != self.started)
-        return self._seen[1]
+        seen = self._seen
+        if seen is None or seen[0] != now:
+            seen = self._seen = (now, self._compared())
+        if seen[1] is None:
+            return {"reload": {}, "restart": [], "invalid": True}
+        models, server = seen[1]
+        names = [name for name, _ in self.editor.served()]      # a model without an alias has its name once its file is read
+        return {"reload": {names[i]: keys for i, keys in models.items()}, "restart": server, "invalid": False}
+
+    def _compared(self) -> tuple | None:
+        try:
+            settings = model_settings(raising_parser(), self.editor.cli, lambda path, group: (path, group[0]) in self.lacks,
+                                      self.editor._read()[0])
+            check_start(settings)
+        except ValueError:
+            return None
+        return differences(self.running, effective(settings))
+
+    def pending(self) -> dict | None:
+        """changes() when there are any."""
+        found = self.changes()
+        return found if found and any(found.values()) else None
 
     def _disk(self) -> tuple[str, str]:
         """(the file's text with plain line ends, as a page's field holds it, its revision for the page)"""
@@ -296,7 +318,7 @@ class ConfigText:
         if not self.editor.path:
             return {"why": "no-file"}
         text, now = self._disk()
-        out = {"revision": now, "restart": self.started is not None and self._settings() != self.started}
+        out = {"revision": now, "changes": self.pending()}
         if revision == now:
             return out
         why = "" if local and self.editor.writable() else "read-only" if local else "remote"

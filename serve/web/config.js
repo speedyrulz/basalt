@@ -109,13 +109,20 @@ function cfgKeyAt(text, caret) {
   const at = stack.join(" "), block = at === "{ {server" ? "server" : at === "{ {engine" ? "engine" : /^\{ \[models \{/.test(at) && stack.length === 3 ? "entry" : "";
   return block ? { block, word: m[1] } : null;
 }
-if (typeof module !== "undefined") module.exports = { CFG_OLD, cfgPaint, cfgDiff, cfgLines, cfgAdded, cfgField, cfgIn, cfgOut, cfgDraft, cfgHolds, cfgKeyAt };
+// what the file sets that the server does not run with (`changes` of the server's answer): a row for each model and one for the
+// whole server, the settings by name
+function cfgPending(c, t) {
+  if (!c || c.invalid) return "";
+  const row = (who, names) => `<div><dt><bdi>${cfgEsc(who)}</bdi></dt><dd>${names.map(n => `<code>${cfgEsc(n)}</code>`).join("")}</dd></div>`;
+  return `<dl>${Object.entries(c.reload).map(([name, names]) => row(name, names)).join("")}${c.restart.length ? row(t("reload.server"), c.restart) : ""}</dl><p>${cfgEsc(t("reload.how"))}</p>`;
+}
+if (typeof module !== "undefined") module.exports = { cfgPending, CFG_OLD, cfgPaint, cfgDiff, cfgLines, cfgAdded, cfgField, cfgIn, cfgOut, cfgDraft, cfgHolds, cfgKeyAt };
 
 const BTConfig = typeof document === "undefined" ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p), $ = s => pane.querySelector(s);
   const phone = matchMedia("(max-width: 760px)");         // a phone reads and applies; typing JSON is for a keyboard
   let host = null, pane = null, shown = false, timer = 0, reopen = false;     // reopen: the chat was shut to make room
-  let file = null;          // the server's answer: { file, text, revision, why, keys, restart }
+  let file = null;          // the server's answer: { file, text, revision, why, keys, changes }
   let draft = "";           // the text Save writes
   let check = null;         // the last answer about the draft: { problems }
   let moved = false;        // the file on disk is no longer the one the draft was made from, and they are not merged yet
@@ -146,7 +153,7 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
     try {
       const got = await post("read", { revision: force || !file ? null : file.revision });
       if (lost) { lost = false; say(""); }
-      if (got.text === undefined && got.why !== "no-file") file.restart = got.restart;
+      if (got.text === undefined && got.why !== "no-file") file.changes = got.changes;
       else if (draft !== was || dirty()) return merge();
       else { file = got; draft = got.text || ""; check = null; past = []; ahead = []; }
     } catch (e) { if (!file || force) { lost = true; say(e.message, true); } }
@@ -269,7 +276,7 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
       if (carried && carried.m.card.state === "open" && cfgHolds(carried.rows, carried.text, text)) BTChat.applied(carried.m, got.backup);
       carried = null;
       await read(true);
-      say(t("cfg.saved"));
+      say(t(file.changes ? "cfg.saved" : "reload.same"));
       mark(lines); if (salty) preview();
     } catch (e) {
       busy = false;
@@ -367,7 +374,7 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
     host = document.createElement("div"); host.className = "scrim cfgm"; host.hidden = true;
     host.innerHTML = `<section id="p-cfg" role="dialog" tabindex="-1"><div class="ceh"></div><div class="cec"><div class="cet"><pre class="cel" dir="ltr"></pre>`
       + `<textarea dir="ltr" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>`
-      + `<div class="cem pp" role="listbox" hidden></div></div></div><div class="cfo"><div class="cst" role="status"></div><div class="csv"></div></div></section>`;
+      + `<div class="cem pp" role="listbox" hidden></div></div></div><div class="cpd" role="region" tabindex="0" hidden></div><div class="cfo"><div class="cst" role="status"></div><div class="csv"></div></div></section>`;
     document.body.append(host); pane = host.firstElementChild;
     host.addEventListener("mousedown", e => { if (e.target === host) { e.preventDefault(); close(); } });
     host.addEventListener("keydown", e => { if (e.key !== "Escape") e.stopPropagation(); });     // the page's own keys rest
@@ -399,7 +406,7 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
     if (file.why) return ["idle", t({ "read-only": "cfg.readOnly" }[file.why] || "cfg.remote")];
     if (salty && dirty()) return ["warn", t("cfg.waits")];
     if (dirty()) return [check ? "ok" : "busy", t("cfg.unsaved")];
-    if (file.restart) return ["warn", t("chat.cfgRestart")];
+    if (file.changes) return file.changes.invalid ? ["bad", t("reload.invalid")] : ["warn", t("chat.cfgRestart")];
     return phone.matches ? ["idle", t("cfg.phone")] : null;
   }
   function draw() {
@@ -415,6 +422,8 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
     put($(".cst"), !st ? "" : st[2] ? `<button type="button" data-a="go" data-n="${st[2]}">${words}</button>` : words);
     const can = drawn() ? !salty.card.p.paste && salty.card.state === "open" : dirty() && !wrong() && !over && !busy;
     put($(".csv"), canEdit() || drawn() ? `<button type="button" class="btn sm" data-a="save"${can ? "" : ' aria-disabled="true"'}>${cfgEsc(t("cfg.save"))}</button>` : "");
+    const wait = $(".cpd"), pending = dirty() || drawn() || over ? "" : cfgPending(file.changes, t);
+    wait.hidden = !pending; wait.setAttribute("aria-label", t("reload.title")); put(wait, pending);
     rows = over ? over.rows : cfgDiff(file.text, drawn() ? salty.text : draft);
     paint();
     const ta = $("textarea"), field = cfgField(rows), focused = document.activeElement === ta, at = place();

@@ -571,6 +571,7 @@ def main() -> int:
             checked = model_settings(ap, sys.argv[1:], refused)
         except ValueError as e:
             return give_up(f"--config: {e}")
+        shared.config_text.runs(checked)
         try:
             known = engine_flags_of(engine_bin) if engine_bin else None
         except ValueError as e:
