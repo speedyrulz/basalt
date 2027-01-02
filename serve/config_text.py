@@ -336,7 +336,7 @@ class ConfigText:
         if seen[1] is None or model_file_problems(seen[1][0]):
             return {"reload": {}, "restart": [], "invalid": True}
         _, (models, server) = seen[1]
-        names = [name for name, _ in self.editor.served()]      # a model without an alias has its name once its file is read
+        names = [entry[0] for entry in self.editor.served()]      # a model without an alias has its name once its file is read
         return {"reload": {names[i]: keys for i, keys in models.items()}, "restart": server, "invalid": False}
 
     def _compared(self) -> tuple | None:
