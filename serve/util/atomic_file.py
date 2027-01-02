@@ -37,10 +37,12 @@ def create_temp_file(
 
 
 def write_file(path: str | os.PathLike[str], data: bytes, *, prefix: str, sync: bool = True,
-               like: os.stat_result | None = None) -> None:
+               like: os.stat_result | None = None, owner: int | None = None) -> bool:
     """Replace `path` whole: a reader sees the old bytes or the new, and a failed write leaves the old. Only the file's owner
-    can read it from its creation on, unless `like` names the owner and mode it gets before it takes its name.
-    `sync`: the bytes are on the disk first, which a file written on every request can do without."""
+    can read it from its creation on, unless `like` names the owner and mode it gets before it takes its name. `owner`: the
+    user who owns it, when that may not be the running one.
+    `sync`: the bytes are on the disk first and the new name after, which a file written on every request can do without.
+    False when the folder could not be synced: the file is the new one, but a power loss can still bring the old one back."""
     fd, tmp = create_temp_file(os.path.dirname(os.path.abspath(path)), prefix=prefix)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -53,6 +55,8 @@ def write_file(path: str | os.PathLike[str], data: bytes, *, prefix: str, sync: 
             if (now.st_uid, now.st_gid) != (like.st_uid, like.st_gid):
                 os.chown(tmp, like.st_uid, like.st_gid)
             os.chmod(tmp, stat.S_IMODE(like.st_mode))
+        if owner is not None and os.stat(tmp).st_uid != owner:
+            os.chown(tmp, owner, -1)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -60,3 +64,19 @@ def write_file(path: str | os.PathLike[str], data: bytes, *, prefix: str, sync: 
         except OSError:
             pass
         raise
+    return not sync or _sync_folder(os.path.dirname(tmp))
+
+
+def _sync_folder(folder: str) -> bool:
+    """Put a rename in `folder` on the disk. Windows can't sync a folder."""
+    if os.name == "nt":
+        return True
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    return True

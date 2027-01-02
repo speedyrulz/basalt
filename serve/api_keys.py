@@ -140,8 +140,13 @@ class NamedKeys:
         if self._read() != self.raw:                # written over, a key another server revoked would work again
             raise KeysChanged(f"{self.path} was changed by something else since this server read it: restart the server")
         raw = json.dumps({"version": VERSION, "keys": [asdict(k) for k in keys]}, indent=2, ensure_ascii=False).encode()
-        write_file(self.path, raw, prefix=".basalt-keys-")
+        # a server run by another user keeps the file its owner's, who could not read it otherwise
+        owner = None if self.raw is None else os.stat(self.path).st_uid
+        safe = write_file(self.path, raw, prefix=".basalt-keys-", owner=owner)
         self.keys, self.raw = keys, raw
+        if not safe:
+            print(f"[server] warning: {self.path} is written, but its folder could not be synced: a power loss now can undo "
+                  "this change", flush=True)
 
     def create(self, name) -> tuple[NamedKey, str]:
         """A new key named `name`: its record, and the key itself, which is kept nowhere."""

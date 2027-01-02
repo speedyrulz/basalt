@@ -109,6 +109,52 @@ class KeysFile(TempKeys):
         keys.revoke(key.id)                                  # and the next one works
         self.assertIsNone(NamedKeys(str(self.path)).match(secret))
 
+    @unittest.skipIf(os.name == "nt", "Windows can't sync a folder")
+    def test_a_folder_that_cannot_be_synced_warns_and_keeps_the_change(self):
+        keys = NamedKeys(str(self.path))
+        key, secret = keys.create("laptop")
+        fsync = os.fsync
+
+        def no_folder(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(5, "Input/output error")
+            fsync(fd)
+        out = io.StringIO()
+        with mock.patch("serve.util.atomic_file.os.fsync", side_effect=no_folder), contextlib.redirect_stdout(out):
+            self.assertIsNotNone(keys.revoke(key.id).revoked)
+        self.assertIn("could not be synced", out.getvalue())
+        for store in (keys, NamedKeys(str(self.path))):      # the file is the new one, and memory follows it
+            self.assertIsNone(store.match(secret))
+        keys.create("phone")
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "only root can write for another user")
+    def test_a_change_leaves_the_file_to_its_owner_alone(self):
+        keys = NamedKeys(str(self.path))
+        key, _ = keys.create("laptop")
+        self.assertEqual(self.path.stat().st_uid, 0)
+        os.chown(self.path, 12345, 12345)
+        os.chmod(self.path, 0o644)
+        keys.revoke(key.id)
+        now = self.path.stat()
+        self.assertEqual((now.st_uid, stat.S_IMODE(now.st_mode)), (12345, 0o600))
+
+    @unittest.skipIf(os.name == "nt", "no file owners")
+    def test_a_file_that_cannot_be_left_to_its_owner_is_not_changed(self):
+        keys = NamedKeys(str(self.path))
+        key, secret = keys.create("laptop")
+        before, real = self.path.read_bytes(), os.stat
+
+        def others(path, *args, **kw):
+            got = real(path, *args, **kw)
+            return os.stat_result((*got[:4], got.st_uid + 1, *got[5:10])) if path == keys.path else got
+        with mock.patch("serve.api_keys.os.stat", side_effect=others), \
+             mock.patch("serve.util.atomic_file.os.chown", side_effect=PermissionError(1, "Operation not permitted")), \
+             self.assertRaises(PermissionError):
+            keys.revoke(key.id)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(keys.match(secret).key_id, key.id)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
     def test_a_second_server_on_the_file_brings_no_revoked_key_back(self):
         first = NamedKeys(str(self.path))
         key, secret = first.create("laptop")

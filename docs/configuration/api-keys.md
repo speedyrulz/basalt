@@ -56,3 +56,6 @@ holds names, dates and the SHA-256 of each key, and on Linux only its owner can 
   restart, so a key revoked elsewhere never comes back.
 - **The start stops** when the file is damaged or can't be read, and when it holds active keys but no `--api-key` is given.
 - A change that can't be written answers 500 and changes nothing: a key that was to be revoked still works.
+- A change that is answered with 200 is on the disk, so a revoked key stays revoked after a power loss. The server window warns when the
+  file's folder can't be synced and that is not certain.
+- A server run by another user, such as root, leaves the file to the user who owned it.
