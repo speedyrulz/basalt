@@ -154,6 +154,7 @@ while video is on) that this model takes video parts (image input on, a model th
 `tfs`, `typical`, `top_a`, `xtc_*`, `dynatemp_*` and `smoothing_factor` are off until the server is started with
 `--more-samplers on`: without it, a request on any API that switches one on gets a 400 naming the flag. The values
 that switch nothing (`tfs` 1, `top_a` 0, `smoothing_factor` 0, `dynatemp_min` = `dynatemp_max`...) pass either way.
+Under a grammar they see only the tokens it allows, also when those are fewer than `top_k`.
 
 With `--gbnf-grammar on` a request on any generation API may hold its text to a grammar of its own: `grammar` is
 GBNF (llama.cpp's syntax), `grammar_schema` a JSON schema. It takes the place of what the request's response format

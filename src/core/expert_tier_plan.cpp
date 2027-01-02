@@ -511,12 +511,14 @@ bool ExpertTier::replan(int64_t mib, std::string& err) {
         return false;
     }
     base_layer_cap_ = 0;
+    bool reopened = false;
     if (lent_per_layer_ > 0) {
         const int64_t n = (homes_.main == 0 && any_per_expert())
             ? fit_tiered_slots(free_b, reserve_, free_floor_, lent_per_layer_)
             : core::policy::reclaim_slots(free_b, reserve_, free_floor_, one_each_, lent_per_layer_);
         if (n >= 1 && !reopen_base(n, err)) return false;   // nothing fits above the new reserve: the slots stay lent
-        if (n >= 1) planned_per_layer_ = n;
+        reopened = n >= 1;
+        if (reopened) planned_per_layer_ = n;
         if (!core::device_memory(-1, free_b, total_b, why)) {
             err = s_.name + ": cannot query the free device memory: " + why;
             return false;
@@ -536,6 +538,11 @@ bool ExpertTier::replan(int64_t mib, std::string& err) {
     }
     grow_start();
     if (!grow_finish()) { err = s_.name + ": failed to grow the VRAM expert tier"; return false; }
+    // Opening extra slots fills the base as well. Without them the reopened base is still empty.
+    if (reopened && ext_per_layer_ == 0 && !restore(true)) {
+        err = s_.name + ": failed to restore the VRAM expert tier";
+        return false;
+    }
     open_fetch_scratch(/*after_reclaim=*/token_ > 0); open_promo_stage();
     return true;
 }
